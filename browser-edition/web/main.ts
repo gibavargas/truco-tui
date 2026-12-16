@@ -61,6 +61,10 @@ interface AppState {
   events: RuntimeEvent[];
   playerName: string;
   relayURL: string;
+  pendingInvite: string;
+  onlineTab: "host" | "join";
+  offlinePlayers: 2 | 4;
+  onlinePlayers: 2 | 4;
   error: string;
   busyForm: string;
   initialized: boolean;
@@ -134,6 +138,8 @@ if (PERF_HUD_ENABLED) {
   root.appendChild(perfHudEl);
 }
 
+const initialInviteFromUrl = extractInviteFromLocation();
+
 const state: AppState = {
   sessionId: sessionStorage.getItem(SESSION_KEY) || "",
   locale: readLocale(localStorage.getItem(LOCALE_KEY)),
@@ -141,6 +147,10 @@ const state: AppState = {
   events: [],
   playerName: localStorage.getItem(PLAYER_KEY) || "",
   relayURL: localStorage.getItem(RELAY_KEY) || "",
+  pendingInvite: initialInviteFromUrl,
+  onlineTab: initialInviteFromUrl ? "join" : "host",
+  offlinePlayers: 2,
+  onlinePlayers: 2,
   error: "",
   busyForm: "",
   initialized: false,
@@ -181,6 +191,24 @@ root.addEventListener("click", (event) => {
   const copyButton = target.closest<HTMLElement>("[data-copy-text]");
   if (copyButton) {
     void copyInvite(copyButton);
+    return;
+  }
+
+  const onlineTabBtn = target.closest<HTMLElement>("[data-online-tab]");
+  if (onlineTabBtn) {
+    const nextTab = onlineTabBtn.dataset.onlineTab === "join" ? "join" : "host";
+    if (state.onlineTab !== nextTab) {
+      state.onlineTab = nextTab;
+      render();
+    }
+    return;
+  }
+
+  const dismissInvite = target.closest<HTMLElement>("[data-dismiss-invite]");
+  if (dismissInvite) {
+    state.pendingInvite = "";
+    clearInviteFromUrl();
+    render();
     return;
   }
 
@@ -235,11 +263,23 @@ root.addEventListener("keydown", (event) => {
 });
 
 root.addEventListener("change", (event) => {
-  const select = event.target as HTMLSelectElement | null;
-  if (!select || select.name !== "locale") {
+  const target = event.target as HTMLElement | null;
+  if (!target) {
     return;
   }
-  void applyLocale(readLocale(select.value));
+  if (target instanceof HTMLSelectElement && target.name === "locale") {
+    void applyLocale(readLocale(target.value));
+    return;
+  }
+  if (target instanceof HTMLInputElement && target.type === "radio" && target.name === "numPlayers") {
+    const count = target.value === "4" ? 4 : 2;
+    const scope = target.dataset.playersScope;
+    if (scope === "offline") {
+      state.offlinePlayers = count;
+    } else if (scope === "online") {
+      state.onlinePlayers = count;
+    }
+  }
 });
 
 window.addEventListener("keydown", (event) => {
@@ -391,6 +431,11 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
     } else {
       updateStateFromResult(result);
       await syncAfterAction(action);
+    }
+
+    if (action === "joinOnline") {
+      state.pendingInvite = "";
+      clearInviteFromUrl();
     }
 
     viewChanged = currentView() !== viewBeforeSubmit;
@@ -1073,12 +1118,18 @@ function renderAppContent(): string {
     : "";
   const chrome = view === "game" ? "" : `
         <header class="hero-card">
-          <div class="hero-copy">
-            <div class="hero-title-row">
-              <h1>${escapeHtml(t("title_main"))}</h1>
-              <span class="hero-stamp">${escapeHtml(t("app_stamp"))}</span>
+          <div class="hero-brand-wrap">
+            <div class="hero-emblem" aria-hidden="true">
+              <span class="emblem-card emblem-card-back">4♣</span>
+              <span class="emblem-card emblem-card-front">7♥</span>
             </div>
-            <p class="hero-subtitle">${escapeHtml(t("title_sub"))}</p>
+            <div class="hero-copy">
+              <div class="hero-title-row">
+                <h1>${escapeHtml(t("title_main"))}</h1>
+                <span class="hero-stamp">${escapeHtml(t("app_stamp"))}</span>
+              </div>
+              <p class="hero-subtitle">${escapeHtml(t("title_sub"))}</p>
+            </div>
           </div>
           <form class="locale-card" data-api-action="setLocale" data-form-id="setLocale">
             <label for="locale-select">${escapeHtml(t("locale_label"))}</label>
@@ -1112,11 +1163,68 @@ function renderView(): string {
   }
 }
 
+function renderPlayerCountToggle(scope: "offline" | "online", selected: 2 | 4): string {
+  return `
+    <fieldset class="format-fieldset">
+      <legend>${escapeHtml(t("setup_players"))}</legend>
+      <div class="format-toggle-grid">
+        <label class="format-option">
+          <input type="radio" name="numPlayers" value="2" data-players-scope="${scope}"${selected === 2 ? " checked" : ""}>
+          <span class="format-option-card">
+            <strong>${escapeHtml(t("setup_players_2_short"))}</strong>
+            <small>${escapeHtml(t("setup_players_2_sub"))}</small>
+          </span>
+        </label>
+        <label class="format-option">
+          <input type="radio" name="numPlayers" value="4" data-players-scope="${scope}"${selected === 4 ? " checked" : ""}>
+          <span class="format-option-card">
+            <strong>${escapeHtml(t("setup_players_4_short"))}</strong>
+            <small>${escapeHtml(t("setup_players_4_sub"))}</small>
+          </span>
+        </label>
+      </div>
+    </fieldset>
+  `;
+}
+
 function renderSetup(): string {
   const defaultName = state.playerName || t("name_placeholder");
+  const isJoinTab = state.onlineTab === "join";
+  const inviteBanner = state.pendingInvite
+    ? `
+      <section class="surface-card invite-welcome-banner" role="status" aria-live="polite">
+        <div class="invite-welcome-copy">
+          <strong>🎟️ ${escapeHtml(t("setup_invite_received_title"))}</strong>
+          <span>${escapeHtml(t("setup_invite_received_body"))}</span>
+        </div>
+        <button type="button" class="banner-dismiss" data-dismiss-invite="true" aria-label="Fechar">×</button>
+      </section>
+    `
+    : "";
+
   return `
     <section class="setup-shell">
-      <div class="setup-stack">
+      ${inviteBanner}
+
+      <section class="surface-card player-identity-bar">
+        <label class="identity-label" for="player-name-shared">
+          <span class="identity-title">${escapeHtml(t("setup_profile_label"))}</span>
+          <small class="identity-hint">${escapeHtml(t("setup_profile_hint"))}</small>
+        </label>
+        <input
+          id="player-name-shared"
+          class="identity-input"
+          name="name"
+          type="text"
+          value="${escapeHtml(defaultName)}"
+          placeholder="${escapeHtml(t("name_placeholder"))}"
+          autocomplete="nickname"
+          maxlength="24"
+          data-sync-player-name="true"
+        >
+      </section>
+
+      <div class="setup-stack${state.pendingInvite ? " setup-stack-invite-first" : ""}">
         <article class="surface-card form-card primary-form-card">
           <div class="card-head">
             <div>
@@ -1127,24 +1235,15 @@ function renderSetup(): string {
             <strong class="form-emphasis">${escapeHtml(t("setup_offline_caption"))}</strong>
           </div>
           <form class="setup-main-form" data-api-action="startGame" data-form-id="startGame">
-            <div class="field-grid">
-              <label>
-                <span>${escapeHtml(t("setup_name"))}</span>
-                <input name="name" type="text" value="${escapeHtml(defaultName)}" autocomplete="off" data-sync-player-name="true">
-              </label>
-              <label>
-                <span>${escapeHtml(t("setup_players"))}</span>
-                <select name="numPlayers">
-                  <option value="2">${escapeHtml(t("setup_players_2"))}</option>
-                  <option value="4">${escapeHtml(t("setup_players_4"))}</option>
-                </select>
-              </label>
-            </div>
-            <button class="primary-button setup-cta" type="submit"${busyAttr("startGame")}>${buttonLabel("startGame", t("setup_start"))}</button>
+            <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
+            ${renderPlayerCountToggle("offline", state.offlinePlayers)}
+            <button class="primary-button setup-cta" type="submit"${busyAttr("startGame")}>
+              <span aria-hidden="true">▶</span> ${buttonLabel("startGame", t("setup_start"))}
+            </button>
           </form>
         </article>
 
-        <article class="surface-card form-card online-form-card">
+        <article class="surface-card form-card online-form-card${state.pendingInvite ? " online-form-card-highlight" : ""}">
           <div class="card-head">
             <div>
               <span class="section-pill section-pill-hot">${escapeHtml(t("setup_mode_online"))}</span>
@@ -1153,24 +1252,30 @@ function renderSetup(): string {
             </div>
             <strong class="form-emphasis">${escapeHtml(t("setup_online_caption"))}</strong>
           </div>
-          <div class="online-flow-grid">
-            <form class="mode-form" data-api-action="startOnlineHost" data-form-id="startOnlineHost">
-              <div class="mini-head">${escapeHtml(t("setup_host"))}</div>
-              <div class="field-grid">
-                <label>
-                  <span>${escapeHtml(t("setup_name"))}</span>
-                  <input name="name" type="text" value="${escapeHtml(defaultName)}" autocomplete="off" data-sync-player-name="true">
-                </label>
-                <label>
-                  <span>${escapeHtml(t("setup_players"))}</span>
-                  <select name="numPlayers">
-                    <option value="2">${escapeHtml(t("setup_players_2"))}</option>
-                    <option value="4">${escapeHtml(t("setup_players_4"))}</option>
-                  </select>
-                </label>
-              </div>
+
+          <div class="online-tabs" role="tablist" aria-label="${escapeHtml(t("setup_online_title"))}">
+            <button type="button" role="tab" aria-selected="${!isJoinTab ? "true" : "false"}" class="online-tab-btn${!isJoinTab ? " is-active" : ""}" data-online-tab="host">
+              ${escapeHtml(t("setup_host_tab"))}
+            </button>
+            <button type="button" role="tab" aria-selected="${isJoinTab ? "true" : "false"}" class="online-tab-btn${isJoinTab ? " is-active" : ""}" data-online-tab="join">
+              ${escapeHtml(t("setup_join_tab"))}
+            </button>
+          </div>
+
+          ${!isJoinTab ? `
+            <form class="mode-form mode-form-clean" data-api-action="startOnlineHost" data-form-id="startOnlineHost">
+              <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
+              <ol class="online-steps" aria-label="Passos">
+                <li>${escapeHtml(t("setup_online_step_1"))}</li>
+                <li>${escapeHtml(t("setup_online_step_2"))}</li>
+                <li>${escapeHtml(t("setup_online_step_3"))}</li>
+              </ol>
+              ${renderPlayerCountToggle("online", state.onlinePlayers)}
+              <button class="secondary-button strong setup-cta" type="submit"${busyAttr("startOnlineHost")}>
+                ${buttonLabel("startOnlineHost", t("setup_host"))}
+              </button>
               <details class="details-advanced" data-details-key="advanced-relay">
-                <summary>${escapeHtml(t("setup_advanced"))}</summary>
+                <summary>${escapeHtml(t("setup_advanced_short"))}</summary>
                 <div class="advanced-fields">
                   <label>
                     <span>${escapeHtml(t("setup_relay"))}</span>
@@ -1187,36 +1292,32 @@ function renderSetup(): string {
                   </label>
                 </div>
               </details>
-              <button class="secondary-button" type="submit"${busyAttr("startOnlineHost")}>${buttonLabel("startOnlineHost", t("setup_host"))}</button>
             </form>
-
-            <form class="mode-form" data-api-action="joinOnline" data-form-id="joinOnline">
-              <div class="mini-head">${escapeHtml(t("setup_join"))}</div>
-              <div class="field-grid">
-                <label>
-                  <span>${escapeHtml(t("setup_name"))}</span>
-                  <input name="name" type="text" value="${escapeHtml(defaultName)}" autocomplete="off" data-sync-player-name="true">
-                </label>
-                <label>
-                  <span>${escapeHtml(t("setup_role"))}</span>
-                  <select name="role">
-                    <option value="auto">${escapeHtml(t("role_auto"))}</option>
-                    <option value="partner">${escapeHtml(t("role_partner"))}</option>
-                    <option value="opponent">${escapeHtml(t("role_opponent"))}</option>
-                  </select>
-                </label>
-              </div>
+          ` : `
+            <form class="mode-form mode-form-clean" data-api-action="joinOnline" data-form-id="joinOnline">
+              <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
               <label>
                 <span>${escapeHtml(t("setup_invite"))}</span>
-                <input name="key" type="text" autocomplete="off" placeholder="${escapeHtml(t("setup_invite_placeholder"))}">
+                <input name="key" type="text" value="${escapeHtml(state.pendingInvite)}" autocomplete="off" placeholder="${escapeHtml(t("setup_invite_placeholder"))}" required>
               </label>
-              <button class="secondary-button strong" type="submit"${busyAttr("joinOnline")}>${buttonLabel("joinOnline", t("setup_join"))}</button>
+              <label>
+                <span>${escapeHtml(t("setup_role"))}</span>
+                <select name="role">
+                  <option value="auto">${escapeHtml(t("role_auto"))}</option>
+                  <option value="partner">${escapeHtml(t("role_partner"))}</option>
+                  <option value="opponent">${escapeHtml(t("role_opponent"))}</option>
+                </select>
+              </label>
+              <button class="primary-button setup-cta" type="submit"${busyAttr("joinOnline")}>
+                ${buttonLabel("joinOnline", t("setup_join"))}
+              </button>
             </form>
-          </div>
+          `}
         </article>
       </div>
 
-      <article class="surface-card rules-banner-card">
+      <details class="surface-card rules-banner-card rules-collapsible" data-details-key="quick-rules" open>
+        <summary class="rules-summary">${escapeHtml(t("setup_rules_toggle"))}</summary>
         <div class="rules-grid">
           <div class="rules-item">
             <strong>${escapeHtml(t("setup_rules_title"))}</strong>
@@ -1224,14 +1325,68 @@ function renderSetup(): string {
           </div>
           <div class="rules-item">
             <strong>${escapeHtml(t("setup_rules_manilha"))}</strong>
-            <p><code>${escapeHtml(t("setup_rules_manilha_detail"))}</code></p>
+            <div class="manilha-suit-pills" aria-label="${escapeHtml(t("setup_rules_manilha_detail"))}">
+              <span class="suit-pill">♣ Zap</span>
+              <span class="suit-pill suit-pill-red">♥ Copas</span>
+              <span class="suit-pill">♠ Espadas</span>
+              <span class="suit-pill suit-pill-red">♦ Ouros</span>
+            </div>
             <strong class="rules-sub-head">${escapeHtml(t("setup_rules_power"))}</strong>
-            <p><code>${escapeHtml(t("setup_rules_power_detail"))}</code></p>
+            <p class="power-ladder">${escapeHtml(t("setup_rules_power_detail"))}</p>
           </div>
         </div>
-      </article>
+      </details>
     </section>
   `;
+}
+
+const WHATSAPP_ICON_SVG = `<svg class="wa-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="currentColor"><path d="M20.52 3.48A11.86 11.86 0 0 0 12.06 0C5.49 0 .14 5.35.14 11.92c0 2.1.55 4.15 1.6 5.96L0 24l6.3-1.65a11.87 11.87 0 0 0 5.76 1.47h.01c6.57 0 11.92-5.35 11.92-11.92 0-3.18-1.24-6.17-3.47-8.42ZM12.07 21.8h-.01a9.87 9.87 0 0 1-5.03-1.38l-.36-.21-3.74.98 1-3.64-.24-.37a9.86 9.86 0 0 1-1.52-5.26c0-5.46 4.44-9.9 9.91-9.9 2.65 0 5.13 1.03 7 2.9a9.84 9.84 0 0 1 2.9 7c0 5.46-4.45 9.88-9.91 9.88Zm5.43-7.41c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.65.07-.3-.15-1.26-.46-2.4-1.48-.89-.79-1.49-1.77-1.66-2.07-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.08-.15-.67-1.62-.92-2.22-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.8.37-.27.3-1.04 1.02-1.04 2.48s1.07 2.88 1.22 3.08c.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.7.63.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2.01-1.41.25-.7.25-1.29.17-1.42-.07-.12-.27-.2-.57-.35Z"/></svg>`;
+
+function buildInviteShareUrl(inviteKey: string): string {
+  const url = new URL(window.location.href);
+  url.search = "";
+  url.hash = "";
+  url.searchParams.set("convite", inviteKey);
+  return url.toString();
+}
+
+function buildWhatsAppShareUrl(inviteKey: string): string {
+  const shareUrl = buildInviteShareUrl(inviteKey);
+  const message = t("invite_whatsapp_msg", shareUrl, inviteKey);
+  return `https://wa.me/?text=${encodeURIComponent(message)}`;
+}
+
+function renderInviteShareBox(inviteKey: string, bannerTitle = ""): string {
+  const shareUrl = buildInviteShareUrl(inviteKey);
+  const waUrl = buildWhatsAppShareUrl(inviteKey);
+  return `
+    <div class="invite-share-box">
+      ${bannerTitle ? `<div class="invite-share-heading">${escapeHtml(bannerTitle)}</div>` : ""}
+      <div class="invite-share-actions">
+        <a class="whatsapp-button" href="${escapeHtml(waUrl)}" target="_blank" rel="noopener noreferrer">
+          ${WHATSAPP_ICON_SVG}
+          <span>${escapeHtml(t("invite_whatsapp"))}</span>
+        </a>
+        <button type="button" class="secondary-button strong" data-copy-text="${escapeHtml(shareUrl)}" data-copy-done="${escapeHtml(t("invite_link_copied"))}">
+          ${escapeHtml(t("invite_copy_link"))}
+        </button>
+        <button type="button" class="ghost-button" data-copy-text="${escapeHtml(inviteKey)}" data-copy-done="${escapeHtml(t("copy_done"))}">
+          ${escapeHtml(t("invite_copy"))}
+        </button>
+      </div>
+      <code class="invite-code" data-copy-text="${escapeHtml(shareUrl)}" data-copy-done="${escapeHtml(t("invite_link_copied"))}" role="button" tabindex="0" title="${escapeHtml(t("invite_click_copy"))}">${escapeHtml(inviteKey)}</code>
+    </div>
+  `;
+}
+
+function latestReplacementInviteKey(): string {
+  for (let i = state.events.length - 1; i >= 0; i--) {
+    const ev = state.events[i];
+    if (ev.kind === "replacement_invite" && typeof ev.payload?.invite_key === "string" && ev.payload.invite_key) {
+      return ev.payload.invite_key;
+    }
+  }
+  return "";
 }
 
 function renderLobby(): string {
@@ -1241,6 +1396,7 @@ function renderLobby(): string {
   const invite = lobby?.invite_key || "";
   const isHost = bundle.connection.is_host;
   const statusLabel = formatConnectionStatus(bundle.connection.status);
+  const replacementInvite = latestReplacementInviteKey();
 
   return `
     <section class="lobby-layout">
@@ -1249,22 +1405,17 @@ function renderLobby(): string {
           <div>
             <p class="eyebrow">${escapeHtml(isHost ? t("slot_host") : t("connection_online"))}</p>
             <h2>${escapeHtml(t("lobby_title"))}</h2>
-            <p class="supporting-copy">${escapeHtml(t("invite_hint"))}</p>
+            <p class="supporting-copy">${escapeHtml(isHost ? t("invite_step_hint") : t("invite_hint"))}</p>
           </div>
           <div class="lobby-top-actions">
-            ${isHost ? `<form data-api-action="startOnlineMatch" data-form-id="startOnlineMatch"><button class="primary-button" type="submit"${busyAttr("startOnlineMatch")}>${buttonLabel("startOnlineMatch", t("lobby_start"))}</button></form>` : ""}
+            ${isHost ? `<form data-api-action="startOnlineMatch" data-form-id="startOnlineMatch"><button class="primary-button lobby-start-cta" type="submit"${busyAttr("startOnlineMatch")}><span aria-hidden="true">▶</span> ${buttonLabel("startOnlineMatch", t("lobby_start"))}</button></form>` : ""}
             <form data-api-action="closeSession" data-form-id="closeSession">
               <button class="ghost-button danger" type="submit"${busyAttr("closeSession")}>${buttonLabel("closeSession", t("lobby_leave"))}</button>
             </form>
           </div>
         </div>
-        ${invite ? `
-          <div class="invite-code-row invite-code-row-wide">
-            <code class="invite-code" data-copy-text="${escapeHtml(invite)}" role="button" tabindex="0" title="${escapeHtml(t("invite_click_copy"))}">${escapeHtml(invite)}</code>
-            <button type="button" class="secondary-button strong" data-copy-text="${escapeHtml(invite)}">${escapeHtml(t("invite_copy"))}</button>
-          </div>
-          <p class="supporting-copy invite-copy-hint">${escapeHtml(t("invite_click_copy"))}</p>
-        ` : ""}
+        ${invite ? renderInviteShareBox(invite) : ""}
+        ${replacementInvite && replacementInvite !== invite ? renderInviteShareBox(replacementInvite, t("invite_replacement_banner")) : ""}
         <div class="telemetry-strip">
           ${renderMetric(t("connection_status"), statusLabel)}
           ${renderMetric(t("connection_mode"), bundle.connection.is_online ? t("connection_online") : t("connection_offline"))}
@@ -1556,6 +1707,7 @@ function renderGameSideDrawer(bundle: SnapshotBundle, match: MatchSnapshot): str
     return "";
   }
   const manilhaRank = match.CurrentHand.Manilha || "-";
+  const replacementInvite = isOnlineMode() ? latestReplacementInviteKey() : "";
   return `
     <aside class="game-drawer-backdrop" data-toggle-drawer="true">
       <article class="surface-card game-drawer" onclick="event.stopPropagation()">
@@ -1563,6 +1715,7 @@ function renderGameSideDrawer(bundle: SnapshotBundle, match: MatchSnapshot): str
           <h3>${escapeHtml(t("game_activity"))}</h3>
           <button type="button" class="ghost-button" data-toggle-drawer="true">×</button>
         </div>
+        ${replacementInvite ? renderInviteShareBox(replacementInvite, t("invite_replacement_banner")) : ""}
         <div class="telemetry-grid table-note-grid">
           ${renderMetric(t("game_vira"), cardLabel(match.CurrentHand.Vira))}
           ${renderMetric(t("game_manilha"), `${manilhaRank} (♣ > ♥ > ♠ > ♦)`)}
@@ -2284,6 +2437,8 @@ function computeViewSignature(): string {
     state.locale,
     state.initialized ? 1 : 0,
     state.drawerOpen ? 1 : 0,
+    state.onlineTab,
+    state.pendingInvite,
   ].join("##");
 }
 
@@ -2554,11 +2709,48 @@ function localeOptions(active: LocaleCode): string {
     .join("");
 }
 
+function extractInviteFromLocation(): string {
+  const params = new URLSearchParams(window.location.search);
+  return (params.get("convite") || params.get("invite") || "").trim();
+}
+
+function clearInviteFromUrl(): void {
+  const url = new URL(window.location.href);
+  if (url.searchParams.has("convite") || url.searchParams.has("invite")) {
+    url.searchParams.delete("convite");
+    url.searchParams.delete("invite");
+    window.history.replaceState({}, "", url.toString());
+  }
+}
+
+function normalizeInviteInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return "";
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const fromParam = parsed.searchParams.get("convite") || parsed.searchParams.get("invite");
+      if (fromParam && fromParam.trim()) {
+        return fromParam.trim();
+      }
+    } catch {
+      // keep trimmed string
+    }
+  }
+  return trimmed;
+}
+
 function formPayload(form: HTMLFormElement): Record<string, unknown> {
   const payload: Record<string, unknown> = {};
   const data = new FormData(form);
   data.forEach((value, key) => {
     if (typeof value !== "string") {
+      return;
+    }
+    if (key === "key") {
+      payload[key] = normalizeInviteInput(value);
       return;
     }
     if (value === "true") {
@@ -2604,10 +2796,10 @@ async function copyInvite(button: HTMLElement): Promise<void> {
   }, 1000);
   if (button.tagName === "BUTTON") {
     const label = button.textContent || t("invite_copy");
-    button.textContent = t("copy_done");
+    button.textContent = button.dataset.copyDone || t("copy_done");
     window.setTimeout(() => {
       button.textContent = label;
-    }, 1000);
+    }, 1200);
   }
 }
 
