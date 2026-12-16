@@ -70,6 +70,19 @@ struct GameView: View {
                         .font(.title3.bold())
                         .foregroundColor(.white.opacity(0.7))
                 }
+
+                let myTeam = snap.Players?.first(where: { $0.ID == (snap.CurrentPlayerIdx ?? 0) })?.Team ?? 0
+                if snap.PendingRaiseFor == myTeam {
+                    let canSubir = raiseTo < 12
+                    Text(canSubir
+                         ? "[A] Aceitar (\(raiseTo))   •   [T] Subir (\(nextStake(raiseTo)))   •   [R] Correr"
+                         : "[A] Aceitar (\(raiseTo))   •   [R] Correr")
+                        .font(.headline.weight(.bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(Capsule())
+                }
             }
             .scaleEffect(trucoFlashScale)
             .opacity(trucoFlashOpacity)
@@ -282,22 +295,46 @@ struct GameView: View {
         
         if !matchOver {
             if pendingFor == myTeam {
-                HStack(spacing: 16) {
-                    Button("ACEITAR") { store.dispatchGameAction("accept") }
-                        .buttonStyle(.borderedProminent).tint(.green).controlSize(.large).font(.headline.weight(.black))
-                    let cs = snap.CurrentHand?.Stake ?? 1
-                    if cs < 9 {
-                        Button(raiseLabelFor(stake: nextStake(cs))) { store.dispatchGameAction("truco") }
-                            .buttonStyle(.borderedProminent).tint(.orange).controlSize(.large).font(.headline.weight(.black))
+                let cs = snap.CurrentHand?.Stake ?? 1
+                let pendingTo = snap.PendingRaiseTo ?? nextStake(cs)
+                let nextTo = nextStake(pendingTo)
+                let canEscalate = pendingTo < 12 && nextTo > pendingTo
+                VStack(spacing: 8) {
+                    Text("🔥 TRUCO EM DISPUTA (\(pendingTo))")
+                        .font(.caption.weight(.black))
+                        .foregroundColor(.yellow)
+                    HStack(spacing: 14) {
+                        Button("[A] ACEITAR (\(pendingTo))") { store.dispatchGameAction("accept") }
+                            .buttonStyle(.borderedProminent).tint(.green).controlSize(.large).font(.headline.weight(.black))
+                            .keyboardShortcut("a", modifiers: [])
+                        if canEscalate {
+                            Button("[T] SUBIR (\(raiseLabelFor(stake: nextTo)) \(nextTo))") { store.dispatchGameAction("truco") }
+                                .buttonStyle(.borderedProminent).tint(.orange).controlSize(.large).font(.headline.weight(.black))
+                                .keyboardShortcut("t", modifiers: [])
+                        }
+                        Button("[R] CORRER") { store.dispatchGameAction("refuse") }
+                            .buttonStyle(.borderedProminent).tint(.red).controlSize(.large).font(.headline.weight(.black))
+                            .keyboardShortcut("r", modifiers: [])
                     }
-                    Button("CORRER") { store.dispatchGameAction("refuse") }
-                        .buttonStyle(.borderedProminent).tint(.red).controlSize(.large).font(.headline.weight(.black))
                 }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 14).fill(Color.red.opacity(0.28)).overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.yellow.opacity(0.65), lineWidth: 1.5)))
+                .background(
+                    Group {
+                        if canEscalate {
+                            Button("") { store.dispatchGameAction("truco") }
+                                .keyboardShortcut("s", modifiers: []).opacity(0).frame(width: 0, height: 0)
+                        }
+                        Button("") { store.dispatchGameAction("refuse") }
+                            .keyboardShortcut("c", modifiers: []).opacity(0).frame(width: 0, height: 0)
+                    }
+                )
                 .transition(.scale.combined(with: .opacity))
             } else if isMyTurn && canAsk {
                 let cs = snap.CurrentHand?.Stake ?? 1
-                Button(raiseLabelFor(stake: nextStake(cs))) { store.dispatchGameAction("truco") }
+                Button("[T] \(raiseLabelFor(stake: nextStake(cs)))") { store.dispatchGameAction("truco") }
                     .buttonStyle(.borderedProminent).tint(.yellow).foregroundColor(.black).controlSize(.large).font(.headline.weight(.black))
+                    .keyboardShortcut("t", modifiers: [])
                     .transition(.scale.combined(with: .opacity))
             }
         }
@@ -331,15 +368,51 @@ struct GameView: View {
 enum PlayerPosition { case top, left, right }
 
 private struct ScoreView: View {
+    private static let matchTargetPoints = 12
     let teamName: String; let points: Int; let color: Color
+
+    private var clampedPoints: Int { min(max(points, 0), Self.matchTargetPoints) }
+    private var isMatchPoint: Bool { clampedPoints >= Self.matchTargetPoints - 1 }
+    private var activeColor: Color { isMatchPoint ? .yellow : color }
+
     var body: some View {
-        VStack(spacing: 2) {
-            Text(teamName).font(.system(size: 10, weight: .bold)).foregroundColor(color.opacity(0.8))
-            Text("\(points)").font(.system(size: 28, weight: .black, design: .rounded)).foregroundColor(.white)
+        VStack(spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(teamName).font(.system(size: 10, weight: .bold)).foregroundColor(activeColor.opacity(0.9))
+                Spacer(minLength: 4)
+                Text("\(clampedPoints)").font(.system(size: 22, weight: .black, design: .rounded)).foregroundColor(.white)
+                Text("/\(Self.matchTargetPoints)").font(.system(size: 10, weight: .bold, design: .rounded)).foregroundColor(.white.opacity(0.55))
+            }
+            HStack(spacing: 5) {
+                ForEach(0..<4, id: \.self) { group in
+                    HStack(spacing: 2.5) {
+                        ForEach(0..<3, id: \.self) { offset in
+                            let filled = (group * 3 + offset) < clampedPoints
+                            Circle()
+                                .fill(filled ? activeColor : Color.white.opacity(0.16))
+                                .frame(width: 5.5, height: 5.5)
+                        }
+                    }
+                }
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.14))
+                    Capsule()
+                        .fill(activeColor)
+                        .frame(width: max(0, geo.size.width * CGFloat(clampedPoints) / CGFloat(Self.matchTargetPoints)))
+                        .animation(.easeOut(duration: 0.25), value: clampedPoints)
+                }
+            }
+            .frame(height: 4)
         }
-        .frame(width: 70, height: 60)
-        .background(Color.black.opacity(0.4)).cornerRadius(12)
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(color.opacity(0.4), lineWidth: 1))
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .frame(width: 138, height: 74)
+        .background(Color.black.opacity(0.45)).cornerRadius(12)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(activeColor.opacity(isMatchPoint ? 0.75 : 0.4), lineWidth: isMatchPoint ? 1.5 : 1))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(teamName)
+        .accessibilityValue("\(clampedPoints)/\(Self.matchTargetPoints)")
     }
 }
 

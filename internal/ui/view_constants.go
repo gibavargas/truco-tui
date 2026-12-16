@@ -3,8 +3,10 @@ package ui
 import "github.com/charmbracelet/lipgloss"
 
 const (
-	minRenderWidth  = 80
-	minRenderHeight = 24
+	matchTargetPoints = 12
+
+	minRenderWidth  = 64
+	minRenderHeight = 18
 
 	compactMaxWidth  = 104
 	compactMaxHeight = 32
@@ -19,28 +21,16 @@ const (
 	panelLinesCompact = 1
 	panelLinesFull    = 3
 
-	minTableBodyHeight = 10
-
-	compactTopMin        = 1
-	compactBottomMin     = 3
-	compactMidMin        = 4
-	compactTopDivisor    = 6
-	compactBottomDivisor = 4
-
-	fullTopMin        = 4
-	fullBottomMin     = 8
-	fullMidMin        = 7
-	fullTopDivisor    = 5
-	fullBottomDivisor = 4
+	minTableBodyHeight = 8
 
 	sideWidthDivisor        = 6
-	sideWidthMin            = 12
-	sideWidthMax            = 30
-	compactSideWidthDivisor = 8
+	sideWidthMin            = 11
+	sideWidthMax            = 26
+	compactSideWidthDivisor = 7
 	compactSideWidthMin     = 8
-	compactSideWidthMax     = 12
-	centerMinWidthFull      = 30
-	centerMinWidthCompact   = 18
+	compactSideWidthMax     = 14
+	centerMinWidthFull      = 34
+	centerMinWidthCompact   = 24
 
 	headerHorizontalPadding = 4
 	scoreHorizontalPadding  = 2
@@ -50,19 +40,22 @@ const (
 
 	compactTurnNameMax   = 8
 	defaultTurnNameMax   = 12
-	compactPlayerNameMax = 12
 	defaultPlayerNameMax = 18
 	compactBottomNameMax = 16
 	defaultBottomNameMax = 24
 	compactPlayedNameMax = 7
+	mediumPlayedNameMax  = 9
 	defaultPlayedNameMax = 12
 
 	compactCardIndexWidth = 4
-	defaultCardIndexWidth = 8
+	mediumCardIndexWidth  = 5
+	defaultCardIndexWidth = 7
 
 	compactGap     = " "
+	mediumGap      = "  "
 	defaultGap     = "   "
 	compactCardGap = " "
+	mediumCardGap  = "  "
 	defaultCardGap = "  "
 
 	animShiftStep          = 2

@@ -136,6 +136,48 @@ root.addEventListener("keydown", (event) => {
   handlePanelTabKeydown(event);
 });
 
+window.addEventListener("keydown", (event) => {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || state.busyForm) {
+    return;
+  }
+  const active = document.activeElement as HTMLElement | null;
+  if (
+    active &&
+    (active.tagName === "INPUT" ||
+      active.tagName === "TEXTAREA" ||
+      active.tagName === "SELECT" ||
+      active.isContentEditable)
+  ) {
+    return;
+  }
+  const actions = state.bundle?.ui?.actions;
+  if (!actions || !state.bundle?.match || state.bundle.match.MatchFinished) {
+    return;
+  }
+  const key = event.key.toLowerCase();
+  let formId = "";
+  if (actions.must_respond) {
+    if (key === "a" && actions.can_accept) {
+      formId = "accept";
+    } else if ((key === "t" || key === "s") && actions.can_ask_or_raise) {
+      formId = "raise";
+    } else if ((key === "r" || key === "c") && actions.can_refuse) {
+      formId = "refuse";
+    }
+  } else if (key === "t" && actions.can_ask_or_raise) {
+    formId = "truco";
+  }
+  if (!formId) {
+    return;
+  }
+  const form = root.querySelector<HTMLFormElement>(`form[data-form-id="${formId}"]`);
+  if (!form) {
+    return;
+  }
+  event.preventDefault();
+  void submitForm(form);
+});
+
 root.addEventListener("change", (event) => {
   const select = event.target as HTMLSelectElement | null;
   if (!select || select.name !== "locale") {

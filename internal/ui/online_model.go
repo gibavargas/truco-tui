@@ -379,20 +379,27 @@ func (m *onlineMatchModel) handleKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		return false, nil
 	}
 
-	switch msg.String() {
+	key := strings.ToLower(msg.String())
+	if key == "s" && m.mustRespondNow() {
+		key = "t"
+	} else if key == "c" && m.mustRespondNow() {
+		key = "r"
+	}
+
+	switch key {
 	case "1", "2", "3", "t", "a", "r", "v":
 		if m.trickOverlayMsg != "" {
 			return false, nil
 		}
-		if err := m.applyKeyAction(msg.String()); err != nil {
+		if err := m.applyKeyAction(key); err != nil {
 			return false, tea.Batch(
 				m.visualState.updateTrickOverlay(m.snapshot, m.localPlayerIdx),
 				m.visualState.updatePlayAnimation(m.snapshot),
 				m.setTransientError(err),
 			)
 		}
-		if msg.String() == "1" || msg.String() == "2" || msg.String() == "3" {
-			idx := int(msg.String()[0] - '1')
+		if key == "1" || key == "2" || key == "3" {
+			idx := int(key[0] - '1')
 			m.visualState.onCardAccepted(idx)
 		}
 		return false, tea.Batch(

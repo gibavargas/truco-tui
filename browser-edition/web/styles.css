@@ -890,12 +890,20 @@ button:disabled {
 
 .score-block {
   display: flex;
-  align-items: baseline;
-  gap: 0.48rem;
-  padding: 0.26rem 0.72rem;
+  flex-direction: column;
+  gap: 0.24rem;
+  min-width: 132px;
+  padding: 0.3rem 0.68rem 0.36rem;
   border-radius: var(--radius-sm);
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(5, 14, 10, 0.78);
+}
+
+.score-block-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
 }
 
 .score-block span {
@@ -905,14 +913,30 @@ button:disabled {
   text-transform: uppercase;
 }
 
+.score-value-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.08rem;
+}
+
 .score-block strong {
   font-family: var(--font-display);
-  font-size: clamp(1.25rem, 1.8vw, 1.55rem);
+  font-size: clamp(1.18rem, 1.65vw, 1.45rem);
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
+.score-goal {
+  font-size: 0.66rem;
+  font-weight: 700;
+  opacity: 0.62;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
 .score-block-friendly {
+  --score-road-fill: #4fd195;
+  --score-road-glow: rgba(79, 209, 149, 0.52);
   border-color: rgba(79, 209, 149, 0.42);
   background: linear-gradient(180deg, rgba(19, 62, 44, 0.72), rgba(9, 29, 21, 0.85));
 }
@@ -926,6 +950,8 @@ button:disabled {
 }
 
 .score-block-foe {
+  --score-road-fill: #f47c63;
+  --score-road-glow: rgba(244, 124, 99, 0.52);
   border-color: rgba(244, 124, 99, 0.4);
   background: linear-gradient(180deg, rgba(68, 25, 18, 0.72), rgba(31, 12, 9, 0.85));
 }
@@ -936,6 +962,94 @@ button:disabled {
 
 .score-block-foe strong {
   color: #ffece8;
+}
+
+.score-block-matchpoint {
+  --score-road-fill: #f3c86b;
+  --score-road-glow: rgba(243, 200, 107, 0.62);
+  border-color: rgba(243, 200, 107, 0.65);
+}
+
+.score-road {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.score-beans {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.28rem;
+}
+
+.score-bean-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.14rem;
+}
+
+.score-bean {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  display: inline-block;
+  transition: transform 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.score-bean-empty {
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.45);
+}
+
+.score-bean-filled {
+  background: var(--score-road-fill);
+  box-shadow: 0 0 6px var(--score-road-glow);
+}
+
+.score-bean-gold {
+  background: #f3c86b;
+  box-shadow: 0 0 8px rgba(243, 200, 107, 0.75);
+}
+
+.score-progress {
+  --progress-bar-radius: 999px;
+  --progress-bar-transition: 0.3s ease;
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  display: block;
+  inline-size: 100%;
+  block-size: 4px;
+  border-radius: var(--progress-bar-radius);
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.score-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.score-progress::-webkit-progress-value {
+  background: var(--score-road-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size var(--progress-bar-transition);
+}
+
+.score-progress::-moz-progress-bar {
+  background: var(--score-road-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size var(--progress-bar-transition);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .score-bean {
+    transition: none;
+  }
+
+  .score-progress {
+    --progress-bar-transition: 0s;
+  }
 }
 
 .score-updating {
@@ -1585,6 +1699,44 @@ button:disabled {
 
 .call-btn-accept:hover:not(:disabled) {
   background: rgba(79, 209, 149, 0.36);
+}
+
+.keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.35em;
+  padding: 0.06rem 0.34rem;
+  margin-right: 0.28rem;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  background: rgba(0, 0, 0, 0.34);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78em;
+  font-weight: 800;
+  line-height: 1.15;
+  color: inherit;
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+}
+
+.truco-flash-keys {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+  margin-top: 0.65rem;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #fff6e6;
+}
+
+.truco-flash-keys span {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.22rem 0.55rem;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.2);
 }
 
 .action-dock-grid {

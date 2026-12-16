@@ -78,7 +78,9 @@ func (v *visualState) onCardAccepted(idx int) {
 }
 
 func (v *visualState) applySnapshotVisualTransitions(prev, next truco.Snapshot) {
-	if prev.PendingRaiseFor == -1 && next.PendingRaiseFor != -1 {
+	if next.PendingRaiseFor == -1 {
+		v.trucoFlashFrames = 0
+	} else if prev.PendingRaiseFor == -1 || prev.PendingRaiseTo != next.PendingRaiseTo {
 		v.trucoFlashFrames = trucoFlashAnimFrames
 	}
 	if next.LastTrickSeq > prev.LastTrickSeq {

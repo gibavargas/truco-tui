@@ -26,6 +26,8 @@ struct AppState {
     pub last_snapshot_str: String,
     pub current_invite_key: Option<String>,
     pub locale: Locale,
+    pub last_actions: Option<ActionSnapshot>,
+    pub last_pending_raise_to: i32,
 }
 
 fn main() {
@@ -45,6 +47,8 @@ fn main() {
             last_snapshot_str: String::new(),
             current_invite_key: None,
             locale,
+            last_actions: None,
+            last_pending_raise_to: 0,
         }));
 
         apply_locale(&window, locale);
@@ -91,6 +95,40 @@ fn connect_shell_actions(state: &Rc<RefCell<AppState>>) {
             hide_banner(&window);
         }
     ));
+
+    let key_controller = gtk::EventControllerKey::new();
+    let key_state = state.clone();
+    key_controller.connect_key_pressed(move |_, keyval, _, modifier| {
+        if modifier.intersects(
+            gdk::ModifierType::CONTROL_MASK
+                | gdk::ModifierType::ALT_MASK
+                | gdk::ModifierType::SUPER_MASK
+                | gdk::ModifierType::META_MASK,
+        ) {
+            return glib::Propagation::Proceed;
+        }
+        let state_ref = key_state.borrow();
+        if let Some(focused) = gtk::prelude::GtkWindowExt::focus(&state_ref.window) {
+            if focused.is::<gtk::Editable>() || focused.is::<gtk::Text>() {
+                return glib::Propagation::Proceed;
+            }
+        }
+        let (Some(core), Some(actions)) =
+            (state_ref.core.as_ref(), state_ref.last_actions.as_ref())
+        else {
+            return glib::Propagation::Proceed;
+        };
+        let Some(ch) = keyval.to_unicode().map(|c| c.to_ascii_lowercase()) else {
+            return glib::Propagation::Proceed;
+        };
+        let action = resolve_truco_hotkey(ch, actions, state_ref.last_pending_raise_to);
+        if let Some(act) = action {
+            dispatch_game_action(core, act, None);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(key_controller);
 
     let copy_state = state.clone();
     window.btn_copy_invite().connect_clicked(move |_| {
@@ -355,6 +393,12 @@ fn bind_poll_loop(state: &Rc<RefCell<AppState>>) {
                                 show_banner(&app.window, err);
                             }
                         }
+                        app.last_actions = bundle.ui.as_ref().and_then(|ui| ui.actions.clone());
+                        app.last_pending_raise_to = bundle
+                            .game
+                            .as_ref()
+                            .and_then(|g| g.pending_raise_to)
+                            .unwrap_or(0);
                         update_ui(&app.window, &bundle, &core, app.locale);
                     }
                 }
@@ -1289,14 +1333,7 @@ fn update_game_ui(
         .and_then(|h| h.round)
         .unwrap_or(1);
 
-    let score_us = gtk::Label::new(None);
-    score_us.set_markup(&format!(
-        "<span size='large'><b>{}</b></span>\n<span size='28000'><b>{}</b></span>",
-        text(locale, "us"),
-        us
-    ));
-    score_us.set_justify(gtk::Justification::Center);
-    score_us.add_css_class("score-hud");
+    let score_us = build_score_hud_card(text(locale, "us"), us, true);
 
     let mid_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
     mid_box.set_halign(gtk::Align::Center);
@@ -1346,14 +1383,7 @@ fn update_game_ui(
         }
     }
 
-    let score_them = gtk::Label::new(None);
-    score_them.set_markup(&format!(
-        "<span size='large'><b>{}</b></span>\n<span size='28000'><b>{}</b></span>",
-        text(locale, "them"),
-        them
-    ));
-    score_them.set_justify(gtk::Justification::Center);
-    score_them.add_css_class("score-hud");
+    let score_them = build_score_hud_card(text(locale, "them"), them, false);
 
     hud_box.append(&score_us);
     hud_box.append(&mid_box);
@@ -1486,50 +1516,88 @@ fn update_game_ui(
         }
 
         if must_respond {
-            if can_accept {
-                let btn_accept = gtk::Button::with_label(if locale == Locale::EnUs {
-                    text(locale, "accept")
-                } else {
-                    text(locale, "accept")
-                });
-                btn_accept.add_css_class("btn-accept");
-                let core_a = core.clone();
-                btn_accept.connect_clicked(move |_| dispatch_game_action(&core_a, "accept", None));
-                action_box.append(&btn_accept);
-            }
-
             let current_stake = snapshot
                 .current_hand
                 .as_ref()
                 .and_then(|h| h.stake)
                 .unwrap_or(1);
-            if can_raise && current_stake < 9 {
-                let btn_raise =
-                    gtk::Button::with_label(&raise_label_for(next_stake(current_stake)));
+            let pending_to = snapshot
+                .pending_raise_to
+                .filter(|&v| v > 0)
+                .unwrap_or_else(|| next_stake(current_stake));
+            let next_to = next_stake(pending_to);
+            let can_escalate = can_raise && pending_to < MATCH_TARGET_POINTS && next_to > pending_to;
+
+            let dispute_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            dispute_box.set_halign(gtk::Align::Center);
+            dispute_box.add_css_class("dispute-banner");
+
+            let dispute_title = gtk::Label::new(Some(&format!(
+                "🔥 {} ({})",
+                if locale == Locale::EnUs {
+                    "TRUCO IN DISPUTE"
+                } else {
+                    "TRUCO EM DISPUTA"
+                },
+                pending_to
+            )));
+            dispute_title.add_css_class("dispute-banner-title");
+            dispute_box.append(&dispute_title);
+
+            let dispute_actions = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            dispute_actions.set_halign(gtk::Align::Center);
+
+            if can_accept {
+                let btn_accept = gtk::Button::with_label(&format!(
+                    "[A] {} ({})",
+                    text(locale, "accept"),
+                    pending_to
+                ));
+                btn_accept.add_css_class("btn-accept");
+                let core_a = core.clone();
+                btn_accept.connect_clicked(move |_| dispatch_game_action(&core_a, "accept", None));
+                dispute_actions.append(&btn_accept);
+            }
+
+            if can_escalate {
+                let raise_verb = if locale == Locale::EnUs {
+                    "RAISE"
+                } else {
+                    "SUBIR"
+                };
+                let btn_raise = gtk::Button::with_label(&format!(
+                    "[T] {} ({} {})",
+                    raise_verb,
+                    raise_label_for(next_to),
+                    next_to
+                ));
                 btn_raise.add_css_class("btn-truco");
                 let core_r = core.clone();
                 btn_raise.connect_clicked(move |_| dispatch_game_action(&core_r, "truco", None));
-                action_box.append(&btn_raise);
+                dispute_actions.append(&btn_raise);
             }
 
             if can_refuse {
-                let btn_refuse = gtk::Button::with_label(if locale == Locale::EnUs {
-                    text(locale, "fold")
-                } else {
-                    text(locale, "fold")
-                });
+                let btn_refuse =
+                    gtk::Button::with_label(&format!("[R] {}", text(locale, "fold")));
                 btn_refuse.add_css_class("btn-refuse");
                 let core_f = core.clone();
                 btn_refuse.connect_clicked(move |_| dispatch_game_action(&core_f, "refuse", None));
-                action_box.append(&btn_refuse);
+                dispute_actions.append(&btn_refuse);
             }
+
+            dispute_box.append(&dispute_actions);
+            action_box.append(&dispute_box);
         } else if can_raise {
             let current_stake = snapshot
                 .current_hand
                 .as_ref()
                 .and_then(|h| h.stake)
                 .unwrap_or(1);
-            let btn_truco = gtk::Button::with_label(&raise_label_for(next_stake(current_stake)));
+            let btn_truco = gtk::Button::with_label(&format!(
+                "[T] {}",
+                raise_label_for(next_stake(current_stake))
+            ));
             btn_truco.add_css_class("btn-truco");
             let core_t = core.clone();
             btn_truco.connect_clicked(move |_| dispatch_game_action(&core_t, "truco", None));
@@ -1949,4 +2017,153 @@ fn create_card_widget(card_opt: Option<&models::Card>) -> gtk::Box {
     }
 
     container
+}
+
+const MATCH_TARGET_POINTS: i32 = 12;
+
+fn clamped_match_points(points: i32) -> i32 {
+    points.clamp(0, MATCH_TARGET_POINTS)
+}
+
+fn score_progress_fraction(points: i32) -> f64 {
+    f64::from(clamped_match_points(points)) / f64::from(MATCH_TARGET_POINTS)
+}
+
+fn build_score_hud_card(team_label: &str, points: i32, is_friendly: bool) -> gtk::Box {
+    let clamped = clamped_match_points(points);
+    let is_match_point = clamped >= MATCH_TARGET_POINTS - 1;
+
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    card.add_css_class("score-hud");
+    card.add_css_class(if is_friendly {
+        "score-hud-us"
+    } else {
+        "score-hud-them"
+    });
+    if is_match_point {
+        card.add_css_class("score-hud-matchpoint");
+    }
+
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let team_lbl = gtk::Label::new(None);
+    team_lbl.set_markup(&format!(
+        "<span size='small' weight='bold'>{}</span>",
+        team_label.to_uppercase()
+    ));
+    team_lbl.set_halign(gtk::Align::Start);
+    team_lbl.set_hexpand(true);
+    team_lbl.add_css_class("score-hud-team");
+
+    let pts_lbl = gtk::Label::new(None);
+    pts_lbl.set_markup(&format!(
+        "<span size='20000' weight='heavy'>{}</span><span size='small' alpha='60%'>/{}</span>",
+        clamped, MATCH_TARGET_POINTS
+    ));
+    pts_lbl.set_halign(gtk::Align::End);
+    head.append(&team_lbl);
+    head.append(&pts_lbl);
+    card.append(&head);
+
+    // Road to 12: 12 beans grouped 3·3·3·3
+    let beans_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    beans_row.set_halign(gtk::Align::Center);
+    beans_row.add_css_class("score-beans");
+    for group in 0..4 {
+        let group_box = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        for offset in 0..3 {
+            let idx = group * 3 + offset;
+            let pip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            pip.set_size_request(7, 7);
+            pip.add_css_class("score-bean");
+            if idx < clamped {
+                pip.add_css_class("score-bean-filled");
+                if is_match_point {
+                    pip.add_css_class("score-bean-gold");
+                } else if is_friendly {
+                    pip.add_css_class("score-bean-us");
+                } else {
+                    pip.add_css_class("score-bean-them");
+                }
+            } else {
+                pip.add_css_class("score-bean-empty");
+            }
+            group_box.append(&pip);
+        }
+        beans_row.append(&group_box);
+    }
+    card.append(&beans_row);
+
+    let bar = gtk::ProgressBar::new();
+    bar.set_fraction(score_progress_fraction(clamped));
+    bar.set_tooltip_text(Some(&format!(
+        "{}: {}/{}",
+        team_label, clamped, MATCH_TARGET_POINTS
+    )));
+    bar.add_css_class("score-progress");
+    bar.add_css_class(if is_match_point {
+        "score-progress-gold"
+    } else if is_friendly {
+        "score-progress-us"
+    } else {
+        "score-progress-them"
+    });
+    card.append(&bar);
+
+    card
+}
+
+fn resolve_truco_hotkey(
+    ch: char,
+    actions: &ActionSnapshot,
+    pending_raise_to: i32,
+) -> Option<&'static str> {
+    if actions.must_respond {
+        match ch {
+            'a' if actions.can_accept => Some("accept"),
+            't' | 's' if actions.can_ask_or_raise && pending_raise_to < MATCH_TARGET_POINTS => {
+                Some("truco")
+            }
+            'r' | 'c' if actions.can_refuse => Some("refuse"),
+            _ => None,
+        }
+    } else if ch == 't' && actions.can_ask_or_raise {
+        Some("truco")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod score_road_tests {
+    use super::*;
+
+    #[test]
+    fn road_to_12_clamps_and_computes_fraction() {
+        assert_eq!(clamped_match_points(-3), 0);
+        assert_eq!(clamped_match_points(6), 6);
+        assert_eq!(clamped_match_points(18), 12);
+        assert!((score_progress_fraction(0) - 0.0).abs() < 1e-9);
+        assert!((score_progress_fraction(6) - 0.5).abs() < 1e-9);
+        assert!((score_progress_fraction(12) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dispute_hotkeys_map_accept_raise_and_fold() {
+        let respond = ActionSnapshot {
+            local_player_id: 0,
+            local_team: 0,
+            can_play_card: false,
+            can_ask_or_raise: true,
+            must_respond: true,
+            can_accept: true,
+            can_refuse: true,
+            can_close_session: true,
+        };
+        assert_eq!(resolve_truco_hotkey('a', &respond, 3), Some("accept"));
+        assert_eq!(resolve_truco_hotkey('t', &respond, 3), Some("truco"));
+        assert_eq!(resolve_truco_hotkey('s', &respond, 3), Some("truco"));
+        assert_eq!(resolve_truco_hotkey('r', &respond, 3), Some("refuse"));
+        assert_eq!(resolve_truco_hotkey('c', &respond, 3), Some("refuse"));
+        assert_eq!(resolve_truco_hotkey('t', &respond, 12), None);
+    }
 }

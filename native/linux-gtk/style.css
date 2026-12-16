@@ -147,11 +147,82 @@ window {
 }
 
 .score-hud {
-  background: rgba(8, 10, 12, 0.62);
+  background: rgba(8, 10, 12, 0.68);
   border-radius: 16px;
-  padding: 16px 22px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 12px 16px;
+  min-width: 152px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow: 0 12px 22px rgba(0, 0, 0, 0.22);
+}
+
+.score-hud-us {
+  border-color: rgba(79, 209, 149, 0.42);
+}
+
+.score-hud-them {
+  border-color: rgba(244, 124, 99, 0.42);
+}
+
+.score-hud-matchpoint {
+  border-color: rgba(243, 200, 107, 0.72);
+}
+
+.score-hud-us .score-hud-team {
+  color: #9bf0c7;
+}
+
+.score-hud-them .score-hud-team {
+  color: #ffb6a6;
+}
+
+.score-hud-matchpoint .score-hud-team {
+  color: #f3c86b;
+}
+
+.score-bean {
+  border-radius: 999px;
+}
+
+.score-bean-empty {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.score-bean-us {
+  background: #4fd195;
+  box-shadow: 0 0 6px rgba(79, 209, 149, 0.55);
+}
+
+.score-bean-them {
+  background: #f47c63;
+  box-shadow: 0 0 6px rgba(244, 124, 99, 0.55);
+}
+
+.score-bean-gold {
+  background: #f3c86b;
+  box-shadow: 0 0 8px rgba(243, 200, 107, 0.72);
+}
+
+.score-progress trough {
+  min-height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.score-progress progress {
+  min-height: 5px;
+  border-radius: 999px;
+}
+
+.score-progress-us progress {
+  background: #4fd195;
+}
+
+.score-progress-them progress {
+  background: #f47c63;
+}
+
+.score-progress-gold progress {
+  background: #f3c86b;
 }
 
 .stake-badge {
@@ -276,6 +347,21 @@ window {
   background: #3d4249;
   color: #f5f5f5;
   padding: 10px 18px;
+}
+
+.dispute-banner {
+  background: linear-gradient(90deg, rgba(132, 39, 20, 0.92), rgba(88, 24, 12, 0.95));
+  border-radius: 16px;
+  padding: 12px 18px;
+  border: 1.5px solid rgba(243, 200, 107, 0.72);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+}
+
+.dispute-banner-title {
+  color: #f3c86b;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
 }
 
 .team-badge-us,
