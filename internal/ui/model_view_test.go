@@ -6,6 +6,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"truco-tui/internal/truco"
 )
@@ -485,5 +486,374 @@ func assertViewFitsBounds(t *testing.T, m *UIModel, w, h int) {
 		if got := lipgloss.Width(line); got != w {
 			t.Fatalf("line %d width mismatch at %dx%d: width=%d", i+1, w, h, got)
 		}
+	}
+}
+
+func cardAppearsInPlainView(plain string, c truco.Card) bool {
+	sym := cardSuitGlyph(c.Suit)
+	rank := string(c.Rank)
+	return strings.Contains(plain, rank+sym) || strings.Contains(plain, rank+" "+sym)
+}
+
+func TestLocalHandCardsAlwaysVisibleAcrossResolutions(t *testing.T) {
+	resolutions := []struct {
+		w int
+		h int
+	}{
+		{64, 18},
+		{72, 20},
+		{80, 24},
+		{80, 35},
+		{80, 50},
+		{90, 28},
+		{100, 30},
+		{104, 32},
+		{105, 33},
+		{108, 34},
+		{113, 41},
+		{120, 36},
+		{140, 45}, // exact reported bug dimension
+		{160, 24}, // ultra-wide short
+		{180, 33}, // wide near compact boundary
+		{200, 50},
+	}
+
+	buildTwoPlayerWithPile := func() UIModel {
+		g, err := truco.NewGame([]string{"joao", "CPU-2"}, []bool{false, true})
+		if err != nil {
+			t.Fatalf("NewGame(2p) error: %v", err)
+		}
+		m := InitialModel(g)
+		m.dealFrames = 0
+		m.snapshot.TurnPlayer = 0
+		m.snapshot.CurrentHand.Turn = 0
+		m.snapshot.CurrentHand.Round = 2
+		m.snapshot.CurrentHand.Vira = truco.Card{Rank: truco.RQ, Suit: truco.Diamonds}
+		m.snapshot.CurrentHand.Manilha = truco.RJ
+		m.snapshot.Players[0].Hand = []truco.Card{
+			{Rank: truco.RA, Suit: truco.Spades},
+			{Rank: truco.R7, Suit: truco.Hearts},
+		}
+		m.snapshot.Players[1].Hand = []truco.Card{
+			{Rank: truco.R4, Suit: truco.Clubs},
+			{Rank: truco.R5, Suit: truco.Diamonds},
+		}
+		m.snapshot.TrickPiles = []truco.TrickPile{
+			{Winner: 0, Team: 0, Round: 1, Cards: []truco.PlayedCard{
+				{PlayerID: 0, Card: truco.Card{Rank: truco.R3, Suit: truco.Clubs}},
+				{PlayerID: 1, Card: truco.Card{Rank: truco.R6, Suit: truco.Spades}},
+			}},
+		}
+		return m
+	}
+
+	buildFourPlayerBusy := func() UIModel {
+		m := newUIModelForFourPlayers(t)
+		m.dealFrames = 0
+		m.snapshot.TurnPlayer = 0
+		m.snapshot.CurrentHand.Turn = 0
+		m.snapshot.CurrentHand.Round = 3
+		m.snapshot.CurrentHand.Vira = truco.Card{Rank: truco.R4, Suit: truco.Clubs}
+		m.snapshot.CurrentHand.Manilha = truco.R5
+		m.snapshot.Players[0].Hand = []truco.Card{
+			{Rank: truco.RK, Suit: truco.Hearts},
+			{Rank: truco.R2, Suit: truco.Spades},
+			{Rank: truco.R6, Suit: truco.Diamonds},
+		}
+		m.snapshot.CurrentHand.RoundCards = []truco.PlayedCard{
+			{PlayerID: 1, Card: truco.Card{Rank: truco.R7, Suit: truco.Clubs}},
+			{PlayerID: 2, Card: truco.Card{Rank: truco.R5, Suit: truco.Spades}}, // leading manilha
+			{PlayerID: 3, Card: truco.Card{Rank: truco.R3, Suit: truco.Diamonds}},
+		}
+		m.snapshot.TrickPiles = []truco.TrickPile{
+			{Winner: 0, Team: 0, Round: 1, Cards: []truco.PlayedCard{{PlayerID: 0}, {PlayerID: 1}, {PlayerID: 2}, {PlayerID: 3}}},
+			{Winner: 0, Team: 0, Round: 2, Cards: []truco.PlayedCard{{PlayerID: 0}, {PlayerID: 1}, {PlayerID: 2}, {PlayerID: 3}}},
+			{Winner: 2, Team: 0, Round: 1, Cards: []truco.PlayedCard{{PlayerID: 0}, {PlayerID: 1}, {PlayerID: 2}, {PlayerID: 3}}},
+		}
+		m.playAnimFrames = 4
+		m.playAnimCardIndex = 2
+		return m
+	}
+
+	scenarios := []struct {
+		name  string
+		model UIModel
+	}{
+		{"2p_round2_with_monte", buildTwoPlayerWithPile()},
+		{"4p_round3_busy_with_flight_and_montes", buildFourPlayerBusy()},
+	}
+
+	for _, sc := range scenarios {
+		for _, sz := range resolutions {
+			m := sc.model
+			assertViewFitsBounds(t, &m, sz.w, sz.h)
+
+			plain := ansi.Strip(m.View())
+			me := m.snapshot.Players[0]
+
+			// Every card in the local player's hand MUST be visible.
+			for idx, card := range me.Hand {
+				if !cardAppearsInPlainView(plain, card) {
+					t.Fatalf("%s at %dx%d: hand card #%d (%s) missing from rendered view:\n%s",
+						sc.name, sz.w, sz.h, idx+1, suitSymbol(card), plain)
+				}
+				keyLabel := "[" + string(rune('1'+idx)) + "]"
+				if !strings.Contains(plain, keyLabel) {
+					t.Fatalf("%s at %dx%d: card index %s missing from rendered view:\n%s",
+						sc.name, sz.w, sz.h, keyLabel, plain)
+				}
+			}
+
+			// Vira card and played cards must be visible too.
+			if !cardAppearsInPlainView(plain, m.snapshot.CurrentHand.Vira) {
+				t.Fatalf("%s at %dx%d: vira (%s) missing from view:\n%s",
+					sc.name, sz.w, sz.h, suitSymbol(m.snapshot.CurrentHand.Vira), plain)
+			}
+			for _, pc := range m.snapshot.CurrentHand.RoundCards {
+				if !pc.FaceDown && !cardAppearsInPlainView(plain, pc.Card) {
+					t.Fatalf("%s at %dx%d: played card (%s) missing from view:\n%s",
+						sc.name, sz.w, sz.h, suitSymbol(pc.Card), plain)
+				}
+			}
+		}
+	}
+}
+
+func TestCardArtUniformWidths(t *testing.T) {
+	tiers := []cardVisualTier{cardTierFull, cardTierMedium, cardTierCompact, cardTierInline}
+	sampleCard := truco.Card{Rank: truco.RQ, Suit: truco.Diamonds}
+
+	checkUniform := func(label, art string) {
+		t.Helper()
+		lines := strings.Split(art, "\n")
+		if len(lines) == 0 {
+			t.Fatalf("%s rendered empty", label)
+		}
+		wantW := lipgloss.Width(lines[0])
+		for i, line := range lines {
+			if got := lipgloss.Width(line); got != wantW {
+				t.Fatalf("%s line %d width=%d, want %d (art=%q)", label, i, got, wantW, art)
+			}
+		}
+	}
+
+	for _, tier := range tiers {
+		checkUniform("card_normal", renderCardForTier(sampleCard, false, tier))
+		checkUniform("card_leading", renderCardForTier(sampleCard, true, tier))
+		checkUniform("card_back", renderCardBackForTier(tier))
+		checkUniform("card_ghost", renderGhostCardForTier(tier, false))
+		checkUniform("card_ghost_flash", renderGhostCardForTier(tier, true))
+	}
+}
+
+func TestEnforceLineBackgroundPreservesNestedLayers(t *testing.T) {
+	feltBG := "\x1b[48;5;22m"
+	boxBG := "\x1b[48;5;23m"
+	cardSeq := "\x1b[38;5;160;48;5;230m"
+	fgOnly := "\x1b[38;5;220m"
+
+	// Inner card + foreground-only text inside a box, then placed on felt.
+	boxContent := "│ " + cardSeq + "Q♦" + ansiReset + "  " + fgOnly + "[1]" + ansiReset + " │"
+	boxLine := enforceLineBackground(boxContent, boxBG)
+	tableLine := enforceLineBackground("   "+boxLine+"   ", feltBG)
+
+	if !strings.HasSuffix(tableLine, ansiReset) {
+		t.Fatalf("table line must terminate with ANSI reset, got %q", tableLine)
+	}
+
+	// Simulate an ANSI SGR tracker across every printed rune.
+	activeBG := ""
+	type cell struct {
+		ch rune
+		bg string
+	}
+	var cells []cell
+	for i := 0; i < len(tableLine); {
+		if tableLine[i] == '\x1b' && i+1 < len(tableLine) && tableLine[i+1] == '[' {
+			end := strings.IndexByte(tableLine[i:], 'm')
+			if end < 0 {
+				t.Fatalf("unterminated CSI sequence at %d", i)
+			}
+			seq := tableLine[i : i+end+1]
+			switch {
+			case seq == "\x1b[0m" || seq == "\x1b[m" || seq == "\x1b[49m":
+				activeBG = ""
+			case strings.Contains(seq, "48;5;22"):
+				activeBG = "22"
+			case strings.Contains(seq, "48;5;230"):
+				activeBG = "230"
+			case strings.Contains(seq, "48;5;23"):
+				activeBG = "23"
+			}
+			i += end + 1
+			continue
+		}
+		r := []rune(tableLine[i:])[0]
+		cells = append(cells, cell{ch: r, bg: activeBG})
+		i += len(string(r))
+	}
+
+	if activeBG != "" {
+		t.Fatalf("expected activeBG to be reset at end of line, still %q", activeBG)
+	}
+
+	var plain strings.Builder
+	for _, c := range cells {
+		plain.WriteRune(c.ch)
+	}
+	if got := plain.String(); got != "   │ Q♦  [1] │   " {
+		t.Fatalf("unexpected plain output %q", got)
+	}
+
+	// Verify exact background per character:
+	// [0..2] felt (22), [3..4] box (23), [5..6] card Q♦ (230),
+	// [7..13] box gap + [1] + box right (23), [14..16] felt (22).
+	wantBGs := []string{
+		"22", "22", "22",
+		"23", "23",
+		"230", "230",
+		"23", "23", "23", "23", "23", "23", "23",
+		"22", "22", "22",
+	}
+	for i, want := range wantBGs {
+		if cells[i].bg != want {
+			t.Fatalf("cell %d (%q) bg=%q, want %q (cells=%+v)", i, cells[i].ch, cells[i].bg, want, cells)
+		}
+	}
+}
+
+func TestAllocateVerticalZonesPriority(t *testing.T) {
+	// Case 1: Fits comfortably — preserves every section height and sums to tableBodyH.
+	topH, midH, botH := allocateVerticalZones(35, 7, 11, 10)
+	if topH+midH+botH != 35 {
+		t.Fatalf("sum=%d, want 35", topH+midH+botH)
+	}
+	if topH < 7 || midH < 11 || botH < 10 {
+		t.Fatalf("unexpected shrinking when fitting: top=%d mid=%d bot=%d", topH, midH, botH)
+	}
+
+	// Case 2: Extreme overflow — bottom hand retains priority.
+	topH, midH, botH = allocateVerticalZones(8, 5, 5, 5)
+	if topH+midH+botH != 8 {
+		t.Fatalf("overflow sum=%d, want 8", topH+midH+botH)
+	}
+	if botH < 5 {
+		t.Fatalf("bottom hand should be preserved first under overflow, got botH=%d", botH)
+	}
+}
+
+func TestMatchProgressBarAndRoadTo12InTopBar(t *testing.T) {
+	if got := ansi.Strip(renderMatchProgressBar(0, teamOneColor, true)); got != "○○○ ○○○ ○○○ ○○○" {
+		t.Fatalf("grouped 0/12 bar = %q", got)
+	}
+	if got := ansi.Strip(renderMatchProgressBar(4, teamTwoColor, true)); got != "●●● ●○○ ○○○ ○○○" {
+		t.Fatalf("grouped 4/12 bar = %q", got)
+	}
+	if got := ansi.Strip(renderMatchProgressBar(11, teamOneColor, false)); got != "●●●●●●●●●●●○" {
+		t.Fatalf("compact 11/12 bar = %q", got)
+	}
+	if got := ansi.Strip(renderMatchProgressBar(15, teamOneColor, false)); got != "●●●●●●●●●●●●" {
+		t.Fatalf("clamped 15/12 bar = %q", got)
+	}
+
+	m := newUIModelForTest(t)
+	m.dealFrames = 0
+	m.snapshot.MatchPoints[0] = 1
+	m.snapshot.MatchPoints[1] = 4
+
+	for _, sz := range []struct{ w, h int }{{64, 18}, {80, 24}, {113, 41}, {133, 47}} {
+		assertViewFitsBounds(t, &m, sz.w, sz.h)
+		plain := ansi.Strip(m.View())
+		if !strings.Contains(plain, "1/12") || !strings.Contains(plain, "4/12") {
+			t.Fatalf("missing 1/12 or 4/12 counters at %dx%d:\n%s", sz.w, sz.h, plain)
+		}
+		if !strings.Contains(plain, "●") || !strings.Contains(plain, "○") {
+			t.Fatalf("missing road-to-12 progress pips at %dx%d:\n%s", sz.w, sz.h, plain)
+		}
+	}
+}
+
+func TestTrucoDisputeShowsExplicitRaiseAcceptFoldKeys(t *testing.T) {
+	m := newUIModelForTest(t)
+	m.dealFrames = 0
+	m.snapshot.PendingRaiseFor = m.snapshot.Players[0].Team
+	m.snapshot.PendingRaiseTo = 3
+	m.snapshot.CurrentHand.Stake = 1
+	m.snapshot.CurrentHand.RaiseRequester = 1
+
+	// 1) During the Truco flash overlay, explicit keys for Aceitar, Subir, Correr must appear.
+	m.trucoFlashFrames = trucoFlashAnimFrames
+	assertViewFitsBounds(t, &m, 100, 32)
+	overlayPlain := strings.ToLower(ansi.Strip(m.View()))
+	for _, token := range []string{"[a]", "aceitar", "[t]", "subir", "[r]", "correr"} {
+		if !strings.Contains(overlayPlain, token) {
+			t.Fatalf("truco overlay missing %q:\n%s", token, overlayPlain)
+		}
+	}
+
+	// 2) After the flash ends, the table dispute banner + action bars must still show all 3 keys without clipping hand cards.
+	m.trucoFlashFrames = 0
+	for _, sz := range []struct{ w, h int }{{64, 18}, {80, 24}, {133, 47}} {
+		assertViewFitsBounds(t, &m, sz.w, sz.h)
+		plain := strings.ToLower(ansi.Strip(m.View()))
+		for _, token := range []string{"[a]", "aceitar", "[t]", "subir", "[r]", "correr"} {
+			if !strings.Contains(plain, token) {
+				t.Fatalf("dispute view at %dx%d missing %q:\n%s", sz.w, sz.h, token, plain)
+			}
+		}
+	}
+
+	// 3) At stake 12 (DOZE), raising past 12 must not be offered.
+	m.snapshot.PendingRaiseTo = 12
+	if m.canRaisePendingNow() {
+		t.Fatalf("canRaisePendingNow() should be false when PendingRaiseTo == 12")
+	}
+	view12 := strings.ToLower(ansi.Strip(m.View()))
+	if strings.Contains(view12, "[t] subir") {
+		t.Fatalf("should not offer [t] subir at stake 12:\n%s", view12)
+	}
+}
+
+func TestTrucoDisputeAliasKeysRaiseAndFold(t *testing.T) {
+	// 's' raises when responding to Truco
+	g1, err := truco.NewGame([]string{"Jogador-1", "Jogador-2"}, []bool{false, false})
+	if err != nil {
+		t.Fatalf("NewGame() error: %v", err)
+	}
+	if g1.Snapshot(0).TurnPlayer != 1 {
+		_ = g1.PlayCard(0, 0)
+	}
+	if err := g1.AskTruco(1); err != nil {
+		t.Fatalf("AskTruco(1): %v", err)
+	}
+	m1 := InitialModel(g1)
+	m1.width, m1.height = 100, 32
+	updated, _ := m1.Update(syncMsg{snapshot: g1.Snapshot(0)})
+	m1 = updated.(UIModel)
+	updated, _ = m1.Update(keyRune('s'))
+	m1 = updated.(UIModel)
+	if g1.Snapshot(0).PendingRaiseTo != 6 {
+		t.Fatalf("expected 's' alias to raise to 6, got PendingRaiseTo=%d (err=%v)", g1.Snapshot(0).PendingRaiseTo, m1.err)
+	}
+
+	// 'c' folds (correr) when responding to Truco
+	g2, err := truco.NewGame([]string{"Jogador-1", "Jogador-2"}, []bool{false, false})
+	if err != nil {
+		t.Fatalf("NewGame() error: %v", err)
+	}
+	if g2.Snapshot(0).TurnPlayer != 1 {
+		_ = g2.PlayCard(0, 0)
+	}
+	if err := g2.AskTruco(1); err != nil {
+		t.Fatalf("AskTruco(1): %v", err)
+	}
+	m2 := InitialModel(g2)
+	m2.width, m2.height = 100, 32
+	updated, _ = m2.Update(syncMsg{snapshot: g2.Snapshot(0)})
+	m2 = updated.(UIModel)
+	updated, _ = m2.Update(keyRune('c'))
+	m2 = updated.(UIModel)
+	if g2.Snapshot(0).MatchPoints[1] != 1 {
+		t.Fatalf("expected 'c' alias to fold and award 1 point to team 2, got MatchPoints=%v (err=%v)", g2.Snapshot(0).MatchPoints, m2.err)
 	}
 }

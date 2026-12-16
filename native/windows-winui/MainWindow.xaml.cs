@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.UI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -10,6 +11,7 @@ using WinRT.Interop;
 using TrucoWinUI.Models;
 using TrucoWinUI.ViewModels;
 using Windows.System;
+using Windows.UI.Core;
 
 namespace TrucoWinUI;
 
@@ -113,6 +115,43 @@ public sealed partial class MainWindow : Window
         if (e.Key == VirtualKey.Escape && ViewModel.IsDiagnosticsOpen && ViewModel.CloseDiagnosticsCommand.CanExecute(null))
         {
             ViewModel.CloseDiagnosticsCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+
+        if (FocusManager.GetFocusedElement(RootPanel.XamlRoot) is TextBox)
+        {
+            return;
+        }
+
+        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
+        var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu);
+        if (ctrl.HasFlag(CoreVirtualKeyStates.Down) || alt.HasFlag(CoreVirtualKeyStates.Down))
+        {
+            return;
+        }
+
+        if (ViewModel.CanAnswerRaise)
+        {
+            switch (e.Key)
+            {
+                case VirtualKey.A when ViewModel.CanAcceptTruco && ViewModel.AcceptTrucoCommand.CanExecute(null):
+                    ViewModel.AcceptTrucoCommand.Execute(null);
+                    e.Handled = true;
+                    return;
+                case VirtualKey.T or VirtualKey.S when ViewModel.CanRequestTruco && ViewModel.RequestTrucoCommand.CanExecute(null):
+                    ViewModel.RequestTrucoCommand.Execute(null);
+                    e.Handled = true;
+                    return;
+                case VirtualKey.R or VirtualKey.C when ViewModel.CanRefuseTruco && ViewModel.RefuseTrucoCommand.CanExecute(null):
+                    ViewModel.RefuseTrucoCommand.Execute(null);
+                    e.Handled = true;
+                    return;
+            }
+        }
+        else if (e.Key == VirtualKey.T && ViewModel.CanRequestTruco && ViewModel.RequestTrucoCommand.CanExecute(null))
+        {
+            ViewModel.RequestTrucoCommand.Execute(null);
             e.Handled = true;
         }
     }

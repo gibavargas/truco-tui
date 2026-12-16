@@ -31,6 +31,8 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
     public ObservableCollection<ActivityEntry> ChatFeed { get; } = [];
     public ObservableCollection<string> MatchLog { get; } = [];
     public ObservableCollection<string> DiagnosticsLog { get; } = [];
+    public ObservableCollection<MatchScorePipViewModel> UsScorePips { get; } = new(BuildScorePips(0, isFriendly: true));
+    public ObservableCollection<MatchScorePipViewModel> ThemScorePips { get; } = new(BuildScorePips(0, isFriendly: false));
 
     [ObservableProperty]
     private string statusText = "Runtime inicializando";
@@ -180,7 +182,13 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
     private bool canPlayFaceDown;
 
     [ObservableProperty]
-    private string requestTrucoLabel = "TRUCO!";
+    private string requestTrucoLabel = "[T] TRUCO!";
+
+    [ObservableProperty]
+    private string acceptTrucoLabel = "[A] Aceitar";
+
+    [ObservableProperty]
+    private string refuseTrucoLabel = "[R] Correr";
 
     [ObservableProperty]
     private bool canSendChat;
@@ -597,6 +605,7 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
         UpdateScreenState(bundle.Mode, preserveMenuPane);
         UpdateLobby(bundle.Lobby);
         UpdateTable(bundle.Match);
+        UpdateScorePips();
         UpdateActionState(bundle);
         NotifyStateChanged();
     }
@@ -611,6 +620,13 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
     {
         OnPropertyChanged(nameof(UsScore));
         OnPropertyChanged(nameof(ThemScore));
+        OnPropertyChanged(nameof(UsProgressValue));
+        OnPropertyChanged(nameof(ThemProgressValue));
+        OnPropertyChanged(nameof(UsProgressBrushHex));
+        OnPropertyChanged(nameof(ThemProgressBrushHex));
+        OnPropertyChanged(nameof(UsProgressAccessibilityLabel));
+        OnPropertyChanged(nameof(ThemProgressAccessibilityLabel));
+        OnPropertyChanged(nameof(DisputeBannerVisibility));
         OnPropertyChanged(nameof(StakeText));
         OnPropertyChanged(nameof(ViraText));
         OnPropertyChanged(nameof(ManilhaText));
@@ -683,9 +699,58 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
     public Microsoft.UI.Xaml.Visibility Trick1Visibility => string.IsNullOrWhiteSpace(Trick1Text) ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
     public Microsoft.UI.Xaml.Visibility Trick2Visibility => string.IsNullOrWhiteSpace(Trick2Text) ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
     public Microsoft.UI.Xaml.Visibility Trick3Visibility => string.IsNullOrWhiteSpace(Trick3Text) ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
+    public Microsoft.UI.Xaml.Visibility DisputeBannerVisibility => CanAnswerRaise ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
+
+    public const int MatchTargetPoints = 12;
 
     public int UsScore => _bundle.Match?.MatchPoints.GetValueOrDefault(0) ?? 0;
     public int ThemScore => _bundle.Match?.MatchPoints.GetValueOrDefault(1) ?? 0;
+    public double UsProgressValue => Math.Clamp(UsScore, 0, MatchTargetPoints);
+    public double ThemProgressValue => Math.Clamp(ThemScore, 0, MatchTargetPoints);
+    public string UsProgressBrushHex => UsScore >= MatchTargetPoints - 1 ? "#FFFFD54F" : "#FF4FD195";
+    public string ThemProgressBrushHex => ThemScore >= MatchTargetPoints - 1 ? "#FFFFD54F" : "#FFF47C63";
+    public string UsProgressAccessibilityLabel => $"Nós: {Math.Clamp(UsScore, 0, MatchTargetPoints)} de {MatchTargetPoints} pontos";
+    public string ThemProgressAccessibilityLabel => $"Eles: {Math.Clamp(ThemScore, 0, MatchTargetPoints)} de {MatchTargetPoints} pontos";
+
+    private void UpdateScorePips()
+    {
+        ReplacePips(UsScorePips, BuildScorePips(UsScore, isFriendly: true));
+        ReplacePips(ThemScorePips, BuildScorePips(ThemScore, isFriendly: false));
+    }
+
+    private static void ReplacePips(ObservableCollection<MatchScorePipViewModel> target, List<MatchScorePipViewModel> items)
+    {
+        target.Clear();
+        foreach (MatchScorePipViewModel item in items)
+        {
+            target.Add(item);
+        }
+    }
+
+    private static List<MatchScorePipViewModel> BuildScorePips(int points, bool isFriendly)
+    {
+        int clamped = Math.Clamp(points, 0, MatchTargetPoints);
+        bool isMatchPoint = clamped >= MatchTargetPoints - 1;
+        string filledHex = isMatchPoint
+            ? "#FFFFD54F"
+            : isFriendly
+                ? "#FF4FD195"
+                : "#FFF47C63";
+        const string emptyHex = "#26FFFFFF";
+
+        var list = new List<MatchScorePipViewModel>(MatchTargetPoints);
+        for (int i = 0; i < MatchTargetPoints; i++)
+        {
+            bool filled = i < clamped;
+            double rightGap = (i < MatchTargetPoints - 1 && (i + 1) % 3 == 0) ? 6 : 2;
+            list.Add(new MatchScorePipViewModel
+            {
+                FillHex = filled ? filledHex : emptyHex,
+                PipMargin = new Thickness(0, 0, rightGap, 0),
+            });
+        }
+        return list;
+    }
     public string StakeText => (_bundle.Match?.CurrentHand.Stake ?? 1).ToString(CultureInfo.InvariantCulture);
     public string ViraText => _bundle.Match?.CurrentHand?.Vira?.ShortLabel ?? "--";
     public string ManilhaText => _bundle.Match?.CurrentHand?.Manilha ?? "--";
@@ -935,15 +1000,41 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
         CanSendChat = HasActiveSession && !string.IsNullOrWhiteSpace(ChatInput);
         CanForceTick = hasMatch;
         CanStartNewHand = hasMatch && (bundle.Mode == "offline_match" || bundle.Mode == "host_match");
-        CanRequestTruco = hasMatch && actions.CanAskOrRaise;
+        int currentStake = match?.CurrentHand?.Stake ?? 1;
+        int pendingTo = (match?.PendingRaiseTo ?? 0) > 0
+            ? match!.PendingRaiseTo
+            : currentStake switch { 1 => 3, 3 => 6, 6 => 9, _ => 12 };
+        bool canEscalate = !actions.MustRespond || pendingTo < MatchTargetPoints;
+
+        CanRequestTruco = hasMatch && actions.CanAskOrRaise && canEscalate;
         CanAcceptTruco = hasMatch && actions.CanAccept;
         CanRefuseTruco = hasMatch && actions.CanRefuse;
         CanAnswerRaise = hasMatch && actions.MustRespond;
         CanPlayCards = hasMatch && actions.CanPlayCard && BottomSeat.HandCount > 0;
         CanPlayFaceDown = CanPlayCards && (match?.CurrentHand?.Round ?? 0) >= 2;
-        RequestTrucoLabel = hasMatch
-            ? GameStateHelper.GetAskTrucoLabel(match?.CurrentHand?.Stake)
-            : "TRUCO!";
+        if (hasMatch && actions.MustRespond)
+        {
+            AcceptTrucoLabel = $"[A] Aceitar ({pendingTo})";
+            RefuseTrucoLabel = "[R] Correr";
+            if (pendingTo < MatchTargetPoints)
+            {
+                string nextCall = GameStateHelper.GetAskTrucoLabel(pendingTo);
+                int nextTo = pendingTo switch { 3 => 6, 6 => 9, _ => 12 };
+                RequestTrucoLabel = $"[T] Subir ({nextCall} {nextTo})";
+            }
+            else
+            {
+                RequestTrucoLabel = "[T] Subir";
+            }
+        }
+        else
+        {
+            AcceptTrucoLabel = "[A] Aceitar";
+            RefuseTrucoLabel = "[R] Correr";
+            RequestTrucoLabel = hasMatch
+                ? $"[T] {GameStateHelper.GetAskTrucoLabel(match?.CurrentHand?.Stake)}"
+                : "[T] TRUCO!";
+        }
     }
 
     private void HandleEvent(AppEvent appEvent)
@@ -1508,4 +1599,10 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
 
         return -1;
     }
+}
+
+public sealed class MatchScorePipViewModel
+{
+    public string FillHex { get; init; } = "#26FFFFFF";
+    public Thickness PipMargin { get; init; } = new(0, 0, 2, 0);
 }

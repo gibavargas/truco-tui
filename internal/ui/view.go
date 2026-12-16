@@ -25,6 +25,7 @@ type uiPalette struct {
 	TextWarning    lipgloss.Color
 	TextAccent     lipgloss.Color
 	TextCardDark   lipgloss.Color
+	TextCardRed    lipgloss.Color
 	CardBackground lipgloss.Color
 	FrameBorder    lipgloss.Color
 	ScoreBarBG     lipgloss.Color
@@ -42,8 +43,8 @@ type uiPalette struct {
 var (
 	darkPalette = uiPalette{
 		FeltEdge:       lipgloss.Color("22"),
-		FeltMiddle:     lipgloss.Color("29"),
-		FeltCenter:     lipgloss.Color("30"),
+		FeltMiddle:     lipgloss.Color("23"),
+		FeltCenter:     lipgloss.Color("23"),
 		TextPrimary:    lipgloss.Color("230"),
 		TextMuted:      lipgloss.Color("109"),
 		TextDim:        lipgloss.Color("244"),
@@ -51,6 +52,7 @@ var (
 		TextWarning:    lipgloss.Color("220"),
 		TextAccent:     lipgloss.Color("221"),
 		TextCardDark:   lipgloss.Color("236"),
+		TextCardRed:    lipgloss.Color("160"),
 		CardBackground: lipgloss.Color("230"),
 		FrameBorder:    lipgloss.Color("94"),
 		ScoreBarBG:     lipgloss.Color("235"),
@@ -75,6 +77,7 @@ var (
 		TextWarning:    lipgloss.Color("136"),
 		TextAccent:     lipgloss.Color("94"),
 		TextCardDark:   lipgloss.Color("236"),
+		TextCardRed:    lipgloss.Color("124"),
 		CardBackground: lipgloss.Color("230"),
 		FrameBorder:    lipgloss.Color("95"),
 		ScoreBarBG:     lipgloss.Color("187"),
@@ -102,17 +105,17 @@ var (
 	lgPurple lipgloss.Color
 	lgDim    lipgloss.Color
 
+	cardRedColor lipgloss.Color
 	teamOneColor lipgloss.Color
 	teamTwoColor lipgloss.Color
 )
 
 // ── Reusable Styles ─────────────────────────────────────────────────────────
 var (
-	frameBorderStyle        lipgloss.Style
-	bigCardBlack            lipgloss.Style
-	bigCardCompact          lipgloss.Style
-	miniBack                lipgloss.Style
-	miniBackCompact         lipgloss.Style
+	frameBorderStyle      lipgloss.Style
+	bigCardBlack          lipgloss.Style
+	miniBack              lipgloss.Style
+	miniBackCompact       lipgloss.Style
 	headerStyle             lipgloss.Style
 	scoreStyle              lipgloss.Style
 	chipStyle               lipgloss.Style
@@ -133,10 +136,9 @@ var (
 	winnerStyle             lipgloss.Style
 	playerBoxStyle          lipgloss.Style
 	activePlayerBoxStyle    lipgloss.Style
-	activeNameStyle         lipgloss.Style
-	centerPanelStyle        lipgloss.Style
-	centerPanelCompactStyle lipgloss.Style
-	turnBadgeStyle          lipgloss.Style
+	activeNameStyle       lipgloss.Style
+	centerPanelStyle      lipgloss.Style
+	turnBadgeStyle        lipgloss.Style
 	leadingCardLabelStyle   lipgloss.Style
 	keyHintStyle            lipgloss.Style
 	keyHintKeyStyle         lipgloss.Style
@@ -144,7 +146,7 @@ var (
 )
 
 var currentThemeKey string
-var ansiFeltBG string
+var currentPalette uiPalette
 
 func ensureThemeStyles() {
 	themeKey := strings.ToLower(strings.TrimSpace(os.Getenv("TRUCO_THEME")))
@@ -163,6 +165,7 @@ func ensureThemeStyles() {
 }
 
 func applyThemeStyles(p uiPalette) {
+	currentPalette = p
 	lgGreen = p.FeltEdge
 	lgWhite = p.TextPrimary
 	lgRed = p.TextDanger
@@ -172,24 +175,24 @@ func applyThemeStyles(p uiPalette) {
 	lgGray = p.TextMuted
 	lgPurple = p.FrameBorder
 	lgDim = p.TextDim
+	cardRedColor = p.TextCardRed
 
 	feltEdgeColor = p.FeltEdge
 	feltMiddleColor = p.FeltMiddle
 	feltCenterColor = p.FeltCenter
-	ansiFeltBG = colorTo256BG(p.FeltEdge)
 
 	frameBorderStyle = lipgloss.NewStyle().Border(lipgloss.DoubleBorder()).BorderForeground(p.FrameBorder)
 	bigCardBlack = lipgloss.NewStyle().Background(p.CardBackground).Foreground(p.TextCardDark).Bold(true)
-	bigCardCompact = lipgloss.NewStyle().Background(p.CardBackground).Foreground(p.TextCardDark).Bold(true)
 	miniBack = lipgloss.NewStyle().
 		Background(p.FeltMiddle).
 		Foreground(p.TextAccent).
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(p.TextAccent).
+		BorderBackground(p.FeltMiddle).
 		Width(4).
 		Height(1).
 		Align(lipgloss.Center, lipgloss.Center)
-	miniBackCompact = lipgloss.NewStyle().Background(p.FeltMiddle).Foreground(p.TextAccent)
+	miniBackCompact = lipgloss.NewStyle().Foreground(p.TextAccent).Bold(true)
 	headerStyle = lipgloss.NewStyle().Background(p.FrameBorder).Foreground(p.TextPrimary).Bold(true).Padding(0, 2)
 	scoreStyle = lipgloss.NewStyle().Background(p.ScoreBarBG).Foreground(p.TextPrimary).Padding(0, 1)
 	chipStyle = lipgloss.NewStyle().Background(p.ScoreChipBG).Foreground(p.TextPrimary).Padding(0, 1).Bold(true)
@@ -210,11 +213,20 @@ func applyThemeStyles(p uiPalette) {
 	roundLabelStyle = lipgloss.NewStyle().Foreground(p.TextWarning).Bold(true)
 	alertStyle = lipgloss.NewStyle().Foreground(p.TextDanger).Bold(true)
 	winnerStyle = lipgloss.NewStyle().Foreground(p.TextWarning).Bold(true)
-	playerBoxStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(p.GridBorder).Background(p.FeltMiddle).Padding(0, 1)
+	playerBoxStyle = lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(p.GridBorder).
+		BorderBackground(p.FeltMiddle).
+		Background(p.FeltMiddle).
+		Padding(0, 1)
 	activePlayerBoxStyle = playerBoxStyle.BorderForeground(p.TextWarning).Bold(true)
 	activeNameStyle = lipgloss.NewStyle().Foreground(p.TextWarning).Bold(true)
-	centerPanelStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(p.TextMuted).Background(p.FeltCenter).Padding(0, 1)
-	centerPanelCompactStyle = lipgloss.NewStyle().Background(p.FeltCenter)
+	centerPanelStyle = lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(p.TextMuted).
+		BorderBackground(p.FeltCenter).
+		Background(p.FeltCenter).
+		Padding(0, 1)
 	turnBadgeStyle = lipgloss.NewStyle().Background(p.TurnBadgeBG).Foreground(p.TextWarning).Bold(true).Padding(0, 1)
 	leadingCardLabelStyle = lipgloss.NewStyle().Foreground(p.TextWarning).Bold(true)
 	keyHintStyle = lipgloss.NewStyle().Foreground(p.TextDim)
@@ -222,16 +234,9 @@ func applyThemeStyles(p uiPalette) {
 	tableGridCellStyle = lipgloss.NewStyle().
 		Border(lipgloss.NormalBorder()).
 		BorderForeground(p.GridBorder).
+		BorderBackground(p.FeltCenter).
 		Background(p.FeltCenter).
 		Padding(0, 1)
-}
-
-func colorTo256BG(c lipgloss.Color) string {
-	s := strings.TrimSpace(string(c))
-	if s == "" {
-		return ""
-	}
-	return "\x1b[48;5;" + s + "m"
 }
 
 func init() {
@@ -250,10 +255,14 @@ func (m UIModel) View() string {
 	if m.width < minRenderWidth || m.height < minRenderHeight {
 		title := tr("terminal_too_small_title")
 		desc := fmt.Sprintf(tr("terminal_too_small_desc"), minRenderWidth, minRenderHeight, m.width, m.height)
+		boxW := minInt(52, maxInt(12, m.width-2))
 		warningBox := lipgloss.NewStyle().
 			Border(lipgloss.DoubleBorder()).
 			BorderForeground(lgRed).
-			Padding(1, 2).
+			BorderBackground(lgBlack).
+			Background(lgBlack).
+			Width(boxW).
+			Padding(0, 1).
 			Align(lipgloss.Center).
 			Render(fmt.Sprintf("%s\n\n%s", title, desc))
 		return fitBlock(warningBox, maxInt(1, m.width), maxInt(1, m.height), lipgloss.Center, lipgloss.Center, lgBlack)
@@ -263,7 +272,8 @@ func (m UIModel) View() string {
 
 func (m UIModel) renderHeader(w int) string {
 	headerTitle := tr("header_title")
-	return headerStyle.Width(w).Align(lipgloss.Center).Render(fitSingleLine(headerTitle, maxInt(1, w-headerHorizontalPadding)))
+	maxTitleW := maxInt(1, w-headerHorizontalPadding)
+	return headerStyle.Width(w).Align(lipgloss.Center).Render(clip(headerTitle, maxTitleW))
 }
 
 func (m UIModel) renderTableArea(w int, lp layoutProfile, playersMap map[string]*truco.Player, turnID int, turnName string, localIdx int) string {
@@ -271,42 +281,66 @@ func (m UIModel) renderTableArea(w int, lp layoutProfile, playersMap map[string]
 	if innerW < 1 {
 		innerW = 1
 	}
-	// Opponent at the top
-	topSection := m.renderTopPlayer(playersMap["top"], turnID, lp.compact)
 
-	// Center section (left player | table center | right player)
-	centerSection := m.renderMiddle(playersMap["left"], playersMap["right"], turnID, turnName, innerW, lp)
+	if m.trucoFlashFrames > 0 {
+		return m.renderTrucoOverlay(innerW, lp.tableBodyH)
+	}
+	if m.tableSweepFrames > 0 {
+		return m.renderTrickSweepOverlay(innerW, lp.tableBodyH)
+	}
+	if m.trickOverlayMsg != "" {
+		return m.renderTrickOverlay(innerW, lp.tableBodyH, m.trickOverlayMsg)
+	}
 
-	// Local player at the bottom
-	botSection := m.renderBottomPlayer(localIdx, turnID, lp.compact)
+	plans := tableRenderPlans()
+	var topSection, centerSection, botSection string
+	for i, plan := range plans {
+		topSection = m.renderTopPlayer(playersMap["top"], turnID, innerW, plan)
+		centerSection = m.renderMiddle(playersMap["left"], playersMap["right"], turnID, turnName, innerW, lp, plan)
+		botSection = m.renderBottomPlayer(localIdx, turnID, innerW, plan)
 
-	topBlock := fitBlock(topSection, innerW, lp.topH, lipgloss.Center, lipgloss.Center, feltEdgeColor)
-	midBlock := fitBlock(centerSection, innerW, lp.midH, lipgloss.Center, lipgloss.Center, feltMiddleColor)
-	botBlock := fitBlock(botSection, innerW, lp.botH, lipgloss.Center, lipgloss.Bottom, feltEdgeColor)
+		needH := blockHeight(topSection) + blockHeight(centerSection) + blockHeight(botSection)
+		maxW := maxInt(blockWidth(topSection), maxInt(blockWidth(centerSection), blockWidth(botSection)))
+		if (needH <= lp.tableBodyH && maxW <= innerW) || i == len(plans)-1 {
+			break
+		}
+	}
+
+	allocTopH, allocMidH, allocBotH := allocateVerticalZones(
+		lp.tableBodyH,
+		blockHeight(topSection),
+		blockHeight(centerSection),
+		blockHeight(botSection),
+	)
+
+	// Anchor the local player's hand to the bottom when it fits; if ever forced
+	// to truncate, preserve the top of botSection where the hand cards live.
+	botVAlign := lipgloss.Bottom
+	if blockHeight(botSection) > allocBotH {
+		botVAlign = lipgloss.Top
+	}
+
+	topBlock := fitBlock(topSection, innerW, allocTopH, lipgloss.Center, lipgloss.Center, feltEdgeColor)
+	midBlock := fitBlock(centerSection, innerW, allocMidH, lipgloss.Center, lipgloss.Center, feltEdgeColor)
+	botBlock := fitBlock(botSection, innerW, allocBotH, lipgloss.Center, botVAlign, feltEdgeColor)
 
 	tableBody := lipgloss.JoinVertical(lipgloss.Center, topBlock, midBlock, botBlock)
-	// Keep the felt background active after nested style resets so the
-	// "table" area never falls back to terminal default black.
-	tableBody = enforceBackground(tableBody, ansiFeltBG)
-
-	framedTable := frameBorderStyle.Render(tableBody)
-	if m.trucoFlashFrames > 0 {
-		framedTable = m.renderTrucoOverlay(innerW, lp.tableBodyH)
-	} else if m.tableSweepFrames > 0 {
-		framedTable = m.renderTrickSweepOverlay(innerW, lp.tableBodyH)
-	} else if m.trickOverlayMsg != "" {
-		framedTable = m.renderTrickOverlay(innerW, lp.tableBodyH, m.trickOverlayMsg)
-	}
-	return framedTable
+	return frameBorderStyle.Render(tableBody)
 }
 
 func (m UIModel) renderFooter(w int, lp layoutProfile) (string, string, string) {
-	tabBar := tabBarStyle.Width(w).Render(fitSingleLine(m.renderTabs(), maxInt(1, w-tabHorizontalPadding)))
+	tabBar := enforceBlockBackground(
+		tabBarStyle.Width(w).Render(fitSingleLine(m.renderTabs(), maxInt(1, w-tabHorizontalPadding))),
+		currentPalette.TabBarBG,
+	)
 	tabPanel := m.renderTabPanel(w, lp.panelLines)
 
 	// ─── 4. Status / Help bar ───────────────────────────────────────────
 	statusLine := fitSingleLine(m.renderStatusLine(maxInt(1, w-statusHorizontalPadding)), maxInt(1, w-statusHorizontalPadding))
-	helpBar := helpStyle.Width(w).Render(statusLine)
+	helpBar := enforceBlockBackground(
+		helpStyle.Width(w).Render(statusLine),
+		currentPalette.HelpBarBG,
+	)
 	return tabBar, tabPanel, helpBar
 }
 
@@ -316,8 +350,8 @@ func (m UIModel) renderScoreAndRoleBars(w int, lp layoutProfile, turnName string
 		scoreTurnName = clip(turnName, compactTurnNameMax)
 	}
 
-	t1Score := fmt.Sprintf("T1 %d", m.snapshot.MatchPoints[0])
-	t2Score := fmt.Sprintf("T2 %d", m.snapshot.MatchPoints[1])
+	t1Score := fmt.Sprintf("T1 %d/%d", m.snapshot.MatchPoints[0], matchTargetPoints)
+	t2Score := fmt.Sprintf("T2 %d/%d", m.snapshot.MatchPoints[1], matchTargetPoints)
 	stake := fmt.Sprintf("%s %d", tr("score_stake"), m.snapshot.CurrentHand.Stake)
 	stakeLadder := fmt.Sprintf("%s %s", tr("score_stake_ladder"), stakeLadderLabel(m.snapshot.CurrentHand.Stake, m.snapshot.PendingRaiseTo))
 	viraStr := suitSymbol(m.snapshot.CurrentHand.Vira)
@@ -350,9 +384,12 @@ func (m UIModel) renderScoreAndRoleBars(w int, lp layoutProfile, turnName string
 		}
 	}
 	scoreLine := joinSegmentsWithinWidth(scoreInnerW, scoreSegments...)
-	scoreBar := scoreStyle.Width(w).Render(scoreLine)
-	roleBar := helpStyle.Width(w).Render(
-		fitSingleLine(m.renderRoleLane(maxInt(1, w-statusHorizontalPadding)), maxInt(1, w-statusHorizontalPadding)),
+	scoreBar := enforceBlockBackground(scoreStyle.Width(w).Render(scoreLine), currentPalette.ScoreBarBG)
+	roleBar := enforceBlockBackground(
+		helpStyle.Width(w).Render(
+			fitSingleLine(m.renderRoleLane(maxInt(1, w-statusHorizontalPadding)), maxInt(1, w-statusHorizontalPadding)),
+		),
+		currentPalette.HelpBarBG,
 	)
 	return scoreBar, roleBar
 }
@@ -399,17 +436,28 @@ func (m UIModel) renderTrickOverlay(innerW, bodyH int, msg string) string {
 	title := roundLabelStyle.Foreground(tone).Render(tr("overlay_trick_end_title"))
 	info := winnerStyle.Foreground(tone).Render(msg)
 	content := lipgloss.JoinVertical(lipgloss.Center, title, "", info)
-	panel := fitBlock(content, innerW, bodyH, lipgloss.Center, lipgloss.Center, lgGreen)
-	panel = enforceBackground(panel, ansiFeltBG)
+	panel := fitBlock(content, innerW, bodyH, lipgloss.Center, lipgloss.Center, feltEdgeColor)
 	frame := frameBorderStyle.BorderForeground(tone)
 	return frame.Render(panel)
 }
 
 func (m UIModel) renderTrucoOverlay(innerW, bodyH int) string {
 	bg, fg, border := trucoFlashPalette(m.trucoFlashFrames, m.uiFrame)
-	title := lipgloss.NewStyle().Foreground(fg).Bold(true).Render("TRUCO!")
-	sub := lipgloss.NewStyle().Foreground(fg).Render(tr("overlay_stake_in_dispute"))
-	content := lipgloss.JoinVertical(lipgloss.Center, title, "", sub)
+	pendingTo := m.pendingRaiseTarget()
+	callLabel := strings.ToUpper(raiseLabelUI(pendingTo))
+	raiseBy := safePlayerName(m.snapshot.Players, m.snapshot.CurrentHand.RaiseRequester)
+
+	title := lipgloss.NewStyle().Foreground(fg).Bold(true).Render(fmt.Sprintf("%s! (%d)", callLabel, pendingTo))
+	sub := lipgloss.NewStyle().Foreground(fg).Render(fmt.Sprintf(tr("overlay_truco_dispute_by_format"), tr("overlay_truco_dispute_title"), pendingTo, raiseBy))
+	controls := m.renderTrucoDisputeControls(maxInt(16, innerW-4))
+
+	rows := []string{title, sub}
+	if bodyH >= 7 {
+		rows = []string{title, "", sub, "", controls}
+	} else {
+		rows = append(rows, controls)
+	}
+	content := lipgloss.JoinVertical(lipgloss.Center, rows...)
 	panel := fitBlock(content, innerW, bodyH, lipgloss.Center, lipgloss.Center, bg)
 	frame := frameBorderStyle.BorderForeground(border)
 	return frame.Render(panel)
@@ -475,8 +523,7 @@ func (m UIModel) renderTrickSweepOverlay(innerW, bodyH int) string {
 	pile := lipgloss.NewStyle().Foreground(lgDim).Render(cardBacks)
 	lines[y] = fitSingleLine(strings.Repeat(" ", x)+pile, innerW)
 
-	panel := fitBlock(strings.Join(lines, "\n"), innerW, bodyH, lipgloss.Left, lipgloss.Top, lgGreen)
-	panel = enforceBackground(panel, ansiFeltBG)
+	panel := fitBlock(strings.Join(lines, "\n"), innerW, bodyH, lipgloss.Left, lipgloss.Top, feltEdgeColor)
 	frame := frameBorderStyle.BorderForeground(lgDim)
 	return frame.Render(panel)
 }
@@ -501,8 +548,9 @@ func (m UIModel) renderTabs() string {
 }
 
 func (m UIModel) renderTabPanel(w int, linesLimit int) string {
+	panelBG := currentPalette.HelpBarBG
 	panel := lipgloss.NewStyle().
-		Background(lipgloss.Color("236")).
+		Background(panelBG).
 		Foreground(lgWhite).
 		Padding(0, 1).
 		Width(w)
@@ -526,7 +574,7 @@ func (m UIModel) renderTabPanel(w int, linesLimit int) string {
 	for i := range lines {
 		lines[i] = fitSingleLine(lines[i], contentW)
 	}
-	return panel.Render(strings.Join(lines[:linesLimit], "\n"))
+	return enforceBlockBackground(panel.Render(strings.Join(lines[:linesLimit], "\n")), panelBG)
 }
 
 func (m UIModel) buildChatPanelLines(linesLimit, width int) []string {
@@ -648,55 +696,7 @@ func styleEventLine(line string) string {
 
 // ── Sections ────────────────────────────────────────────────────────────────
 
-func (m UIModel) renderTopPlayer(p *truco.Player, turnID int, compact bool) string {
-	if p == nil {
-		return ""
-	}
-	nameMax := defaultPlayerNameMax
-	if compact {
-		nameMax = compactPlayerNameMax
-	}
-	visibleCards := len(p.Hand)
-	if m.dealFrames > 0 {
-		visibleCards = cardsRevealed(visibleCards, m.dealFrames)
-	}
-	hand := renderMiniHand(visibleCards, compact)
-	return m.renderOpponentPlayer(p, turnID, nameMax, compact, "top", hand, true)
-}
-
-func (m UIModel) renderMiddle(left, right *truco.Player, turnID int, turnName string, w int, lp layoutProfile) string {
-	sideW := lp.sideW
-	centerW := w - sideW*2
-	if centerW < lp.centerMinW {
-		centerW = lp.centerMinW
-		sideW = maxInt(1, (w-centerW)/2)
-	}
-	if sideW < 1 {
-		sideW = 1
-	}
-	if centerW < 1 {
-		centerW = 1
-	}
-
-	nameMax := maxInt(4, sideW-4)
-	leftBlock := m.renderSidePlayer(left, turnID, nameMax, lp.compact, "left")
-	rightBlock := m.renderSidePlayer(right, turnID, nameMax, lp.compact, "right")
-
-	// Center: vira card + played cards
-	centerBlock := m.renderCenter(centerW, turnName, lp.compact)
-
-	leftCell := fitWidth(leftBlock, sideW, lipgloss.Center)
-	centerCell := fitWidth(centerBlock, centerW, lipgloss.Center)
-	rightCell := fitWidth(rightBlock, sideW, lipgloss.Center)
-
-	return lipgloss.JoinHorizontal(lipgloss.Center,
-		paintBlockBackground(leftCell, feltMiddleColor),
-		paintBlockBackground(centerCell, feltCenterColor),
-		paintBlockBackground(rightCell, feltMiddleColor),
-	)
-}
-
-func (m UIModel) renderSidePlayer(p *truco.Player, turnID, nameMax int, compact bool, side string) string {
+func (m UIModel) renderTopPlayer(p *truco.Player, turnID int, availW int, plan tableRenderPlan) string {
 	if p == nil {
 		return ""
 	}
@@ -704,8 +704,38 @@ func (m UIModel) renderSidePlayer(p *truco.Player, turnID, nameMax int, compact 
 	if m.dealFrames > 0 {
 		visibleCards = cardsRevealed(visibleCards, m.dealFrames)
 	}
-	hand := renderMiniHandVertical(visibleCards, compact)
-	return m.renderOpponentPlayer(p, turnID, nameMax, compact, side, hand, false)
+	return m.renderOpponentPlayer(p, turnID, availW, plan.topBoxed, plan.topShowRole, plan.topHand, false, "top", visibleCards)
+}
+
+func (m UIModel) renderMiddle(left, right *truco.Player, turnID int, turnName string, w int, lp layoutProfile, plan tableRenderPlan) string {
+	hasSides := left != nil || right != nil
+	sideW, centerW := computeMiddleColumnWidths(w, hasSides, lp)
+
+	if !hasSides {
+		return m.renderCenter(centerW, turnName, plan)
+	}
+
+	leftBlock := m.renderSidePlayer(left, turnID, sideW, plan, "left")
+	rightBlock := m.renderSidePlayer(right, turnID, sideW, plan, "right")
+	centerBlock := m.renderCenter(centerW, turnName, plan)
+
+	rowH := maxInt(1, maxInt(blockHeight(leftBlock), maxInt(blockHeight(centerBlock), blockHeight(rightBlock))))
+	leftCell := fitBlock(leftBlock, sideW, rowH, lipgloss.Center, lipgloss.Center, feltEdgeColor)
+	centerCell := fitBlock(centerBlock, centerW, rowH, lipgloss.Center, lipgloss.Center, feltEdgeColor)
+	rightCell := fitBlock(rightBlock, sideW, rowH, lipgloss.Center, lipgloss.Center, feltEdgeColor)
+
+	return lipgloss.JoinHorizontal(lipgloss.Top, leftCell, centerCell, rightCell)
+}
+
+func (m UIModel) renderSidePlayer(p *truco.Player, turnID, availW int, plan tableRenderPlan, side string) string {
+	if p == nil {
+		return ""
+	}
+	visibleCards := len(p.Hand)
+	if m.dealFrames > 0 {
+		visibleCards = cardsRevealed(visibleCards, m.dealFrames)
+	}
+	return m.renderOpponentPlayer(p, turnID, availW, plan.sideBoxed, plan.sideShowRole, plan.sideHand, plan.sideVertical, side, visibleCards)
 }
 
 func turnMarkerForPosition(pos string) string {
@@ -723,151 +753,266 @@ func turnMarkerForPosition(pos string) string {
 	}
 }
 
-func (m UIModel) renderOpponentPlayer(p *truco.Player, turnID, nameMax int, compact bool, pos, hand string, compactInline bool) string {
+func (m UIModel) renderOpponentPlayer(
+	p *truco.Player,
+	turnID int,
+	availW int,
+	boxed bool,
+	showRole bool,
+	handStyle miniHandStyle,
+	verticalHand bool,
+	pos string,
+	visibleCards int,
+) string {
 	if p == nil {
 		return ""
 	}
-	nameText := clip(playerNameTag(*p), nameMax)
+	if boxed && availW < 10 {
+		boxed = false
+	}
+	boxChrome := 0
+	if boxed {
+		boxChrome = 4
+	}
+	maxContentW := maxInt(4, availW-boxChrome)
+
+	nameCap := defaultPlayerNameMax
+	if pos == "left" || pos == "right" {
+		nameCap = minInt(nameCap, maxContentW)
+	} else {
+		nameCap = minInt(nameCap, maxContentW)
+	}
+
 	labelStyle := teamNameStyleForTeam(p.Team)
 	boxStyle := playerBoxStyle
+	var nameText string
 	if p.ID == turnID {
-		nameText = fmt.Sprintf("%s %s (%s)", turnMarkerForPosition(pos), nameText, tr("ui_turn_short"))
+		marker := turnMarkerForPosition(pos)
+		turnSuffix := " (" + tr("ui_turn_short") + ")"
+		reserved := lipgloss.Width(marker) + 1 + lipgloss.Width(turnSuffix)
+		if maxContentW > reserved+3 {
+			clipped := fitPlayerNameTag(*p, minInt(nameCap, maxContentW-reserved))
+			nameText = fmt.Sprintf("%s %s%s", marker, clipped, turnSuffix)
+		} else {
+			clipped := fitPlayerNameTag(*p, maxInt(2, maxContentW-lipgloss.Width(marker)-1))
+			nameText = fmt.Sprintf("%s %s", marker, clipped)
+		}
 		labelStyle = activeNameStyle.Foreground(teamColorForTeam(p.Team))
 		boxStyle = activePlayerBoxStyle
+	} else {
+		nameText = fitPlayerNameTag(*p, minInt(nameCap, maxContentW))
 	}
 	label := labelStyle.Render(nameText)
+
 	localIdx := m.localPlayerIdx
 	if m.snapshot.CurrentPlayerIdx >= 0 {
 		localIdx = m.snapshot.CurrentPlayerIdx
 	}
 	roleInfo := deriveSeatRoles(m.snapshot, localIdx, m.isOnline)[p.ID]
-	roleLine := keyHintStyle.Render(strings.Join(m.roleBadgeLabels(roleInfo), " · "))
-	pile := m.renderTrickPiles(p.ID, compact)
-	if compact {
-		rows := []string{label, roleLine, hand}
-		if pile != "" {
-			rows = append(rows, pile)
+	roleText := strings.Join(m.roleBadgeLabels(roleInfo), " · ")
+	pileInline := m.renderTrickPilesInline(p.ID)
+
+	hand := renderMiniHandStyled(visibleCards, handStyle, verticalHand, maxContentW)
+
+	rows := []string{label}
+	if showRole && roleText != "" {
+		if pileInline != "" && lipgloss.Width(roleText)+3+lipgloss.Width(pileInline) <= maxContentW {
+			rows = append(rows, keyHintStyle.Render(roleText)+" · "+pileInline)
+			pileInline = ""
+		} else {
+			rows = append(rows, keyHintStyle.Render(clip(roleText, maxContentW)))
 		}
-		return lipgloss.JoinVertical(lipgloss.Left, rows...)
 	}
-	rows := []string{label, roleLine, hand}
-	if pile != "" {
-		rows = append(rows, pile)
+	if hand != "" {
+		rows = append(rows, hand)
 	}
-	return boxStyle.Render(lipgloss.JoinVertical(lipgloss.Center, rows...))
+	if pileInline != "" {
+		if lipgloss.Width(pileInline) > maxContentW {
+			pileInline = m.renderTrickPilesShort(p.ID, maxContentW)
+		}
+		if pileInline != "" {
+			rows = append(rows, pileInline)
+		}
+	}
+
+	body := lipgloss.JoinVertical(lipgloss.Center, rows...)
+	if boxed {
+		return renderBoxWithBG(boxStyle, body, feltMiddleColor)
+	}
+	return body
 }
 
-func (m UIModel) renderCenter(w int, turnName string, compact bool) string {
+func (m UIModel) renderCenter(availW int, turnName string, plan tableRenderPlan) string {
+	tier := plan.centerCardTier
+	outerBox := plan.centerOuterBox
+	innerGrid := plan.centerInnerGrid
+
+	for {
+		rendered := m.buildCenterPanel(availW, turnName, tier, outerBox, innerGrid)
+		if blockWidth(rendered) <= availW {
+			return rendered
+		}
+		if innerGrid {
+			innerGrid = false
+			continue
+		}
+		if nextTier, ok := stepDownCardTier(tier); ok {
+			tier = nextTier
+			continue
+		}
+		if outerBox {
+			outerBox = false
+			continue
+		}
+		return rendered
+	}
+}
+
+func (m UIModel) buildCenterPanel(availW int, turnName string, tier cardVisualTier, outerBox bool, innerGrid bool) string {
 	s := m.snapshot
 
-	badgeName := clip(turnName, defaultTurnNameMax)
-	if compact {
-		badgeName = clip(turnName, compactTurnNameMax)
+	boxChrome := 0
+	if outerBox {
+		boxChrome = 4
 	}
+	contentW := maxInt(10, availW-boxChrome)
+
+	turnCap := defaultTurnNameMax
+	if tier >= cardTierCompact {
+		turnCap = compactTurnNameMax
+	}
+	badgeName := clip(turnName, turnCap)
 	turnBadgeText := tr("turn_badge_prefix") + badgeName
 	if s.TurnPlayer >= 0 && s.TurnPlayer < len(s.Players) && s.Players[s.TurnPlayer].CPU && !s.MatchFinished && s.PendingRaiseFor == -1 {
 		turnBadgeText = fmt.Sprintf("%s %s", turnBadgeText, cpuSpinnerFrame(m.uiFrame))
 	}
-	turnBadge := turnBadgeStyle.Render(turnBadgeText)
-	if compact {
-		turnBadge = turnBadgeStyle.Padding(0, 0).Render(turnBadgeText)
+	turnBadgeText = clip(turnBadgeText, maxInt(6, contentW-2))
+	tbStyle := turnBadgeStyle
+	if tier >= cardTierCompact {
+		tbStyle = turnBadgeStyle.Padding(0, 0)
 	}
+	turnBadge := tbStyle.Render(turnBadgeText)
 
-	// Vira card
-	viraLabel := viraLabelStyle.Render(tr("score_flip_label"))
-	viraCard := renderBigCard(s.CurrentHand.Vira, false, compact)
-	viraBlock := lipgloss.JoinVertical(lipgloss.Center, viraLabel, viraCard)
-
-	// Played cards
+	// Vira & played cards
 	leading := leadingCardIndexes(s.CurrentHand.RoundCards, s.CurrentHand.Manilha)
-	var playedCards []string
-	nameMax := defaultPlayedNameMax
-	if compact {
-		nameMax = compactPlayedNameMax
-	}
-	for i, pc := range s.CurrentHand.RoundCards {
-		pName := clip(safePlayerName(s.Players, pc.PlayerID), nameMax)
-		label := lipgloss.NewStyle().Foreground(lgDim).Render(pName)
-		card := renderBigCard(pc.Card, leading[i], compact)
-		if pc.FaceDown {
-			card = renderBigCardBack(compact)
-		}
-		if leading[i] {
-			label = leadingCardLabelStyle.Render("★ " + pName)
-		}
-		cardBlock := lipgloss.JoinVertical(lipgloss.Center, label, card)
-		if m.playAnimFrames > 0 && i == m.playAnimCardIndex {
-			// Pulso breve de destaque no destino enquanto a carta "viaja".
-			cardBlock = lipgloss.NewStyle().Bold(true).Render(cardBlock)
-		}
-		playedCards = append(playedCards, cardBlock)
-	}
+	gap := centerGapForTier(tier)
+	cardGap := cardGapForTier(tier)
+	playedNameMax := playedNameMaxForTier(tier)
 
-	panelStyle := centerPanelStyle
-	gap := "   "
-	cardGap := "  "
-	if compact {
-		panelStyle = centerPanelCompactStyle
-		gap = compactGap
-		cardGap = compactCardGap
+	var content string
+	if tier == cardTierInline {
+		viraChip := viraLabelStyle.Render(tr("score_flip_label")+":") + " " + renderCardForTier(s.CurrentHand.Vira, false, cardTierInline)
+		if len(s.CurrentHand.RoundCards) == 0 {
+			emptyMsg := lipgloss.NewStyle().Foreground(lgGray).Render(tr("table_empty"))
+			content = viraChip + "  " + emptyMsg
+		} else {
+			parts := []string{viraChip}
+			for i, pc := range s.CurrentHand.RoundCards {
+				pName := clip(safePlayerName(s.Players, pc.PlayerID), 5)
+				prefix := lipgloss.NewStyle().Foreground(lgDim).Render(pName + ":")
+				if leading[i] {
+					prefix = leadingCardLabelStyle.Render("★" + pName + ":")
+				}
+				card := renderCardForTier(pc.Card, leading[i], cardTierInline)
+				if pc.FaceDown {
+					card = renderCardBackForTier(cardTierInline)
+				}
+				parts = append(parts, prefix+card)
+			}
+			content = strings.Join(parts, " ")
+		}
 	} else {
-		gap = defaultGap
-		cardGap = defaultCardGap
+		viraLabel := viraLabelStyle.Render(tr("score_flip_label"))
+		viraCard := renderCardForTier(s.CurrentHand.Vira, false, tier)
+		viraBlock := lipgloss.JoinVertical(lipgloss.Center, viraLabel, viraCard)
+
+		var playedCards []string
+		for i, pc := range s.CurrentHand.RoundCards {
+			pName := clip(safePlayerName(s.Players, pc.PlayerID), playedNameMax)
+			label := lipgloss.NewStyle().Foreground(lgDim).Render(pName)
+			card := renderCardForTier(pc.Card, leading[i], tier)
+			if pc.FaceDown {
+				card = renderCardBackForTier(tier)
+			}
+			if leading[i] {
+				label = leadingCardLabelStyle.Render("★ " + pName)
+			}
+			cardBlock := lipgloss.JoinVertical(lipgloss.Center, label, card)
+			if m.playAnimFrames > 0 && i == m.playAnimCardIndex {
+				cardBlock = lipgloss.NewStyle().Bold(true).Render(cardBlock)
+			}
+			playedCards = append(playedCards, cardBlock)
+		}
+
+		if len(playedCards) == 0 {
+			emptyMsg := lipgloss.NewStyle().Foreground(lgGray).Render(tr("table_empty"))
+			if innerGrid {
+				viraCell := renderBoxWithBG(tableGridCellStyle, viraBlock, feltCenterColor)
+				playedCell := renderBoxWithBG(tableGridCellStyle, emptyMsg, feltCenterColor)
+				content = lipgloss.JoinHorizontal(lipgloss.Center, viraCell, " ", playedCell)
+			} else {
+				content = lipgloss.JoinHorizontal(lipgloss.Center, viraBlock, gap, emptyMsg)
+			}
+		} else {
+			played := joinHorizontalWithSpacer(lipgloss.Top, cardGap, playedCards...)
+			if innerGrid {
+				viraCell := renderBoxWithBG(tableGridCellStyle, viraBlock, feltCenterColor)
+				playedCell := renderBoxWithBG(tableGridCellStyle, played, feltCenterColor)
+				content = lipgloss.JoinHorizontal(lipgloss.Top, viraCell, " ", playedCell)
+			} else {
+				content = lipgloss.JoinHorizontal(lipgloss.Top, viraBlock, gap, played)
+			}
+		}
 	}
 
-	flight := m.renderFlightRow(w, compact)
-
-	if len(playedCards) == 0 {
-		emptyMsg := lipgloss.NewStyle().Foreground(lgGray).Render(tr("table_empty"))
-		content := lipgloss.JoinHorizontal(lipgloss.Center, viraBlock, gap, emptyMsg)
-		if !compact {
-			viraCell := tableGridCellStyle.Render(viraBlock)
-			playedCell := tableGridCellStyle.Render(emptyMsg)
-			content = lipgloss.JoinHorizontal(lipgloss.Top, viraCell, " ", playedCell)
-		}
-		rows := []string{turnBadge}
-		if m.dealFrames > 0 {
-			rows = append(rows, lipgloss.NewStyle().Foreground(lgCyan).Render(tr("table_shuffling_dealing")))
-		}
-		if flight != "" {
-			rows = append(rows, flight)
-		}
-		rows = append(rows, content)
-		panel := lipgloss.JoinVertical(lipgloss.Center, rows...)
-		return panelStyle.Render(panel)
-	}
-
-	played := joinHorizontalWithSpacer(lipgloss.Top, cardGap, playedCards...)
-	content := lipgloss.JoinHorizontal(lipgloss.Top, viraBlock, gap, played)
-	if !compact {
-		viraCell := tableGridCellStyle.Render(viraBlock)
-		playedCell := tableGridCellStyle.Render(played)
-		content = lipgloss.JoinHorizontal(lipgloss.Top, viraCell, " ", playedCell)
-	}
 	rows := []string{turnBadge}
-	if m.dealFrames > 0 {
-		rows = append(rows, lipgloss.NewStyle().Foreground(lgCyan).Render(tr("table_shuffling_dealing")))
+	if s.PendingRaiseFor != -1 && !s.MatchFinished {
+		pendingTo := m.pendingRaiseTarget()
+		raiseBy := safePlayerName(s.Players, s.CurrentHand.RaiseRequester)
+		disputeHead := alertStyle.Render(clip(
+			fmt.Sprintf("⚠ %s (%d) · %s", strings.ToUpper(raiseLabelUI(pendingTo)), pendingTo, raiseBy),
+			contentW,
+		))
+		controls := m.renderTrucoDisputeControls(contentW)
+		if tier <= cardTierMedium && contentW >= 32 {
+			rows = append(rows, disputeHead, controls)
+		} else {
+			rows = append(rows, controls)
+		}
 	}
-	if flight != "" {
+	if m.dealFrames > 0 {
+		rows = append(rows, lipgloss.NewStyle().Foreground(lgCyan).Render(clip(tr("table_shuffling_dealing"), contentW)))
+	}
+	if flight := m.renderCompactFlightRow(minInt(contentW, maxInt(blockWidth(content), 24))); flight != "" {
 		rows = append(rows, flight)
 	}
 	rows = append(rows, content)
+
 	panel := lipgloss.JoinVertical(lipgloss.Center, rows...)
-	return panelStyle.Render(panel)
+	if outerBox {
+		return renderBoxWithBG(centerPanelStyle, panel, feltCenterColor)
+	}
+	return panel
 }
 
-func (m UIModel) renderBottomPlayer(localIdx int, turnID int, compact bool) string {
+func (m UIModel) renderBottomPlayer(localIdx int, turnID int, availW int, plan tableRenderPlan) string {
+	if len(m.snapshot.Players) == 0 {
+		return ""
+	}
+	if localIdx < 0 || localIdx >= len(m.snapshot.Players) {
+		localIdx = 0
+	}
 	me := m.snapshot.Players[localIdx]
 
-	// Render face‑up cards with numeric indices underneath
-	var cards []string
-	var indices []string
-	idxWidth := 8
-	if compact {
-		idxWidth = compactCardIndexWidth
-	} else {
-		idxWidth = defaultCardIndexWidth
+	boxed := plan.botBoxed
+	if boxed && availW < 14 {
+		boxed = false
 	}
+	boxChrome := 0
+	if boxed {
+		boxChrome = 4
+	}
+	maxContentW := maxInt(8, availW-boxChrome)
 
 	hand := me.Hand
 	if m.dealFrames > 0 {
@@ -877,17 +1022,134 @@ func (m UIModel) renderBottomPlayer(localIdx int, turnID int, compact bool) stri
 		}
 	}
 
+	tier := plan.botCardTier
+	var handBlock string
+	for {
+		handBlock = m.renderLocalHandBlock(hand, tier)
+		if blockWidth(handBlock) <= maxContentW {
+			break
+		}
+		nextTier, ok := stepDownCardTier(tier)
+		if !ok {
+			break
+		}
+		tier = nextTier
+	}
+
+	// Name with turn indicator
+	nameCap := defaultBottomNameMax
+	if tier >= cardTierCompact {
+		nameCap = compactBottomNameMax
+	}
+	youSuffix := " (" + tr("ui_you_label") + ")"
+	boxStyle := playerBoxStyle
+	nameStyle := teamNameStyleForTeam(me.Team)
+	var nameText string
+	if turnID == me.ID {
+		marker := turnMarkerForPosition("bottom")
+		turnSuffix := " (" + tr("ui_turn_short") + ")"
+		reserved := lipgloss.Width(marker) + 1 + lipgloss.Width(youSuffix) + lipgloss.Width(turnSuffix)
+		clipped := fitPlayerNameTag(me, maxInt(4, minInt(nameCap, maxContentW-reserved)))
+		nameText = fmt.Sprintf("%s %s%s%s", marker, clipped, youSuffix, turnSuffix)
+		nameStyle = activeNameStyle.Foreground(teamColorForTeam(me.Team))
+		boxStyle = activePlayerBoxStyle
+	} else {
+		reserved := lipgloss.Width(youSuffix)
+		clipped := fitPlayerNameTag(me, maxInt(4, minInt(nameCap, maxContentW-reserved)))
+		nameText = clipped + youSuffix
+	}
+	nameLabel := nameStyle.Render(clip(nameText, maxContentW))
+
+	roleText := strings.Join(m.roleBadgeLabels(deriveSeatRoles(m.snapshot, localIdx, m.isOnline)[me.ID]), " · ")
+	pileInline := ""
+	if plan.botShowPile {
+		pileInline = m.renderTrickPilesInline(me.ID)
+	}
+
+	rows := []string{handBlock}
+	if plan.botShowRole && roleText != "" {
+		rows = append(rows, nameLabel)
+		if pileInline != "" && lipgloss.Width(roleText)+3+lipgloss.Width(pileInline) <= maxContentW {
+			rows = append(rows, keyHintStyle.Render(roleText)+" · "+pileInline)
+			pileInline = ""
+		} else {
+			rows = append(rows, keyHintStyle.Render(clip(roleText, maxContentW)))
+			if pileInline != "" {
+				rows = append(rows, m.fitPileInline(me.ID, pileInline, maxContentW))
+				pileInline = ""
+			}
+		}
+	} else {
+		if pileInline != "" && lipgloss.Width(nameLabel)+3+lipgloss.Width(pileInline) <= maxContentW {
+			rows = append(rows, nameLabel+" · "+pileInline)
+			pileInline = ""
+		} else {
+			rows = append(rows, nameLabel)
+			if pileInline != "" {
+				rows = append(rows, m.fitPileInline(me.ID, pileInline, maxContentW))
+				pileInline = ""
+			}
+		}
+	}
+
+	body := lipgloss.JoinVertical(lipgloss.Center, rows...)
+	if boxed {
+		return renderBoxWithBG(boxStyle, body, feltMiddleColor)
+	}
+	return body
+}
+
+func (m UIModel) fitPileInline(playerID int, pileInline string, maxW int) string {
+	if lipgloss.Width(pileInline) <= maxW {
+		return pileInline
+	}
+	return m.renderTrickPilesShort(playerID, maxW)
+}
+
+func (m UIModel) renderLocalHandBlock(hand []truco.Card, tier cardVisualTier) string {
 	ghostActive := m.ghostFrames > 0 && m.ghostCardSlot >= 0
 	totalSlots := len(hand)
 	if ghostActive {
 		totalSlots++
 	}
+	if totalSlots == 0 {
+		return lipgloss.NewStyle().Foreground(lgGray).Render(tr("table_no_cards"))
+	}
+
+	if tier == cardTierInline {
+		var pills []string
+		playableIdx := 1
+		for slot := 0; slot < totalSlots; slot++ {
+			if ghostActive && slot == m.ghostCardSlot {
+				flash := m.inputFlashFrames > 0 && m.inputFlashSlot == m.ghostCardSlot
+				pills = append(pills, renderGhostCardForTier(cardTierInline, flash))
+				continue
+			}
+			handIdx := slot
+			if ghostActive && slot > m.ghostCardSlot {
+				handIdx--
+			}
+			if handIdx < 0 || handIdx >= len(hand) {
+				continue
+			}
+			idx := indexStyle.Render(fmt.Sprintf("[%d]", playableIdx))
+			card := renderCardForTier(hand[handIdx], false, cardTierInline)
+			pills = append(pills, idx+" "+card)
+			playableIdx++
+		}
+		return strings.Join(pills, "  ")
+	}
+
+	idxWidth := cardIndexWidthForTier(tier)
+	gap := cardGapForTier(tier)
+	slots := make([]string, 0, totalSlots)
 	playableIdx := 1
 	for slot := 0; slot < totalSlots; slot++ {
 		if ghostActive && slot == m.ghostCardSlot {
 			flash := m.inputFlashFrames > 0 && m.inputFlashSlot == m.ghostCardSlot
-			cards = append(cards, renderGhostCard(compact, flash))
-			indices = append(indices, indexStyle.Width(idxWidth).Render("   "))
+			card := renderGhostCardForTier(tier, flash)
+			idx := indexStyle.Width(idxWidth).Render(" ")
+			slots = append(slots, lipgloss.JoinVertical(lipgloss.Center, card, idx))
 			continue
 		}
 		handIdx := slot
@@ -897,143 +1159,203 @@ func (m UIModel) renderBottomPlayer(localIdx int, turnID int, compact bool) stri
 		if handIdx < 0 || handIdx >= len(hand) {
 			continue
 		}
-		cards = append(cards, renderBigCard(hand[handIdx], false, compact))
+		card := renderCardForTier(hand[handIdx], false, tier)
 		idx := indexStyle.Width(idxWidth).Render(fmt.Sprintf("[%d]", playableIdx))
-		indices = append(indices, idx)
+		slots = append(slots, lipgloss.JoinVertical(lipgloss.Center, card, idx))
 		playableIdx++
 	}
+	return joinHorizontalWithSpacer(lipgloss.Top, gap, slots...)
+}
 
-	handRow := lipgloss.NewStyle().Foreground(lgGray).Render(tr("table_no_cards"))
-	if len(cards) > 0 {
-		handRow = lipgloss.JoinHorizontal(lipgloss.Top, cards...)
+func cardIndexWidthForTier(tier cardVisualTier) int {
+	switch tier {
+	case cardTierFull:
+		return defaultCardIndexWidth
+	case cardTierMedium:
+		return mediumCardIndexWidth
+	default:
+		return compactCardIndexWidth
 	}
-	idxRow := ""
-	if len(indices) > 0 {
-		idxRow = lipgloss.JoinHorizontal(lipgloss.Top, indices...)
-	}
+}
 
-	// Name with turn indicator
-	nameMax := defaultBottomNameMax
-	if compact {
-		nameMax = compactBottomNameMax
+func cardGapForTier(tier cardVisualTier) string {
+	switch tier {
+	case cardTierFull:
+		return defaultCardGap
+	case cardTierMedium:
+		return mediumCardGap
+	default:
+		return compactCardGap
 	}
-	nameText := clip(playerNameTag(me), nameMax) + " (" + tr("ui_you_label") + ")"
-	boxStyle := playerBoxStyle
-	nameStyle := teamNameStyleForTeam(me.Team)
-	if turnID == me.ID {
-		nameText = fmt.Sprintf("%s %s (%s)", turnMarkerForPosition("bottom"), nameText, tr("ui_turn_short"))
-		nameStyle = activeNameStyle.Foreground(teamColorForTeam(me.Team))
-		boxStyle = activePlayerBoxStyle
-	}
-	nameLabel := nameStyle.Render(nameText)
-	roleLine := keyHintStyle.Render(strings.Join(m.roleBadgeLabels(deriveSeatRoles(m.snapshot, localIdx, m.isOnline)[me.ID]), " · "))
-	pile := m.renderTrickPiles(me.ID, compact)
+}
 
-	if compact {
-		rows := []string{handRow}
-		if idxRow != "" {
-			rows = append(rows, idxRow)
-		}
-		rows = append(rows, nameLabel)
-		rows = append(rows, roleLine)
-		if pile != "" {
-			rows = append(rows, pile)
-		}
-		return lipgloss.JoinVertical(lipgloss.Center, rows...)
+func centerGapForTier(tier cardVisualTier) string {
+	switch tier {
+	case cardTierFull:
+		return defaultGap
+	case cardTierMedium:
+		return mediumGap
+	default:
+		return compactGap
 	}
-	rows := []string{handRow}
-	if idxRow != "" {
-		rows = append(rows, idxRow)
+}
+
+func playedNameMaxForTier(tier cardVisualTier) int {
+	switch tier {
+	case cardTierFull:
+		return defaultPlayedNameMax
+	case cardTierMedium:
+		return mediumPlayedNameMax
+	default:
+		return compactPlayedNameMax
 	}
-	rows = append(rows, nameLabel, roleLine)
-	if pile != "" {
-		rows = append(rows, pile)
-	}
-	return boxStyle.Render(lipgloss.JoinVertical(lipgloss.Center, rows...))
 }
 
 // ── Cards ───────────────────────────────────────────────────────────────────
 
-func renderBigCard(c truco.Card, leading bool, compact bool) string {
+func renderCardForTier(c truco.Card, leading bool, tier cardVisualTier) string {
 	sym := cardSuitGlyph(c.Suit)
 	rank := string(c.Rank)
 	fg := lgBlack
 	if c.Suit == "Ouros" || c.Suit == "Copas" {
-		fg = lgRed
-	}
-	if compact {
-		face := fmt.Sprintf("╭%s%s╮\n╰──╯", rank, sym)
-		style := bigCardCompact.Foreground(fg)
-		if leading {
-			style = style.Bold(true)
-		}
-		return style.Render(face)
+		fg = cardRedColor
 	}
 
-	topLeft := rank + sym
-	botRight := sym + rank
-	lines := []string{
-		"╭─────╮",
-		fmt.Sprintf("│%-2s   │", topLeft),
-		fmt.Sprintf("│  %s  │", sym),
-		fmt.Sprintf("│   %-2s│", botRight),
-		"╰─────╯",
-	}
-	cardFace := strings.Join(lines, "\n")
 	style := bigCardBlack.Foreground(fg)
 	if leading {
 		style = style.Bold(true)
 	}
-	rendered := style.Render(cardFace)
-	if leading {
-		return lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lgYellow).
-			Render(rendered)
+
+	switch tier {
+	case cardTierInline:
+		if leading {
+			return style.Render(fmt.Sprintf("[%s%s]", rank, sym))
+		}
+		return style.Render(fmt.Sprintf(" %s%s ", rank, sym))
+
+	case cardTierCompact:
+		if leading {
+			return style.Render(fmt.Sprintf("╔%s%s╗\n╚══╝", rank, sym))
+		}
+		return style.Render(fmt.Sprintf("╭%s%s╮\n╰──╯", rank, sym))
+
+	case cardTierMedium:
+		if leading {
+			lines := []string{
+				"╔═══╗",
+				fmt.Sprintf("║%s %s║", rank, sym),
+				"╚═══╝",
+			}
+			return style.Render(strings.Join(lines, "\n"))
+		}
+		lines := []string{
+			"╭───╮",
+			fmt.Sprintf("│%s %s│", rank, sym),
+			"╰───╯",
+		}
+		return style.Render(strings.Join(lines, "\n"))
+
+	default:
+		topLeft := rank + sym
+		botRight := sym + rank
+		if leading {
+			lines := []string{
+				"╔═════╗",
+				fmt.Sprintf("║%-2s   ║", topLeft),
+				fmt.Sprintf("║  %s  ║", sym),
+				fmt.Sprintf("║   %-2s║", botRight),
+				"╚═════╝",
+			}
+			return style.Render(strings.Join(lines, "\n"))
+		}
+		lines := []string{
+			"╭─────╮",
+			fmt.Sprintf("│%-2s   │", topLeft),
+			fmt.Sprintf("│  %s  │", sym),
+			fmt.Sprintf("│   %-2s│", botRight),
+			"╰─────╯",
+		}
+		return style.Render(strings.Join(lines, "\n"))
 	}
-	return rendered
 }
 
-func renderBigCardBack(compact bool) string {
-	if compact {
-		return bigCardCompact.
-			Foreground(lgGray).
-			Background(lgPurple).
-			Render("╭◇◇╮\n╰──╯")
+func renderCardBackForTier(tier cardVisualTier) string {
+	style := bigCardBlack.Foreground(lgGray).Background(lgPurple)
+	switch tier {
+	case cardTierInline:
+		return style.Render(" ◇◇ ")
+	case cardTierCompact:
+		return style.Render("╭◇◇╮\n╰──╯")
+	case cardTierMedium:
+		return style.Render(strings.Join([]string{
+			"╭───╮",
+			"│◇╳◇│",
+			"╰───╯",
+		}, "\n"))
+	default:
+		return style.Render(strings.Join([]string{
+			"╭─────╮",
+			"│◇ ╳ ◇│",
+			"│ ╳◇╳ │",
+			"│◇ ╳ ◇│",
+			"╰─────╯",
+		}, "\n"))
+	}
+}
+
+func renderMiniHandStyled(n int, style miniHandStyle, vertical bool, maxW int) string {
+	if n <= 0 {
+		return ""
+	}
+	if style == miniHandCount {
+		return miniBackCompact.Render(fmt.Sprintf("◇×%d", n))
+	}
+	if style == miniHandBoxed && !vertical && n*6 > maxW {
+		style = miniHandCompact
+	}
+	if style == miniHandBoxed && maxW < 6 {
+		style = miniHandCompact
+	}
+	if style == miniHandCompact && !vertical && n*3-1 > maxW {
+		return miniBackCompact.Render(fmt.Sprintf("◇×%d", n))
 	}
 
-	lines := []string{
-		"╭─────╮",
-		"│◇╲╱◇│",
-		"│ ╳╳ │",
-		"│◇╱╲◇│",
-		"╰─────╯",
+	if vertical {
+		if style == miniHandBoxed {
+			return renderMiniHandVertical(n, false)
+		}
+		return renderMiniHandVertical(n, true)
 	}
-	return bigCardBlack.
-		Foreground(lgGray).
-		Background(lgPurple).
-		Render(strings.Join(lines, "\n"))
+	if style == miniHandBoxed {
+		return renderMiniHand(n, false)
+	}
+	return renderMiniHand(n, true)
 }
 
 // renderMiniHand renders N compact card‑backs horizontally (for top opponent).
 func renderMiniHand(n int, compact bool) string {
-	if n == 0 {
+	if n <= 0 {
 		return ""
 	}
 	cardStyle := miniBack
+	gap := ""
 	if compact {
 		cardStyle = miniBackCompact
+		gap = " "
 	}
 	var cards []string
 	for i := 0; i < n; i++ {
 		cards = append(cards, cardStyle.Render("◇◇"))
+	}
+	if gap != "" {
+		return joinHorizontalWithSpacer(lipgloss.Center, gap, cards...)
 	}
 	return lipgloss.JoinHorizontal(lipgloss.Center, cards...)
 }
 
 // renderMiniHandVertical renders N compact card‑backs stacked vertically (for side opponents).
 func renderMiniHandVertical(n int, compact bool) string {
-	if n == 0 {
+	if n <= 0 {
 		return ""
 	}
 	cardStyle := miniBack
@@ -1076,6 +1398,23 @@ func playerNameTag(p truco.Player) string {
 		return tag + " [CPU]"
 	}
 	return tag
+}
+
+// fitPlayerNameTag progressively drops secondary tags ([CPU], [T1]) before
+// ellipsizing the player's actual name in narrow side seats.
+func fitPlayerNameTag(p truco.Player, maxW int) string {
+	if maxW <= 0 {
+		return ""
+	}
+	full := playerNameTag(p)
+	if lipgloss.Width(full) <= maxW {
+		return full
+	}
+	withTeam := fmt.Sprintf("%s [T%d]", p.Name, p.Team+1)
+	if lipgloss.Width(withTeam) <= maxW {
+		return withTeam
+	}
+	return clip(p.Name, maxW)
 }
 
 func teamColorForTeam(team int) lipgloss.Color {

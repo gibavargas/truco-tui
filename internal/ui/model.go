@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -207,7 +208,7 @@ func (m UIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		switch msg.String() {
+		switch strings.ToLower(msg.String()) {
 		case "v":
 			if !m.canFaceDownNow() {
 				return m, m.setTransientError(errors.New("carta virada indisponível agora"))
@@ -231,7 +232,10 @@ func (m UIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.visualState.onCardAccepted(idx)
 			return m, snapshotCmd(m.game, m.localPlayerIdx)
-		case "t":
+		case "t", "s":
+			if msg.String() != "t" && msg.String() != "T" && !m.mustRespondNow() {
+				return m, nil
+			}
 			if m.trickOverlayMsg != "" {
 				return m, nil
 			}
@@ -247,7 +251,10 @@ func (m UIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Batch(snapshotCmd(m.game, m.localPlayerIdx), m.setTransientError(err))
 			}
 			return m, snapshotCmd(m.game, m.localPlayerIdx)
-		case "r":
+		case "r", "c":
+			if msg.String() != "r" && msg.String() != "R" && !m.mustRespondNow() {
+				return m, nil
+			}
 			if m.trickOverlayMsg != "" {
 				return m, nil
 			}

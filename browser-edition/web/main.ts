@@ -219,6 +219,48 @@ root.addEventListener("change", (event) => {
   void applyLocale(readLocale(select.value));
 });
 
+window.addEventListener("keydown", (event) => {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || state.busyForm) {
+    return;
+  }
+  const active = document.activeElement as HTMLElement | null;
+  if (
+    active &&
+    (active.tagName === "INPUT" ||
+      active.tagName === "TEXTAREA" ||
+      active.tagName === "SELECT" ||
+      active.isContentEditable)
+  ) {
+    return;
+  }
+  const actions = state.bundle?.ui?.actions;
+  if (!actions || !state.bundle?.match || state.bundle.match.MatchFinished) {
+    return;
+  }
+  const key = event.key.toLowerCase();
+  let formId = "";
+  if (actions.must_respond) {
+    if (key === "a" && actions.can_accept) {
+      formId = "accept";
+    } else if ((key === "t" || key === "s") && actions.can_ask_or_raise) {
+      formId = "raise";
+    } else if ((key === "r" || key === "c") && actions.can_refuse) {
+      formId = "refuse";
+    }
+  } else if (key === "t" && actions.can_ask_or_raise) {
+    formId = "truco";
+  }
+  if (!formId) {
+    return;
+  }
+  const form = root.querySelector<HTMLFormElement>(`form[data-form-id="${formId}"]`);
+  if (!form) {
+    return;
+  }
+  event.preventDefault();
+  void submitForm(form);
+});
+
 window.addEventListener("resize", () => {
   window.clearTimeout(resizeTimer);
   resizeTimer = window.setTimeout(() => syncMeasuredBlocks(), 90);
@@ -1318,18 +1360,28 @@ function renderGame(): string {
         </div>
 
         <div class="topbar-scoreboard">
-          <div class="score-block score-block-friendly" data-team="us">
-            <span>${escapeHtml(t("team_us"))}</span>
-            <strong data-score="${usScore}">${usScore}</strong>
+          <div class="score-block score-block-friendly${usScore >= 11 ? " score-block-matchpoint" : ""}" data-team="us">
+            <div class="score-block-head">
+              <span>${escapeHtml(t("team_us"))}</span>
+              <span class="score-value-group">
+                <strong data-score="${usScore}">${usScore}</strong><small class="score-goal">/12</small>
+              </span>
+            </div>
+            ${renderMatchRoadTo12(t("team_us"), usScore, "us")}
           </div>
           <div class="score-center">
             <span class="score-round-tag">${escapeHtml(t("game_round"))} ${Math.min(match.CurrentHand.Round, 3)}/3 · ${escapeHtml(t("game_target"))}</span>
             <strong class="score-stake-badge${pendingFor >= 0 ? " score-stake-pending" : ""}">${escapeHtml(stakeLabel)}</strong>
             <div class="trick-dots" aria-label="${escapeHtml(t("game_trick_track"))}">${renderTrickDots(match)}</div>
           </div>
-          <div class="score-block score-block-foe" data-team="them">
-            <span>${escapeHtml(t("team_them"))}</span>
-            <strong data-score="${themScore}">${themScore}</strong>
+          <div class="score-block score-block-foe${themScore >= 11 ? " score-block-matchpoint" : ""}" data-team="them">
+            <div class="score-block-head">
+              <span>${escapeHtml(t("team_them"))}</span>
+              <span class="score-value-group">
+                <strong data-score="${themScore}">${themScore}</strong><small class="score-goal">/12</small>
+              </span>
+            </div>
+            ${renderMatchRoadTo12(t("team_them"), themScore, "them")}
           </div>
         </div>
 
@@ -1424,9 +1476,9 @@ function renderCallResponseBanner(
           <span>${escapeHtml(t("game_call_banner_sub", pendingTo, currentStake, currentStake > 1 ? "s" : ""))}</span>
         </div>
         <div class="call-banner-actions">
-          ${canAccept ? `<form data-api-action="accept" data-form-id="accept"><button class="secondary-button call-btn-accept" type="submit"${busyAttr("accept")}>${buttonLabel("accept", t("game_accept_btn", pendingTo))}</button></form>` : ""}
-          ${canEscalate ? `<form data-api-action="truco" data-form-id="raise"><button class="primary-button call-btn-raise" type="submit"${busyAttr("raise")}>${buttonLabel("raise", t("game_ask_raise_btn", raiseLabel(nextLevel), nextLevel))}</button></form>` : ""}
-          ${canRefuse ? `<form data-api-action="refuse" data-form-id="refuse"><button class="ghost-button danger call-btn-refuse" type="submit"${busyAttr("refuse")}>${buttonLabel("refuse", t("game_refuse_btn", currentStake))}</button></form>` : ""}
+          ${canAccept ? `<form data-api-action="accept" data-form-id="accept"><button class="secondary-button call-btn-accept" type="submit" aria-keyshortcuts="a"${busyAttr("accept")}><kbd class="keycap">A</kbd> ${buttonLabel("accept", t("game_accept_btn", pendingTo))}</button></form>` : ""}
+          ${canEscalate ? `<form data-api-action="truco" data-form-id="raise"><button class="primary-button call-btn-raise" type="submit" aria-keyshortcuts="t s"${busyAttr("raise")}><kbd class="keycap">T</kbd> ${buttonLabel("raise", t("game_ask_raise_btn", raiseLabel(nextLevel), nextLevel))}</button></form>` : ""}
+          ${canRefuse ? `<form data-api-action="refuse" data-form-id="refuse"><button class="ghost-button danger call-btn-refuse" type="submit" aria-keyshortcuts="r c"${busyAttr("refuse")}><kbd class="keycap">R</kbd> ${buttonLabel("refuse", t("game_refuse_btn", currentStake))}</button></form>` : ""}
         </div>
       </div>
     `;
@@ -1659,6 +1711,33 @@ function formatTrickRevealHeadline(match: MatchSnapshot, reveal: TrickRevealStat
   return t("trick_win", playerName(match, reveal.winner), reveal.round);
 }
 
+const MATCH_TARGET_POINTS = 12;
+
+function renderMatchRoadTo12(teamLabel: string, points: number, side: "us" | "them"): string {
+  const clamped = Math.max(0, Math.min(MATCH_TARGET_POINTS, points));
+  const isMatchPoint = clamped >= MATCH_TARGET_POINTS - 1;
+  const groups = Array.from({ length: 4 }, (_, groupIdx) => {
+    const pips = Array.from({ length: 3 }, (_, offset) => {
+      const idx = groupIdx * 3 + offset;
+      const filled = idx < clamped;
+      const cls = [
+        "score-bean",
+        filled ? "score-bean-filled" : "score-bean-empty",
+        filled && isMatchPoint ? "score-bean-gold" : "",
+      ].filter(Boolean).join(" ");
+      return `<span class="${cls}"></span>`;
+    }).join("");
+    return `<span class="score-bean-group">${pips}</span>`;
+  }).join("");
+  const ariaLabel = `${teamLabel}: ${clamped}/${MATCH_TARGET_POINTS}`;
+  return `
+    <div class="score-road score-road-${side}${isMatchPoint ? " score-road-matchpoint" : ""}">
+      <div class="score-beans" aria-hidden="true">${groups}</div>
+      <progress class="score-progress" max="${MATCH_TARGET_POINTS}" value="${clamped}" aria-label="${escapeHtml(ariaLabel)}"></progress>
+    </div>
+  `;
+}
+
 function renderTrickDots(match: MatchSnapshot): string {
   const localTeamId = localTeam(match);
   return Array.from({ length: 3 }, (_, index) => {
@@ -1790,7 +1869,7 @@ function renderTurnControls(canRaise: boolean, matchFinished: boolean, currentSt
   return `
     <div class="control-group">
       <form data-api-action="truco" data-form-id="truco">
-        <button class="primary-button truco-call-button" type="submit"${busyAttr("truco")}>🔥 ${buttonLabel("truco", label)}</button>
+        <button class="primary-button truco-call-button" type="submit" aria-keyshortcuts="t"${busyAttr("truco")}>🔥 <kbd class="keycap">T</kbd> ${buttonLabel("truco", label)}</button>
       </form>
     </div>
   `;
@@ -1839,11 +1918,32 @@ function renderFxLayers(): string {
   const layers: string[] = [];
 
   if (state.uiFx.trucoCall && state.uiFx.trucoCall.until > now) {
+    const actions = state.bundle?.ui?.actions;
+    const match = state.bundle?.match;
+    let keyHintHtml = "";
+    if (actions?.must_respond && match && !match.MatchFinished) {
+      const pendingTo = match.PendingRaiseTo || nextStake(match.CurrentHand.Stake);
+      const nextLevel = nextStake(pendingTo);
+      const hints: string[] = [];
+      if (actions.can_accept) {
+        hints.push(`<span><kbd class="keycap">A</kbd> ${escapeHtml(t("game_accept"))}</span>`);
+      }
+      if (actions.can_ask_or_raise && nextLevel > pendingTo) {
+        hints.push(`<span><kbd class="keycap">T</kbd> ${escapeHtml(t("game_raise"))} (${escapeHtml(raiseLabel(nextLevel))} ${nextLevel})</span>`);
+      }
+      if (actions.can_refuse) {
+        hints.push(`<span><kbd class="keycap">R</kbd> ${escapeHtml(t("game_refuse"))}</span>`);
+      }
+      if (hints.length > 0) {
+        keyHintHtml = `<div class="truco-flash-keys">${hints.join("")}</div>`;
+      }
+    }
     layers.push(`
       <div class="truco-flash-overlay" aria-live="polite" aria-atomic="true">
         <div class="truco-flash-card">
           <div class="truco-flash-text">${escapeHtml(state.uiFx.trucoCall.text)}</div>
           ${state.uiFx.trucoCall.sub ? `<div class="truco-flash-sub">${escapeHtml(state.uiFx.trucoCall.sub)}</div>` : ""}
+          ${keyHintHtml}
         </div>
       </div>
     `);

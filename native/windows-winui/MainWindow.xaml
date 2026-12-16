@@ -67,17 +67,28 @@
             <Style x:Key="MacScoreBadge" TargetType="Border">
                 <Setter Property="CornerRadius" Value="16" />
                 <Setter Property="Background" Value="{StaticResource MacScoreBadgeBrush}" />
-                <Setter Property="BorderBrush" Value="#1AFFFFFF" />
+                <Setter Property="BorderBrush" Value="#26FFFFFF" />
                 <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="Width" Value="80" />
-                <Setter Property="Height" Value="80" />
+                <Setter Property="MinWidth" Value="158" />
+                <Setter Property="Padding" Value="14,10" />
             </Style>
 
-            <Style x:Key="MacStakeBadge" TargetType="Border" BasedOn="{StaticResource MacScoreBadge}">
+            <Style x:Key="MacStakeBadge" TargetType="Border">
+                <Setter Property="CornerRadius" Value="16" />
+                <Setter Property="Background" Value="{StaticResource MacScoreBadgeBrush}" />
                 <Setter Property="BorderBrush" Value="#99FFD54F" />
                 <Setter Property="BorderThickness" Value="2" />
                 <Setter Property="Width" Value="90" />
+                <Setter Property="Height" Value="84" />
             </Style>
+
+            <DataTemplate x:Key="ScorePipTemplate">
+                <Border Width="6"
+                        Height="6"
+                        CornerRadius="3"
+                        Margin="{Binding PipMargin}"
+                        Background="{Binding FillHex, Converter={StaticResource HexToBrushConverter}}" />
+            </DataTemplate>
 
             <DataTemplate x:Key="GameCardTemplate">
                 <Border Width="110" Height="156" CornerRadius="14" BorderBrush="#66D6B16A" BorderThickness="1" Visibility="{Binding CardVisibility, FallbackValue=Collapsed}">
@@ -329,9 +340,29 @@
                             <!-- Left: Nos -->
                             <StackPanel HorizontalAlignment="Left" Margin="40,0,0,0">
                                 <Border Style="{StaticResource MacScoreBadge}">
-                                    <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="NÓS" FontSize="11" FontWeight="Bold" Foreground="{StaticResource MacTextMuted}" HorizontalAlignment="Center"/>
-                                        <TextBlock Text="{Binding UsScore}" FontSize="32" FontWeight="Black" Foreground="{StaticResource MacTextPrimary}" HorizontalAlignment="Center"/>
+                                    <StackPanel Spacing="6" VerticalAlignment="Center">
+                                        <Grid>
+                                            <TextBlock Text="NÓS" FontSize="11" FontWeight="Bold" Foreground="#FF9BF0C7" VerticalAlignment="Center" />
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="2">
+                                                <TextBlock Text="{Binding UsScore}" FontSize="26" FontWeight="Black" Foreground="{StaticResource MacTextPrimary}" />
+                                                <TextBlock Text="/12" FontSize="12" FontWeight="Bold" Foreground="{StaticResource MacTextMuted}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <ItemsControl ItemsSource="{Binding UsScorePips}" ItemTemplate="{StaticResource ScorePipTemplate}" HorizontalAlignment="Center">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <StackPanel Orientation="Horizontal" />
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                        </ItemsControl>
+                                        <ProgressBar Minimum="0"
+                                                     Maximum="12"
+                                                     Value="{Binding UsProgressValue}"
+                                                     Foreground="{Binding UsProgressBrushHex, Converter={StaticResource HexToBrushConverter}}"
+                                                     Background="#24FFFFFF"
+                                                     Height="5"
+                                                     CornerRadius="3"
+                                                     AutomationProperties.Name="{Binding UsProgressAccessibilityLabel}" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
@@ -347,9 +378,29 @@
                             <!-- Right: Eles -->
                             <StackPanel HorizontalAlignment="Right" Margin="0,0,40,0">
                                 <Border Style="{StaticResource MacScoreBadge}">
-                                    <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="ELES" FontSize="11" FontWeight="Bold" Foreground="{StaticResource MacTextMuted}" HorizontalAlignment="Center"/>
-                                        <TextBlock Text="{Binding ThemScore}" FontSize="32" FontWeight="Black" Foreground="{StaticResource MacTextPrimary}" HorizontalAlignment="Center"/>
+                                    <StackPanel Spacing="6" VerticalAlignment="Center">
+                                        <Grid>
+                                            <TextBlock Text="ELES" FontSize="11" FontWeight="Bold" Foreground="#FFFFB6A6" VerticalAlignment="Center" />
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="2">
+                                                <TextBlock Text="{Binding ThemScore}" FontSize="26" FontWeight="Black" Foreground="{StaticResource MacTextPrimary}" />
+                                                <TextBlock Text="/12" FontSize="12" FontWeight="Bold" Foreground="{StaticResource MacTextMuted}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <ItemsControl ItemsSource="{Binding ThemScorePips}" ItemTemplate="{StaticResource ScorePipTemplate}" HorizontalAlignment="Center">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <StackPanel Orientation="Horizontal" />
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                        </ItemsControl>
+                                        <ProgressBar Minimum="0"
+                                                     Maximum="12"
+                                                     Value="{Binding ThemProgressValue}"
+                                                     Foreground="{Binding ThemProgressBrushHex, Converter={StaticResource HexToBrushConverter}}"
+                                                     Background="#24FFFFFF"
+                                                     Height="5"
+                                                     CornerRadius="3"
+                                                     AutomationProperties.Name="{Binding ThemProgressAccessibilityLabel}" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
@@ -498,19 +549,34 @@
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
 
+                                <!-- Truco Dispute Banner -->
+                                <Border Visibility="{Binding DisputeBannerVisibility}"
+                                        Background="#E66E1E12"
+                                        BorderBrush="#CCFFD54F"
+                                        BorderThickness="1.5"
+                                        CornerRadius="12"
+                                        Padding="14,8"
+                                        HorizontalAlignment="Center"
+                                        AutomationProperties.LiveSetting="Assertive">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="🔥 TRUCO EM DISPUTA — escolha sua ação" FontSize="12" FontWeight="Black" Foreground="{StaticResource MacTextYellow}" HorizontalAlignment="Center" />
+                                        <TextBlock Text="{Binding PendingRaiseText}" FontSize="12" Foreground="{StaticResource MacTextPrimary}" HorizontalAlignment="Center" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
                                 <!-- Action Buttons -->
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12">
-                                    <Button Content="{Binding RequestTrucoLabel}" Command="{Binding RequestTrucoCommand}" IsEnabled="{Binding CanRequestTruco}" Background="#FFF57F17" Foreground="White" FontWeight="Bold" Padding="20,10" CornerRadius="8" BorderThickness="0" AutomationProperties.Name="Pedir ou aumentar truco" AutomationProperties.HelpText="Atalho Control T">
-                                        <Button.KeyboardAccelerators>
-                                            <KeyboardAccelerator Key="T" Modifiers="Control" />
-                                        </Button.KeyboardAccelerators>
-                                    </Button>
-                                    <Button Content="Aceitar" Command="{Binding AcceptTrucoCommand}" IsEnabled="{Binding CanAcceptTruco}" Background="#FF43A047" Foreground="White" FontWeight="Bold" Padding="20,10" CornerRadius="8" BorderThickness="0" AutomationProperties.Name="Aceitar pedido de truco" AutomationProperties.HelpText="Atalho Control A">
+                                    <Button Content="{Binding AcceptTrucoLabel}" Command="{Binding AcceptTrucoCommand}" IsEnabled="{Binding CanAcceptTruco}" Background="#FF43A047" Foreground="White" FontWeight="Bold" Padding="20,10" CornerRadius="8" BorderThickness="0" AutomationProperties.Name="Aceitar pedido de truco" AutomationProperties.HelpText="Atalho A ou Control A">
                                         <Button.KeyboardAccelerators>
                                             <KeyboardAccelerator Key="A" Modifiers="Control" />
                                         </Button.KeyboardAccelerators>
                                     </Button>
-                                    <Button Content="Recusar" Command="{Binding RefuseTrucoCommand}" IsEnabled="{Binding CanRefuseTruco}" Background="#FFE53935" Foreground="White" FontWeight="Bold" Padding="20,10" CornerRadius="8" BorderThickness="0" AutomationProperties.Name="Recusar pedido de truco" AutomationProperties.HelpText="Atalho Control R">
+                                    <Button Content="{Binding RequestTrucoLabel}" Command="{Binding RequestTrucoCommand}" IsEnabled="{Binding CanRequestTruco}" Background="#FFF57F17" Foreground="White" FontWeight="Bold" Padding="20,10" CornerRadius="8" BorderThickness="0" AutomationProperties.Name="Pedir ou aumentar truco" AutomationProperties.HelpText="Atalho T ou Control T">
+                                        <Button.KeyboardAccelerators>
+                                            <KeyboardAccelerator Key="T" Modifiers="Control" />
+                                        </Button.KeyboardAccelerators>
+                                    </Button>
+                                    <Button Content="{Binding RefuseTrucoLabel}" Command="{Binding RefuseTrucoCommand}" IsEnabled="{Binding CanRefuseTruco}" Background="#FFE53935" Foreground="White" FontWeight="Bold" Padding="20,10" CornerRadius="8" BorderThickness="0" AutomationProperties.Name="Correr do pedido de truco" AutomationProperties.HelpText="Atalho R ou Control R">
                                         <Button.KeyboardAccelerators>
                                             <KeyboardAccelerator Key="R" Modifiers="Control" />
                                         </Button.KeyboardAccelerators>

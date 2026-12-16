@@ -11,6 +11,7 @@ struct GameView: View {
     @State private var trickWinnerTeam: Int = -1
     @State private var trickTie: Bool = false
     @State private var chatMessage = ""
+    @FocusState private var isChatFocused: Bool
 
     private var copy: TrucoCopy {
         TrucoCopy(locale: store.bundle?.locale)
@@ -358,10 +359,18 @@ struct GameView: View {
         ZStack {
             VStack {
                 HStack(alignment: .top) {
-                    ScoreView(teamName: copy.text("Nós", "Us"), points: snap.teamScore.us)
+                    ScoreView(
+                        teamName: copy.text("Nós", "Us"),
+                        points: snap.teamScore.us,
+                        accentColor: Color(red: 0.31, green: 0.82, blue: 0.58)
+                    )
                     Spacer()
                     StakeInfoView(stake: snap.CurrentHand?.Stake ?? 1)
-                    ScoreView(teamName: copy.text("Eles", "Them"), points: snap.teamScore.them)
+                    ScoreView(
+                        teamName: copy.text("Eles", "Them"),
+                        points: snap.teamScore.them,
+                        accentColor: Color(red: 0.96, green: 0.49, blue: 0.39)
+                    )
                 }
                 .padding(.horizontal, layout.chromePadding)
                 .padding(.top, layout.headerTopPadding)
@@ -549,43 +558,87 @@ struct GameView: View {
     @ViewBuilder
     private func actionButtons(snap: MatchSnapshot, actions: ActionSnapshot?) -> some View {
         if actions?.must_respond == true {
-            HStack(spacing: 20) {
-                if actions?.can_ask_or_raise == true {
-                    let raiseTo = snap.PendingRaiseTo ?? nextStake(after: snap.CurrentHand?.Stake ?? 1)
-                    Button(raiseLabel(for: raiseTo)) {
-                        store.dispatchGameAction(action: "truco")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.yellow)
-                    .foregroundColor(.black)
-                    .controlSize(.large)
-                    .font(.headline.weight(.black))
-                }
+            let currentStake = snap.CurrentHand?.Stake ?? 1
+            let pendingTo = snap.PendingRaiseTo ?? nextStake(after: currentStake)
+            let nextTo = nextStake(after: pendingTo)
+            let canEscalate = actions?.can_ask_or_raise == true && pendingTo < 12 && nextTo > pendingTo
+            let requesterName = snap.Players?.first(where: { $0.playerID == snap.CurrentHand?.RaiseRequester })?.Name
+                ?? copy.text("Adversário", "Opponent")
+            let callName = raiseLabel(for: currentStake)
 
-                if actions?.can_accept == true {
-                    Button(copy.text("ACEITAR", "ACCEPT")) {
-                        store.dispatchGameAction(action: "accept")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
-                    .controlSize(.large)
-                    .font(.headline.weight(.black))
-                }
+            VStack(spacing: 10) {
+                Text("🔥 \(copy.text("TRUCO EM DISPUTA", "TRUCO IN DISPUTE")): \(callName) (\(pendingTo)) · \(requesterName)")
+                    .font(.caption.weight(.black))
+                    .foregroundColor(.yellow)
 
-                if actions?.can_refuse == true {
-                    Button(copy.text("CORRER", "FOLD")) {
-                        store.dispatchGameAction(action: "refuse")
+                HStack(spacing: 14) {
+                    if actions?.can_accept == true {
+                        Button("[A] \(copy.text("ACEITAR", "ACCEPT")) (\(pendingTo))") {
+                            store.dispatchGameAction(action: "accept")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                        .controlSize(.large)
+                        .font(.headline.weight(.black))
+                        .keyboardShortcut("a", modifiers: isChatFocused ? [.command, .control] : [])
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .controlSize(.large)
-                    .font(.headline.weight(.black))
+
+                    if canEscalate {
+                        Button("[T] \(copy.text("SUBIR", "RAISE")) (\(raiseLabel(for: pendingTo)) \(nextTo))") {
+                            store.dispatchGameAction(action: "truco")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.yellow)
+                        .foregroundColor(.black)
+                        .controlSize(.large)
+                        .font(.headline.weight(.black))
+                        .keyboardShortcut("t", modifiers: isChatFocused ? [.command, .control] : [])
+                    }
+
+                    if actions?.can_refuse == true {
+                        Button("[R] \(copy.text("CORRER", "FOLD"))") {
+                            store.dispatchGameAction(action: "refuse")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .controlSize(.large)
+                        .font(.headline.weight(.black))
+                        .keyboardShortcut("r", modifiers: isChatFocused ? [.command, .control] : [])
+                    }
                 }
             }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.red.opacity(0.28))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(Color.yellow.opacity(0.65), lineWidth: 1.5)
+                    )
+            )
+            .background(
+                Group {
+                    if !isChatFocused {
+                        if canEscalate {
+                            Button("") { store.dispatchGameAction(action: "truco") }
+                                .keyboardShortcut("s", modifiers: [])
+                                .opacity(0)
+                                .frame(width: 0, height: 0)
+                        }
+                        if actions?.can_refuse == true {
+                            Button("") { store.dispatchGameAction(action: "refuse") }
+                                .keyboardShortcut("c", modifiers: [])
+                                .opacity(0)
+                                .frame(width: 0, height: 0)
+                        }
+                    }
+                }
+            )
             .padding(.top, 10)
         } else if actions?.can_ask_or_raise == true {
             let label = snap.PendingRaiseTo != nil ? raiseLabel(for: snap.PendingRaiseTo!) : raiseLabel(for: snap.CurrentHand?.Stake ?? 1)
-            Button(label) {
+            Button("[T] \(label)") {
                 store.dispatchGameAction(action: "truco")
             }
             .buttonStyle(.borderedProminent)
@@ -593,6 +646,7 @@ struct GameView: View {
             .foregroundColor(.black)
             .controlSize(.large)
             .font(.headline.weight(.black))
+            .keyboardShortcut("t", modifiers: isChatFocused ? [.command, .control] : [])
             .padding(.top, 10)
         }
     }
@@ -718,6 +772,7 @@ struct GameView: View {
                         HStack {
                             TextField(copy.text("Digite uma mensagem...", "Type a message..."), text: $chatMessage)
                                 .textFieldStyle(.roundedBorder)
+                                .focused($isChatFocused)
                                 .onSubmit {
                                     sendChatIfNeeded()
                                 }
@@ -852,35 +907,91 @@ struct GameView: View {
 // MARK: - Sub-views
 
 private struct ScoreView: View {
+    private static let matchTargetPoints = 12
     let teamName: String
     let points: Int
-    
+    var accentColor: Color = Color(red: 0.31, green: 0.82, blue: 0.58)
+
+    private var clampedPoints: Int {
+        min(max(points, 0), Self.matchTargetPoints)
+    }
+
+    private var isMatchPoint: Bool {
+        clampedPoints >= Self.matchTargetPoints - 1
+    }
+
+    private var activeTint: Color {
+        isMatchPoint ? .yellow : accentColor
+    }
+
     var body: some View {
-        VStack {
-            Text(teamName.uppercased())
-                .font(.caption)
-                .fontWeight(.bold)
-                .foregroundColor(.white.opacity(0.7))
-            Text("\(points)")
-                .font(.system(size: 32, weight: .black, design: .rounded))
-                .foregroundColor(.white)
+        VStack(spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(teamName.uppercased())
+                    .font(.caption)
+                    .fontWeight(.bold)
+                    .foregroundColor(activeTint.opacity(0.9))
+                Spacer(minLength: 4)
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text("\(clampedPoints)")
+                        .font(.system(size: 26, weight: .black, design: .rounded))
+                        .foregroundColor(.white)
+                    Text("/\(Self.matchTargetPoints)")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundColor(.white.opacity(0.55))
+                }
+            }
+
+            // Road to 12: 12 beans grouped 3·3·3·3 + continuous progress track
+            HStack(spacing: 6) {
+                ForEach(0..<4, id: \.self) { group in
+                    HStack(spacing: 3) {
+                        ForEach(0..<3, id: \.self) { offset in
+                            let index = group * 3 + offset
+                            let filled = index < clampedPoints
+                            Circle()
+                                .fill(filled ? activeTint : Color.white.opacity(0.16))
+                                .frame(width: 6, height: 6)
+                                .shadow(color: filled ? activeTint.opacity(0.65) : .clear, radius: 3)
+                        }
+                    }
+                }
+            }
+
+            GeometryReader { geo in
+                let fraction = CGFloat(clampedPoints) / CGFloat(Self.matchTargetPoints)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.14))
+                    Capsule()
+                        .fill(activeTint)
+                        .frame(width: max(0, geo.size.width * fraction))
+                        .animation(.easeOut(duration: 0.25), value: clampedPoints)
+                }
+            }
+            .frame(height: 4)
         }
-        .frame(width: 80, height: 80)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(width: 152, height: 84)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(
                     LinearGradient(
-                        colors: [Color.black.opacity(0.58), Color.black.opacity(0.32)],
+                        colors: [Color.black.opacity(0.62), Color.black.opacity(0.34)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(isMatchPoint ? Color.yellow.opacity(0.65) : activeTint.opacity(0.32), lineWidth: isMatchPoint ? 1.5 : 1)
         )
         .shadow(color: .black.opacity(0.22), radius: 12, x: 0, y: 7)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(teamName)
+        .accessibilityValue("\(clampedPoints)/\(Self.matchTargetPoints)")
     }
 }
 

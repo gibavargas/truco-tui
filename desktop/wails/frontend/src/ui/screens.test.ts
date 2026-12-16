@@ -309,6 +309,110 @@ test("renderGameScreen network tab surfaces failover and seat strip for online p
   assert.match(html, /role="tabpanel"/);
 });
 
+test("renderGameScreen renders road-to-12 beans and progress bar for both teams", () => {
+  const bundle = baseBundle("offline_match");
+  bundle.match = fourPlayerMatch();
+  bundle.match.MatchPoints = { "0": 11, "1": 4 };
+  const html = renderGameScreen({
+    bundle,
+    panelTab: "pulse",
+    events: [],
+    isOnlineMode: false,
+    t,
+    escapeHtml,
+    busyAttr,
+    buttonLabel,
+    renderMetric,
+    renderEventFeed,
+    renderCard,
+    protocolLabel,
+    cardLabel,
+    playerName,
+    teamScore,
+    localTeam,
+    nextStake,
+    raiseLabel,
+    lastTrickCopy,
+    seatPositions: (match, _bundle) => seatPositions(match),
+  });
+
+  assert.match(html, /<progress class="game10-score-progress" max="12" value="11"/);
+  assert.match(html, /<progress class="game10-score-progress" max="12" value="4"/);
+  assert.match(html, /game10-score-badge-matchpoint/);
+  const totalBeans = (html.match(/game10-score-bean /g) || []).length;
+  assert.equal(totalBeans, 24);
+  const filledBeans = (html.match(/game10-score-bean-filled/g) || []).length;
+  assert.equal(filledBeans, 15);
+});
+
+test("renderGameScreen dispute banner shows explicit A, T, R keycaps and hides raise at 12", () => {
+  const bundle = baseBundle("offline_match");
+  bundle.match = fourPlayerMatch();
+  bundle.match.PendingRaiseFor = 0;
+  bundle.match.PendingRaiseTo = 3;
+  bundle.match.CurrentHand.RaiseRequester = 1;
+  bundle.ui.actions.must_respond = true;
+  bundle.ui.actions.can_accept = true;
+  bundle.ui.actions.can_refuse = true;
+  bundle.ui.actions.can_ask_or_raise = true;
+
+  const html = renderGameScreen({
+    bundle,
+    panelTab: "pulse",
+    events: [],
+    isOnlineMode: false,
+    t,
+    escapeHtml,
+    busyAttr,
+    buttonLabel,
+    renderMetric,
+    renderEventFeed,
+    renderCard,
+    protocolLabel,
+    cardLabel,
+    playerName,
+    teamScore,
+    localTeam,
+    nextStake,
+    raiseLabel,
+    lastTrickCopy,
+    seatPositions: (match, _bundle) => seatPositions(match),
+  });
+
+  assert.match(html, /game10-dispute-banner/);
+  assert.match(html, /<kbd class="game10-keycap">A<\/kbd>/);
+  assert.match(html, /<kbd class="game10-keycap">T<\/kbd>/);
+  assert.match(html, /<kbd class="game10-keycap">R<\/kbd>/);
+  assert.match(html, /aria-keyshortcuts="a"/);
+  assert.match(html, /aria-keyshortcuts="t s"/);
+  assert.match(html, /aria-keyshortcuts="r c"/);
+
+  bundle.match.PendingRaiseTo = 12;
+  const html12 = renderGameScreen({
+    bundle,
+    panelTab: "pulse",
+    events: [],
+    isOnlineMode: false,
+    t,
+    escapeHtml,
+    busyAttr,
+    buttonLabel,
+    renderMetric,
+    renderEventFeed,
+    renderCard,
+    protocolLabel,
+    cardLabel,
+    playerName,
+    teamScore,
+    localTeam,
+    nextStake,
+    raiseLabel,
+    lastTrickCopy,
+    seatPositions: (match, _bundle) => seatPositions(match),
+  });
+  assert.doesNotMatch(html12, /data-form-id="raise"/);
+});
+
 function baseBundle(mode: SnapshotBundle["mode"]): SnapshotBundle {
   return {
     versions: { core_api_version: 1, protocol_version: 2, snapshot_schema_version: 2 },

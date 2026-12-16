@@ -105,11 +105,15 @@ func (m UIModel) helpControlHints() []string {
 		}
 		parts = append(parts, renderKeyHint("[v]", label))
 	}
-	if m.canAskOrRaiseNow() {
-		parts = append(parts, renderKeyHint("[t]", tr("help_truco_short")))
-	}
 	if m.mustRespondNow() {
-		parts = append(parts, renderKeyHint("[a/r]", tr("help_answer_short")))
+		parts = append(parts, renderKeyHint("[a]", tr("help_accept_short")))
+		if m.canRaisePendingNow() {
+			nextTo := nextStakeUI(m.pendingRaiseTarget())
+			parts = append(parts, renderKeyHint("[t]", fmt.Sprintf(tr("help_raise_short_format"), strings.ToUpper(raiseLabelUI(nextTo)), nextTo)))
+		}
+		parts = append(parts, renderKeyHint("[r]", tr("help_fold_short")))
+	} else if m.canAskOrRaiseNow() {
+		parts = append(parts, renderKeyHint("[t]", tr("help_truco_short")))
 	}
 	if m.activeTab == "chat" {
 		parts = append(parts, renderKeyHint("[enter]", tr("help_send_short")))
@@ -140,9 +144,13 @@ func (m UIModel) gameplayActionHints() []string {
 		parts = append(parts, renderKeyHint("[v]", label))
 	}
 	if m.mustRespondNow() {
-		parts = append(parts, renderKeyHint("[a/r]", tr("help_answer_short")))
-	}
-	if m.canAskOrRaiseNow() {
+		parts = append(parts, renderKeyHint("[a]", tr("help_accept_short")))
+		if m.canRaisePendingNow() {
+			nextTo := nextStakeUI(m.pendingRaiseTarget())
+			parts = append(parts, renderKeyHint("[t]", fmt.Sprintf(tr("help_raise_short_format"), strings.ToUpper(raiseLabelUI(nextTo)), nextTo)))
+		}
+		parts = append(parts, renderKeyHint("[r]", tr("help_fold_short")))
+	} else if m.canAskOrRaiseNow() {
 		parts = append(parts, renderKeyHint("[t]", tr("help_truco_short")))
 	}
 	return parts
@@ -198,11 +206,67 @@ func (m UIModel) mustRespondNow() bool {
 		m.snapshot.PendingRaiseFor == localTeam
 }
 
+func (m UIModel) pendingRaiseTarget() int {
+	if m.snapshot.PendingRaiseTo > 0 {
+		return m.snapshot.PendingRaiseTo
+	}
+	return nextStakeUI(m.snapshot.CurrentHand.Stake)
+}
+
+func (m UIModel) canRaisePendingNow() bool {
+	return m.mustRespondNow() && m.pendingRaiseTarget() < matchTargetPoints
+}
+
 func (m UIModel) canAskOrRaiseNow() bool {
 	localID, _, ok := m.localActionContext()
 	return ok &&
 		!m.snapshot.MatchFinished &&
-		((m.snapshot.PendingRaiseFor == -1 && m.snapshot.TurnPlayer == localID && m.snapshot.CanAskTruco) || m.mustRespondNow())
+		((m.snapshot.PendingRaiseFor == -1 && m.snapshot.TurnPlayer == localID && m.snapshot.CanAskTruco) || m.canRaisePendingNow())
+}
+
+func (m UIModel) renderTrucoDisputeControls(maxW int) string {
+	if !m.mustRespondNow() {
+		return keyHintStyle.Render(clip(tr("overlay_truco_wait_response"), maxW))
+	}
+	pendingTo := m.pendingRaiseTarget()
+	nextTo := nextStakeUI(pendingTo)
+
+	acceptKey := lipgloss.NewStyle().Foreground(lipgloss.Color("78")).Bold(true).Render("[A]")
+	acceptLbl := lipgloss.NewStyle().Foreground(lgWhite).Bold(true).Render(fmt.Sprintf(" %s (%d)", tr("help_accept_short"), pendingTo))
+	acceptFull := acceptKey + acceptLbl
+	acceptShort := acceptKey + lipgloss.NewStyle().Foreground(lgWhite).Bold(true).Render(" "+tr("help_accept_short"))
+
+	foldKey := lipgloss.NewStyle().Foreground(lgRed).Bold(true).Render("[R]")
+	foldLbl := lipgloss.NewStyle().Foreground(lgWhite).Bold(true).Render(" " + tr("help_fold_short"))
+	foldBtn := foldKey + foldLbl
+
+	var fullParts, shortParts []string
+	fullParts = append(fullParts, acceptFull)
+	shortParts = append(shortParts, acceptShort)
+
+	if m.canRaisePendingNow() {
+		raiseKey := lipgloss.NewStyle().Foreground(lgYellow).Bold(true).Render("[T]")
+		raiseFull := raiseKey + lipgloss.NewStyle().Foreground(lgWhite).Bold(true).Render(
+			fmt.Sprintf(" %s (%s %d)", tr("help_raise_short"), strings.ToUpper(raiseLabelUI(nextTo)), nextTo),
+		)
+		raiseShort := raiseKey + lipgloss.NewStyle().Foreground(lgWhite).Bold(true).Render(
+			fmt.Sprintf(" %s %d", tr("help_raise_short"), nextTo),
+		)
+		fullParts = append(fullParts, raiseFull)
+		shortParts = append(shortParts, raiseShort)
+	}
+	fullParts = append(fullParts, foldBtn)
+	shortParts = append(shortParts, foldBtn)
+
+	full := strings.Join(fullParts, "   ")
+	if maxW <= 0 || lipgloss.Width(full) <= maxW {
+		return full
+	}
+	compact := strings.Join(shortParts, "  ")
+	if lipgloss.Width(compact) <= maxW {
+		return compact
+	}
+	return fitSingleLine(strings.Join(shortParts, " "), maxW)
 }
 
 func (m UIModel) chatCommandsHint() string {
@@ -213,6 +277,42 @@ func (m UIModel) chatCommandsHint() string {
 		return tr("panel_chat_commands_online_client")
 	}
 	return tr("panel_chat_commands_offline")
+}
+
+func renderMatchProgressBar(points int, fillColor lipgloss.Color, grouped bool) string {
+	clamped := clampInt(points, 0, matchTargetPoints)
+	if clamped >= matchTargetPoints-1 {
+		fillColor = lgYellow
+	}
+	filledStyle := lipgloss.NewStyle().Foreground(fillColor).Bold(true)
+	emptyStyle := lipgloss.NewStyle().Foreground(lgDim)
+
+	var b strings.Builder
+	for i := 0; i < matchTargetPoints; i++ {
+		if grouped && i > 0 && i%3 == 0 {
+			b.WriteByte(' ')
+		}
+		if i < clamped {
+			b.WriteString(filledStyle.Render("●"))
+		} else {
+			b.WriteString(emptyStyle.Render("○"))
+		}
+	}
+	return b.String()
+}
+
+func renderMatchProgressChip(teamLabel string, points int, teamColor lipgloss.Color, grouped bool) string {
+	clamped := clampInt(points, 0, matchTargetPoints)
+	labelColor := teamColor
+	if clamped >= matchTargetPoints-1 {
+		labelColor = lgYellow
+	}
+	label := lipgloss.NewStyle().Foreground(labelColor).Bold(true).Render(teamLabel)
+	pips := renderMatchProgressBar(clamped, teamColor, grouped)
+	counter := lipgloss.NewStyle().Foreground(labelColor).Bold(true).Render(fmt.Sprintf("%d/%d", clamped, matchTargetPoints))
+	content := label + " " + pips + " " + counter
+	rendered := chipStyle.Render(content)
+	return enforceBlockBackground(rendered, currentPalette.ScoreChipBG)
 }
 
 func (m UIModel) renderRoleLane(width int) string {
@@ -234,23 +334,26 @@ func (m UIModel) renderRoleLane(width int) string {
 		badges = []string{tr("ui_role_you")}
 	}
 
-	segments := []string{
-		chipAccentStyle.Render(fmt.Sprintf("%s %s", tr("role_lane_you_prefix"), strings.Join(badges, " · "))),
-	}
-	if m.isOnline {
-		segments = append(segments, chipStyle.Render(fmt.Sprintf("%s %s", tr("role_lane_host_prefix"), safePlayerName(m.snapshot.Players, 0))))
-	}
+	t1Pts := m.snapshot.MatchPoints[0]
+	t2Pts := m.snapshot.MatchPoints[1]
+
+	fullRoleChip := chipAccentStyle.Render(fmt.Sprintf("%s %s", tr("role_lane_you_prefix"), strings.Join(badges, " · ")))
+	shortRoleChip := chipAccentStyle.Render(fmt.Sprintf("%s %s", tr("role_lane_you_prefix"), badges[0]))
+
+	var extras []string
 	if m.snapshot.PendingRaiseFor != -1 {
 		raiseBy := safePlayerName(m.snapshot.Players, m.snapshot.CurrentHand.RaiseRequester)
 		raiseTo := m.snapshot.PendingRaiseTo
 		if raiseTo == 0 {
 			raiseTo = nextStakeUI(m.snapshot.CurrentHand.Stake)
 		}
-		segments = append(segments, alertStyle.Render(
+		extras = append(extras, alertStyle.Render(
 			fmt.Sprintf(tr("role_lane_raise_pending_format"), raiseBy, strings.ToUpper(raiseLabelUI(raiseTo)), raiseTo),
 		))
 	}
-
+	if m.isOnline {
+		extras = append(extras, chipStyle.Render(fmt.Sprintf("%s %s", tr("role_lane_host_prefix"), safePlayerName(m.snapshot.Players, 0))))
+	}
 	provisional := make([]string, 0, len(m.snapshot.Players))
 	for _, p := range m.snapshot.Players {
 		if p.ProvisionalCPU {
@@ -258,8 +361,30 @@ func (m UIModel) renderRoleLane(width int) string {
 		}
 	}
 	if len(provisional) > 0 {
-		segments = append(segments, chipStyle.Render(fmt.Sprintf("%s %s", tr("ui_role_cpu_prov"), strings.Join(provisional, ","))))
+		extras = append(extras, chipStyle.Render(fmt.Sprintf("%s %s", tr("ui_role_cpu_prov"), strings.Join(provisional, ","))))
 	}
+
+	// Prefer grouped 3·3·3·3 beans/pips when both tracks + role chip fit;
+	// step down to compact 12-pip tracks (and shorter role badge if needed)
+	// on narrower terminals so both teams' road-to-12 tracks stay visible.
+	t1Grouped := renderMatchProgressChip("T1", t1Pts, teamOneColor, true)
+	t2Grouped := renderMatchProgressChip("T2", t2Pts, teamTwoColor, true)
+	groupedCoreW := lipgloss.Width(t1Grouped) + 1 + lipgloss.Width(t2Grouped) + 1 + lipgloss.Width(fullRoleChip)
+
+	var segments []string
+	if groupedCoreW <= width {
+		segments = append(segments, t1Grouped, t2Grouped, fullRoleChip)
+	} else {
+		t1Compact := renderMatchProgressChip("T1", t1Pts, teamOneColor, false)
+		t2Compact := renderMatchProgressChip("T2", t2Pts, teamTwoColor, false)
+		compactFullRoleW := lipgloss.Width(t1Compact) + 1 + lipgloss.Width(t2Compact) + 1 + lipgloss.Width(fullRoleChip)
+		if compactFullRoleW <= width {
+			segments = append(segments, t1Compact, t2Compact, fullRoleChip)
+		} else {
+			segments = append(segments, t1Compact, t2Compact, shortRoleChip)
+		}
+	}
+	segments = append(segments, extras...)
 	return joinSegmentsWithinWidth(width, segments...)
 }
 
@@ -371,18 +496,9 @@ func fitSingleLine(line string, width int) string {
 	return line
 }
 
-func paintBlockBackground(block string, bg lipgloss.Color) string {
-	lines := strings.Split(strings.ReplaceAll(block, "\r\n", "\n"), "\n")
-	lineStyle := lipgloss.NewStyle().Background(bg)
-	for i := range lines {
-		lines[i] = lineStyle.Render(lines[i])
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (m UIModel) renderFlightRow(width int, compact bool) string {
+func (m UIModel) renderCompactFlightRow(width int) string {
 	s := m.snapshot
-	if m.playAnimFrames <= 0 || m.playAnimCardIndex < 0 || m.playAnimCardIndex >= len(s.CurrentHand.RoundCards) {
+	if width < 8 || m.playAnimFrames <= 0 || m.playAnimCardIndex < 0 || m.playAnimCardIndex >= len(s.CurrentHand.RoundCards) {
 		return ""
 	}
 
@@ -399,66 +515,56 @@ func (m UIModel) renderFlightRow(width int, compact bool) string {
 	progress := playAnimationProgress(m.playAnimFrames)
 	pos := lerp(animSourcePosition(rel), 0.5, progress)
 
-	nameMax := defaultPlayedNameMax
-	if compact {
-		nameMax = compactPlayedNameMax
-	}
-	pName := clip(safePlayerName(s.Players, pc.PlayerID), nameMax)
+	pName := clip(safePlayerName(s.Players, pc.PlayerID), compactPlayedNameMax)
 	label := lipgloss.NewStyle().Foreground(lgCyan).Bold(true).Render(fmt.Sprintf("%s %s", animArrow(rel), pName))
-	card := renderBigCard(pc.Card, false, compact)
+	card := renderCardForTier(pc.Card, false, cardTierInline)
 	if pc.FaceDown {
-		card = renderBigCardBack(compact)
+		card = renderCardBackForTier(cardTierInline)
 	}
-	flight := lipgloss.JoinHorizontal(lipgloss.Center, label, " ", card)
-	row := lipgloss.PlaceHorizontal(width, lipgloss.Position(pos), flight, lipgloss.WithWhitespaceBackground(lgGreen))
-	lead, trail := animVerticalPadding(rel, progress)
-	if lead == 0 && trail == 0 {
-		return row
+	flight := label + " " + card
+	if lipgloss.Width(flight) >= width {
+		return fitSingleLine(flight, width)
 	}
-	lines := make([]string, 0, lead+1+trail)
-	for i := 0; i < lead; i++ {
-		lines = append(lines, fitSingleLine("", width))
-	}
-	lines = append(lines, row)
-	for i := 0; i < trail; i++ {
-		lines = append(lines, fitSingleLine("", width))
-	}
-	return strings.Join(lines, "\n")
+	return lipgloss.PlaceHorizontal(width, lipgloss.Position(pos), flight)
 }
 
-func (m UIModel) renderTrickPiles(playerID int, compact bool) string {
+func (m UIModel) matchedTrickPiles(playerID int) []truco.TrickPile {
 	s := m.snapshot
 	if playerID < 0 || len(s.TrickPiles) == 0 {
-		return ""
+		return nil
 	}
-
 	matched := make([]truco.TrickPile, 0, len(s.TrickPiles))
 	for _, pile := range s.TrickPiles {
 		if pile.Winner == playerID {
 			matched = append(matched, pile)
 		}
 	}
+	return matched
+}
+
+func (m UIModel) renderTrickPilesInline(playerID int) string {
+	matched := m.matchedTrickPiles(playerID)
 	if len(matched) == 0 {
 		return ""
 	}
+	title := lipgloss.NewStyle().Foreground(lgYellow).Bold(true).Render("MONTE:")
+	stacks := make([]string, 0, len(matched))
+	for range matched {
+		stacks = append(stacks, miniBackCompact.Render("◇◇"))
+	}
+	return title + " " + strings.Join(stacks, " ")
+}
 
-	rows := []string{
-		lipgloss.NewStyle().
-			Foreground(lgYellow).
-			Bold(true).
-			Render("MONTE"),
+func (m UIModel) renderTrickPilesShort(playerID int, maxW int) string {
+	matched := m.matchedTrickPiles(playerID)
+	if len(matched) == 0 {
+		return ""
 	}
-	for _, pile := range matched {
-		count := len(pile.Cards)
-		if count < 1 {
-			count = 1
-		}
-		if count > 4 {
-			count = 4
-		}
-		rows = append(rows, renderMiniHand(count, compact))
+	short := fmt.Sprintf("MONTE×%d", len(matched))
+	if lipgloss.Width(short) > maxW {
+		short = fmt.Sprintf("M×%d", len(matched))
 	}
-	return lipgloss.JoinVertical(lipgloss.Center, rows...)
+	return lipgloss.NewStyle().Foreground(lgYellow).Bold(true).Render(clip(short, maxW))
 }
 
 func relativePosition(playerID, localPlayerID int, players []truco.Player) string {
@@ -552,32 +658,8 @@ func easeOutQuad(t float64) float64 {
 	return 1 - (1-t)*(1-t)
 }
 
-func animVerticalPadding(rel string, progress float64) (int, int) {
-	const maxShift = 2
-	switch rel {
-	case "top":
-		lead := int(lerp(0, maxShift, progress) + 0.5)
-		return lead, maxShift - lead
-	case "bottom":
-		lead := int(lerp(maxShift, 0, progress) + 0.5)
-		return lead, maxShift - lead
-	default:
-		return 0, 0
-	}
-}
-
 func lerp(from, to, t float64) float64 {
 	return from + (to-from)*t
-}
-
-func enforceBackground(s, bgANSI string) string {
-	if s == "" || bgANSI == "" {
-		return s
-	}
-	// Alguns componentes internos renderizam reset ANSI no meio da linha.
-	// Reaplicamos o fundo após cada reset para evitar "buracos" pretos na mesa.
-	out := strings.ReplaceAll(s, ansiReset, ansiReset+bgANSI)
-	return bgANSI + out + ansiReset
 }
 
 func (m UIModel) renderAlert(msg string) string {
@@ -637,26 +719,31 @@ func trucoFlashPalette(framesLeft, frame int) (lipgloss.Color, lipgloss.Color, l
 	}
 }
 
-func renderGhostCard(compact bool, flash bool) string {
-	if compact {
-		st := lipgloss.NewStyle().Background(lgWhite).Foreground(lgDim)
-		if flash {
-			st = st.Foreground(lgGreen).Bold(true)
-		}
-		return st.Render("╭··╮\n╰──╯")
-	}
+func renderGhostCardForTier(tier cardVisualTier, flash bool) string {
 	st := bigCardBlack.Foreground(lgDim)
-	ghost := strings.Join([]string{
-		"╭─────╮",
-		"│··   │",
-		"│  ·  │",
-		"│   ··│",
-		"╰─────╯",
-	}, "\n")
 	if flash {
 		st = st.Foreground(lgGreen).Bold(true)
 	}
-	return st.Render(ghost)
+	switch tier {
+	case cardTierInline:
+		return st.Render(" ·· ")
+	case cardTierCompact:
+		return st.Render("╭··╮\n╰──╯")
+	case cardTierMedium:
+		return st.Render(strings.Join([]string{
+			"╭───╮",
+			"│ · │",
+			"╰───╯",
+		}, "\n"))
+	default:
+		return st.Render(strings.Join([]string{
+			"╭─────╮",
+			"│··   │",
+			"│  ·  │",
+			"│   ··│",
+			"╰─────╯",
+		}, "\n"))
+	}
 }
 
 func cardsRevealed(total, framesLeft int) int {

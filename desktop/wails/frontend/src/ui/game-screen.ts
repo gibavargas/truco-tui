@@ -84,15 +84,18 @@ export function renderGameScreen(params: GameScreenParams): string {
           : t("status_wait_turn", playerName(match, match.TurnPlayer));
 
   const opponentTeamID = localTeamID === 0 ? 1 : 0;
+  const usScore = teamScore(match, localTeamID);
+  const themScore = teamScore(match, opponentTeamID);
 
   return `
     <section class="game10" data-player-count="${match.NumPlayers}" aria-labelledby="game-table-title">
       <!-- Premium Score Board -->
       <article class="surface-card game10-hud">
         <div class="game10-hud-cluster">
-          <div class="game10-score-badge${localTeamID === 0 ? " game10-score-badge-friendly" : ""}">
+          <div class="game10-score-badge game10-score-badge-us${localTeamID === 0 ? " game10-score-badge-friendly" : ""}${usScore >= 11 ? " game10-score-badge-matchpoint" : ""}">
             <span>${escapeHtml(t("team_us"))}</span>
-            <strong>${teamScore(match, localTeamID)}</strong>
+            <strong>${usScore}<small class="game10-score-goal">/12</small></strong>
+            ${renderMatchRoadTo12(t("team_us"), usScore, "us", escapeHtml)}
             <div class="game10-trick-indicators" aria-label="${escapeHtml(t("team_us"))} vazas">
               ${renderTrickIndicators(match, localTeamID, t)}
             </div>
@@ -103,9 +106,10 @@ export function renderGameScreen(params: GameScreenParams): string {
             <div class="game10-stake-badge">${escapeHtml(pendingFor >= 0 ? `${t("game_pending_raise")} ${raiseLabel(pendingTo)}` : `${t("game_stake")} ${match.CurrentHand.Stake}`)}</div>
           </div>
 
-          <div class="game10-score-badge${localTeamID === 1 ? " game10-score-badge-friendly" : ""}">
+          <div class="game10-score-badge game10-score-badge-them${localTeamID === 1 ? " game10-score-badge-friendly" : ""}${themScore >= 11 ? " game10-score-badge-matchpoint" : ""}">
             <span>${escapeHtml(t("team_them"))}</span>
-            <strong>${teamScore(match, opponentTeamID)}</strong>
+            <strong>${themScore}<small class="game10-score-goal">/12</small></strong>
+            ${renderMatchRoadTo12(t("team_them"), themScore, "them", escapeHtml)}
             <div class="game10-trick-indicators" aria-label="${escapeHtml(t("team_them"))} vazas">
               ${renderTrickIndicators(match, opponentTeamID, t)}
             </div>
@@ -162,7 +166,7 @@ export function renderGameScreen(params: GameScreenParams): string {
 
             <div class="game10-bottom-area">
               <div class="game10-action-band">
-                ${canRespond ? renderRespondControls(canRaise, bundle.ui.actions.can_accept, bundle.ui.actions.can_refuse, raiseLabel(nextStake(pendingTo)), t, busyAttr, buttonLabel) : renderTurnControls(canRaise, match.MatchFinished, t, busyAttr, buttonLabel, raiseLabel(nextStake(match.CurrentHand.Stake)))}
+                ${canRespond ? renderRespondControls(canRaise && nextStake(pendingTo) > pendingTo, bundle.ui.actions.can_accept, bundle.ui.actions.can_refuse, pendingTo, raiseLabel(pendingTo), nextStake(pendingTo), raiseLabel(nextStake(pendingTo)), playerName(match, match.CurrentHand.RaiseRequester), t, escapeHtml, busyAttr, buttonLabel) : renderTurnControls(canRaise, match.MatchFinished, t, busyAttr, buttonLabel, raiseLabel(nextStake(match.CurrentHand.Stake)))}
               </div>
               <div class="game10-hand-stage">
                 <div class="game10-hand-head">
@@ -201,6 +205,40 @@ export function renderGameScreen(params: GameScreenParams): string {
 
       ${match.MatchFinished ? renderOverlay(match, localTeamID, t, escapeHtml, busyAttr, buttonLabel, isOnlineMode) : ""}
     </section>
+  `;
+}
+
+const MATCH_TARGET_POINTS = 12;
+
+function renderMatchRoadTo12(
+  teamLabel: string,
+  points: number,
+  side: "us" | "them",
+  escapeHtml: (value: string) => string,
+): string {
+  const clamped = Math.max(0, Math.min(MATCH_TARGET_POINTS, points));
+  const isMatchPoint = clamped >= MATCH_TARGET_POINTS - 1;
+  const groups = Array.from({ length: 4 }, (_, groupIdx) => {
+    const pips = Array.from({ length: 3 }, (_, offset) => {
+      const idx = groupIdx * 3 + offset;
+      const filled = idx < clamped;
+      const cls = [
+        "game10-score-bean",
+        filled ? "game10-score-bean-filled" : "game10-score-bean-empty",
+        filled && isMatchPoint ? "game10-score-bean-gold" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return `<span class="${cls}"></span>`;
+    }).join("");
+    return `<span class="game10-score-bean-group">${pips}</span>`;
+  }).join("");
+  const ariaLabel = `${teamLabel}: ${clamped}/${MATCH_TARGET_POINTS}`;
+  return `
+    <div class="game10-score-road game10-score-road-${side}${isMatchPoint ? " game10-score-road-matchpoint" : ""}">
+      <div class="game10-score-beans" aria-hidden="true">${groups}</div>
+      <progress class="game10-score-progress" max="${MATCH_TARGET_POINTS}" value="${clamped}" aria-label="${escapeHtml(ariaLabel)}"></progress>
+    </div>
   `;
 }
 
@@ -334,7 +372,7 @@ function renderTurnControls(
   }
   return `
     <div class="game10-control-row">
-      ${canRaise ? `<form data-api-action="truco" data-form-id="truco"><button class="primary-button" type="submit"${busyAttr("truco")}>${buttonLabel("truco", raiseLabel)}</button></form>` : ""}
+      ${canRaise ? `<form data-api-action="truco" data-form-id="truco"><button class="primary-button" type="submit" aria-keyshortcuts="t"${busyAttr("truco")}><kbd class="game10-keycap">T</kbd> ${buttonLabel("truco", raiseLabel)}</button></form>` : ""}
     </div>
   `;
 }
@@ -343,16 +381,26 @@ function renderRespondControls(
   canRaise: boolean,
   canAccept: boolean,
   canRefuse: boolean,
+  pendingTo: number,
+  currentCallLabel: string,
+  nextTo: number,
   nextRaiseLabel: string,
+  requesterName: string,
   t: (key: string, ...args: Array<string | number>) => string,
+  escapeHtml: (value: string) => string,
   busyAttr: (formId: string) => string,
   buttonLabel: (formId: string, label: string) => string,
 ): string {
   return `
-    <div class="game10-control-row">
-      ${canAccept ? `<form data-api-action="accept" data-form-id="accept"><button class="secondary-button" type="submit"${busyAttr("accept")}>${buttonLabel("accept", t("game_accept"))}</button></form>` : ""}
-      ${canRaise ? `<form data-api-action="truco" data-form-id="raise"><button class="primary-button" type="submit"${busyAttr("raise")}>${buttonLabel("raise", `${t("game_raise")} ${nextRaiseLabel}`)}</button></form>` : ""}
-      ${canRefuse ? `<form data-api-action="refuse" data-form-id="refuse"><button class="ghost-button danger" type="submit"${busyAttr("refuse")}>${buttonLabel("refuse", t("game_refuse"))}</button></form>` : ""}
+    <div class="game10-dispute-banner" role="region" aria-live="assertive">
+      <div class="game10-dispute-copy">
+        <strong>🔥 ${escapeHtml(currentCallLabel.toUpperCase())} (${pendingTo}) · ${escapeHtml(requesterName)}</strong>
+      </div>
+      <div class="game10-control-row">
+        ${canAccept ? `<form data-api-action="accept" data-form-id="accept"><button class="secondary-button" type="submit" aria-keyshortcuts="a"${busyAttr("accept")}><kbd class="game10-keycap">A</kbd> ${buttonLabel("accept", `${t("game_accept")} (${pendingTo})`)}</button></form>` : ""}
+        ${canRaise ? `<form data-api-action="truco" data-form-id="raise"><button class="primary-button" type="submit" aria-keyshortcuts="t s"${busyAttr("raise")}><kbd class="game10-keycap">T</kbd> ${buttonLabel("raise", `${t("game_raise")} ${nextRaiseLabel} (${nextTo})`)}</button></form>` : ""}
+        ${canRefuse ? `<form data-api-action="refuse" data-form-id="refuse"><button class="ghost-button danger" type="submit" aria-keyshortcuts="r c"${busyAttr("refuse")}><kbd class="game10-keycap">R</kbd> ${buttonLabel("refuse", t("game_refuse"))}</button></form>` : ""}
+      </div>
     </div>
   `;
 }
