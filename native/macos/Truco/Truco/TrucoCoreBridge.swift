@@ -11,7 +11,7 @@ final class TrucoAppStore: ObservableObject {
 
     private let bridge = TrucoCoreBridge()
     private var isPolling = false
-    private var lastOfflineNames: [String] = ["Voce", "CPU-2"]
+    private var lastOfflineNames: [String] = ["Voce", "CPU-adv1"]
     private var lastOfflineCPUFlags: [Bool] = [false, true]
 
     var canCloseSession: Bool {
@@ -31,7 +31,7 @@ final class TrucoAppStore: ObservableObject {
     }
 
     func startOfflineDemo() {
-        startOffline(names: ["Voce", "CPU-2"], cpuFlags: [false, true])
+        startOffline(names: ["Voce", "CPU-adv1"], cpuFlags: [false, true])
     }
 
     // MARK: - Online Host

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"compress/gzip"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -281,6 +283,19 @@ func (srv *apiServer) dispatch(action, sessionID string, body map[string]interfa
 	}
 }
 
+func offlineCPUName(seat int) string {
+	switch seat {
+	case 1:
+		return "CPU-adv1"
+	case 2:
+		return "CPU-amiga"
+	case 3:
+		return "CPU-adv2"
+	default:
+		return "CPU-" + strconv.Itoa(seat+1)
+	}
+}
+
 func offlinePlayers(name string, numPlayers int) ([]string, []bool) {
 	names := make([]string, numPlayers)
 	cpus := make([]bool, numPlayers)
@@ -292,7 +307,7 @@ func offlinePlayers(name string, numPlayers int) ([]string, []bool) {
 			}
 			continue
 		}
-		names[i] = "CPU-" + strconv.Itoa(i+1)
+		names[i] = offlineCPUName(i)
 		cpus[i] = true
 	}
 	return names, cpus
@@ -575,7 +590,7 @@ func main() {
 	}
 	httpSrv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           withGzip(mux),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -636,12 +651,18 @@ func newStaticHandler(root string) http.Handler {
 			return
 		}
 		if r.URL.Path == "/" {
+			w.Header().Set("Cache-Control", "no-cache")
 			http.ServeFile(w, r, filepath.Join(root, "index.html"))
 			return
 		}
 
 		assetPath := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")))
 		if info, err := os.Stat(assetPath); err == nil && !info.IsDir() {
+			if strings.HasPrefix(r.URL.Path, "/assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else if strings.HasSuffix(r.URL.Path, ".png") || strings.HasSuffix(r.URL.Path, ".ico") || strings.HasSuffix(r.URL.Path, ".svg") {
+				w.Header().Set("Cache-Control", "public, max-age=86400")
+			}
 			fileServer.ServeHTTP(w, r)
 			return
 		}
@@ -650,6 +671,85 @@ func newStaticHandler(root string) http.Handler {
 			return
 		}
 
+		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFile(w, r, filepath.Join(root, "index.html"))
+	})
+}
+
+var gzipWriterPool = sync.Pool{
+	New: func() interface{} {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression)
+		return w
+	},
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gw          *gzip.Writer
+	wroteHeader bool
+	wroteBody   bool
+	skipGzip    bool
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	if code == http.StatusNoContent || code == http.StatusNotModified {
+		g.skipGzip = true
+		g.ResponseWriter.WriteHeader(code)
+		return
+	}
+	g.Header().Del("Content-Length")
+	g.Header().Set("Content-Encoding", "gzip")
+	g.Header().Add("Vary", "Accept-Encoding")
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.skipGzip {
+		return g.ResponseWriter.Write(b)
+	}
+	g.wroteBody = true
+	return g.gw.Write(b)
+}
+
+func shouldGzipRequest(r *http.Request) bool {
+	if r.Method == http.MethodHead {
+		return false
+	}
+	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(r.URL.Path))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp", ".ico", ".woff2", ".gz":
+		return false
+	default:
+		return true
+	}
+}
+
+func withGzip(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !shouldGzipRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		gw := gzipWriterPool.Get().(*gzip.Writer)
+		gw.Reset(w)
+		grw := &gzipResponseWriter{ResponseWriter: w, gw: gw}
+		defer func() {
+			if grw.wroteBody && !grw.skipGzip {
+				_ = gw.Close()
+			}
+			gw.Reset(io.Discard)
+			gzipWriterPool.Put(gw)
+		}()
+		next.ServeHTTP(grw, r)
 	})
 }

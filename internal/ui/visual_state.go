@@ -28,6 +28,10 @@ type visualState struct {
 	errClearID         int
 	uiFrame            int
 	trickOverlayFrames int
+	scoreAnimTeam      int
+	scoreAnimFrom      int
+	scoreAnimTo        int
+	scoreAnimFrames    int
 }
 
 func newVisualState(s truco.Snapshot) visualState {
@@ -39,6 +43,7 @@ func newVisualState(s truco.Snapshot) visualState {
 		ghostCardSlot:     -1,
 		inputFlashSlot:    -1,
 		dealFrames:        dealAnimFrames,
+		scoreAnimTeam:     -1,
 	}
 }
 
@@ -68,6 +73,12 @@ func (v *visualState) onUITick() {
 	if v.trickOverlayFrames > 0 {
 		v.trickOverlayFrames--
 	}
+	if v.scoreAnimFrames > 0 {
+		v.scoreAnimFrames--
+		if v.scoreAnimFrames == 0 {
+			v.scoreAnimTeam = -1
+		}
+	}
 }
 
 func (v *visualState) onCardAccepted(idx int) {
@@ -85,6 +96,15 @@ func (v *visualState) applySnapshotVisualTransitions(prev, next truco.Snapshot) 
 	}
 	if next.LastTrickSeq > prev.LastTrickSeq {
 		v.tableSweepFrames = trickSweepAnimFrames
+	}
+	for team := 0; team <= 1; team++ {
+		if next.MatchPoints[team] > prev.MatchPoints[team] {
+			v.scoreAnimTeam = team
+			v.scoreAnimFrom = prev.MatchPoints[team]
+			v.scoreAnimTo = next.MatchPoints[team]
+			v.scoreAnimFrames = 14
+			break
+		}
 	}
 	if prev.CurrentHand.Dealer != next.CurrentHand.Dealer && next.CurrentHand.Round == 1 && len(next.CurrentHand.RoundCards) == 0 {
 		v.dealFrames = dealAnimFrames

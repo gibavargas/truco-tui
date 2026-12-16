@@ -280,12 +280,18 @@ func (m UIModel) chatCommandsHint() string {
 }
 
 func renderMatchProgressBar(points int, fillColor lipgloss.Color, grouped bool) string {
+	return renderMatchProgressBarAnimated(points, fillColor, grouped, -1, -1, 0)
+}
+
+func renderMatchProgressBarAnimated(points int, fillColor lipgloss.Color, grouped bool, animFrom, animTo, uiFrame int) string {
 	clamped := clampInt(points, 0, matchTargetPoints)
 	if clamped >= matchTargetPoints-1 {
 		fillColor = lgYellow
 	}
 	filledStyle := lipgloss.NewStyle().Foreground(fillColor).Bold(true)
+	animStyle := lipgloss.NewStyle().Foreground(lgYellow).Bold(true)
 	emptyStyle := lipgloss.NewStyle().Foreground(lgDim)
+	animGlyphs := []string{"✦", "◉", "●", "◈"}
 
 	var b strings.Builder
 	for i := 0; i < matchTargetPoints; i++ {
@@ -293,7 +299,12 @@ func renderMatchProgressBar(points int, fillColor lipgloss.Color, grouped bool) 
 			b.WriteByte(' ')
 		}
 		if i < clamped {
-			b.WriteString(filledStyle.Render("●"))
+			if animFrom >= 0 && i >= animFrom && i < animTo {
+				glyph := animGlyphs[(uiFrame+i)%len(animGlyphs)]
+				b.WriteString(animStyle.Render(glyph))
+			} else {
+				b.WriteString(filledStyle.Render("●"))
+			}
 		} else {
 			b.WriteString(emptyStyle.Render("○"))
 		}
@@ -302,14 +313,22 @@ func renderMatchProgressBar(points int, fillColor lipgloss.Color, grouped bool) 
 }
 
 func renderMatchProgressChip(teamLabel string, points int, teamColor lipgloss.Color, grouped bool) string {
+	return renderMatchProgressChipAnimated(teamLabel, points, teamColor, grouped, -1, -1, 0)
+}
+
+func renderMatchProgressChipAnimated(teamLabel string, points int, teamColor lipgloss.Color, grouped bool, animFrom, animTo, uiFrame int) string {
 	clamped := clampInt(points, 0, matchTargetPoints)
 	labelColor := teamColor
-	if clamped >= matchTargetPoints-1 {
+	if clamped >= matchTargetPoints-1 || (animFrom >= 0 && animTo > animFrom) {
 		labelColor = lgYellow
 	}
 	label := lipgloss.NewStyle().Foreground(labelColor).Bold(true).Render(teamLabel)
-	pips := renderMatchProgressBar(clamped, teamColor, grouped)
-	counter := lipgloss.NewStyle().Foreground(labelColor).Bold(true).Render(fmt.Sprintf("%d/%d", clamped, matchTargetPoints))
+	pips := renderMatchProgressBarAnimated(clamped, teamColor, grouped, animFrom, animTo, uiFrame)
+	counterText := fmt.Sprintf("%d/%d", clamped, matchTargetPoints)
+	if animFrom >= 0 && animTo > animFrom {
+		counterText = fmt.Sprintf("+%d %d/%d", animTo-animFrom, clamped, matchTargetPoints)
+	}
+	counter := lipgloss.NewStyle().Foreground(labelColor).Bold(true).Render(counterText)
 	content := label + " " + pips + " " + counter
 	rendered := chipStyle.Render(content)
 	return enforceBlockBackground(rendered, currentPalette.ScoreChipBG)
@@ -364,19 +383,29 @@ func (m UIModel) renderRoleLane(width int) string {
 		extras = append(extras, chipStyle.Render(fmt.Sprintf("%s %s", tr("ui_role_cpu_prov"), strings.Join(provisional, ","))))
 	}
 
+	t1AnimFrom, t1AnimTo := -1, -1
+	t2AnimFrom, t2AnimTo := -1, -1
+	if m.visualState.scoreAnimFrames > 0 {
+		if m.visualState.scoreAnimTeam == 0 {
+			t1AnimFrom, t1AnimTo = m.visualState.scoreAnimFrom, m.visualState.scoreAnimTo
+		} else if m.visualState.scoreAnimTeam == 1 {
+			t2AnimFrom, t2AnimTo = m.visualState.scoreAnimFrom, m.visualState.scoreAnimTo
+		}
+	}
+
 	// Prefer grouped 3·3·3·3 beans/pips when both tracks + role chip fit;
 	// step down to compact 12-pip tracks (and shorter role badge if needed)
 	// on narrower terminals so both teams' road-to-12 tracks stay visible.
-	t1Grouped := renderMatchProgressChip("T1", t1Pts, teamOneColor, true)
-	t2Grouped := renderMatchProgressChip("T2", t2Pts, teamTwoColor, true)
+	t1Grouped := renderMatchProgressChipAnimated("T1", t1Pts, teamOneColor, true, t1AnimFrom, t1AnimTo, m.visualState.uiFrame)
+	t2Grouped := renderMatchProgressChipAnimated("T2", t2Pts, teamTwoColor, true, t2AnimFrom, t2AnimTo, m.visualState.uiFrame)
 	groupedCoreW := lipgloss.Width(t1Grouped) + 1 + lipgloss.Width(t2Grouped) + 1 + lipgloss.Width(fullRoleChip)
 
 	var segments []string
 	if groupedCoreW <= width {
 		segments = append(segments, t1Grouped, t2Grouped, fullRoleChip)
 	} else {
-		t1Compact := renderMatchProgressChip("T1", t1Pts, teamOneColor, false)
-		t2Compact := renderMatchProgressChip("T2", t2Pts, teamTwoColor, false)
+		t1Compact := renderMatchProgressChipAnimated("T1", t1Pts, teamOneColor, false, t1AnimFrom, t1AnimTo, m.visualState.uiFrame)
+		t2Compact := renderMatchProgressChipAnimated("T2", t2Pts, teamTwoColor, false, t2AnimFrom, t2AnimTo, m.visualState.uiFrame)
 		compactFullRoleW := lipgloss.Width(t1Compact) + 1 + lipgloss.Width(t2Compact) + 1 + lipgloss.Width(fullRoleChip)
 		if compactFullRoleW <= width {
 			segments = append(segments, t1Compact, t2Compact, fullRoleChip)

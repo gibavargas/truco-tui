@@ -912,6 +912,10 @@ private struct ScoreView: View {
     let points: Int
     var accentColor: Color = Color(red: 0.31, green: 0.82, blue: 0.58)
 
+    @State private var prevPoints: Int? = nil
+    @State private var deltaBadge: Int = 0
+    @State private var newlyScoredRange: Range<Int>? = nil
+
     private var clampedPoints: Int {
         min(max(points, 0), Self.matchTargetPoints)
     }
@@ -932,10 +936,21 @@ private struct ScoreView: View {
                     .fontWeight(.bold)
                     .foregroundColor(activeTint.opacity(0.9))
                 Spacer(minLength: 4)
+                if deltaBadge > 0 {
+                    Text("+\(deltaBadge)")
+                        .font(.system(size: 11, weight: .black, design: .rounded))
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.yellow))
+                        .transition(.scale.combined(with: .opacity))
+                }
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
                     Text("\(clampedPoints)")
                         .font(.system(size: 26, weight: .black, design: .rounded))
-                        .foregroundColor(.white)
+                        .foregroundColor(deltaBadge > 0 ? .yellow : .white)
+                        .scaleEffect(deltaBadge > 0 ? 1.18 : 1.0)
+                        .animation(.spring(response: 0.32, dampingFraction: 0.52), value: deltaBadge)
                     Text("/\(Self.matchTargetPoints)")
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .foregroundColor(.white.opacity(0.55))
@@ -949,10 +964,14 @@ private struct ScoreView: View {
                         ForEach(0..<3, id: \.self) { offset in
                             let index = group * 3 + offset
                             let filled = index < clampedPoints
+                            let isNew = newlyScoredRange?.contains(index) == true
                             Circle()
-                                .fill(filled ? activeTint : Color.white.opacity(0.16))
+                                .fill(isNew ? Color.yellow : (filled ? activeTint : Color.white.opacity(0.16)))
                                 .frame(width: 6, height: 6)
-                                .shadow(color: filled ? activeTint.opacity(0.65) : .clear, radius: 3)
+                                .scaleEffect(isNew ? 1.65 : 1.0)
+                                .offset(y: isNew ? -3 : 0)
+                                .shadow(color: isNew ? Color.yellow.opacity(0.95) : (filled ? activeTint.opacity(0.65) : .clear), radius: isNew ? 5 : 3)
+                                .animation(.spring(response: 0.38, dampingFraction: 0.45).delay(isNew ? Double(index - (newlyScoredRange?.lowerBound ?? index)) * 0.12 : 0), value: newlyScoredRange)
                         }
                     }
                 }
@@ -966,7 +985,7 @@ private struct ScoreView: View {
                     Capsule()
                         .fill(activeTint)
                         .frame(width: max(0, geo.size.width * fraction))
-                        .animation(.easeOut(duration: 0.25), value: clampedPoints)
+                        .animation(.easeOut(duration: 0.35), value: clampedPoints)
                 }
             }
             .frame(height: 4)
@@ -986,9 +1005,26 @@ private struct ScoreView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(isMatchPoint ? Color.yellow.opacity(0.65) : activeTint.opacity(0.32), lineWidth: isMatchPoint ? 1.5 : 1)
+                .stroke(deltaBadge > 0 ? Color.yellow : (isMatchPoint ? Color.yellow.opacity(0.65) : activeTint.opacity(0.32)), lineWidth: (deltaBadge > 0 || isMatchPoint) ? 1.8 : 1)
         )
-        .shadow(color: .black.opacity(0.22), radius: 12, x: 0, y: 7)
+        .shadow(color: deltaBadge > 0 ? Color.yellow.opacity(0.35) : .black.opacity(0.22), radius: 12, x: 0, y: 7)
+        .onAppear { prevPoints = clampedPoints }
+        .onChange(of: clampedPoints) { newValue in
+            let oldValue = prevPoints ?? newValue
+            prevPoints = newValue
+            if newValue > oldValue {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.5)) {
+                    deltaBadge = newValue - oldValue
+                    newlyScoredRange = oldValue..<newValue
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.65) {
+                    withAnimation(.easeOut(duration: 0.3)) {
+                        deltaBadge = 0
+                        newlyScoredRange = nil
+                    }
+                }
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(teamName)
         .accessibilityValue("\(clampedPoints)/\(Self.matchTargetPoints)")

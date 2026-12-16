@@ -1333,7 +1333,16 @@ fn update_game_ui(
         .and_then(|h| h.round)
         .unwrap_or(1);
 
-    let score_us = build_score_hud_card(text(locale, "us"), us, true);
+    thread_local! {
+        static LAST_SCORES: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
+    }
+    let (prev_us, prev_them) = LAST_SCORES.with(|c| {
+        let prev = c.get();
+        c.set((us, them));
+        prev
+    });
+
+    let score_us = build_score_hud_card(text(locale, "us"), us, prev_us, true);
 
     let mid_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
     mid_box.set_halign(gtk::Align::Center);
@@ -1383,7 +1392,7 @@ fn update_game_ui(
         }
     }
 
-    let score_them = build_score_hud_card(text(locale, "them"), them, false);
+    let score_them = build_score_hud_card(text(locale, "them"), them, prev_them, false);
 
     hud_box.append(&score_us);
     hud_box.append(&mid_box);
@@ -2029,8 +2038,14 @@ fn score_progress_fraction(points: i32) -> f64 {
     f64::from(clamped_match_points(points)) / f64::from(MATCH_TARGET_POINTS)
 }
 
-fn build_score_hud_card(team_label: &str, points: i32, is_friendly: bool) -> gtk::Box {
+fn build_score_hud_card(team_label: &str, points: i32, prev_points: i32, is_friendly: bool) -> gtk::Box {
     let clamped = clamped_match_points(points);
+    let prev_clamped = clamped_match_points(prev_points);
+    let delta = if clamped > prev_clamped {
+        clamped - prev_clamped
+    } else {
+        0
+    };
     let is_match_point = clamped >= MATCH_TARGET_POINTS - 1;
 
     let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -2061,6 +2076,11 @@ fn build_score_hud_card(team_label: &str, points: i32, is_friendly: bool) -> gtk
     ));
     pts_lbl.set_halign(gtk::Align::End);
     head.append(&team_lbl);
+    if delta > 0 {
+        let delta_lbl = gtk::Label::new(Some(&format!("+{delta}")));
+        delta_lbl.add_css_class("score-delta-badge");
+        head.append(&delta_lbl);
+    }
     head.append(&pts_lbl);
     card.append(&head);
 
@@ -2077,6 +2097,9 @@ fn build_score_hud_card(team_label: &str, points: i32, is_friendly: bool) -> gtk
             pip.add_css_class("score-bean");
             if idx < clamped {
                 pip.add_css_class("score-bean-filled");
+                if delta > 0 && idx >= prev_clamped {
+                    pip.add_css_class("score-bean-new");
+                }
                 if is_match_point {
                     pip.add_css_class("score-bean-gold");
                 } else if is_friendly {
