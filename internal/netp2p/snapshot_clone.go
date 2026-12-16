@@ -46,6 +46,8 @@ func cloneSnapshot(in truco.Snapshot) truco.Snapshot {
 	}
 
 	out.Logs = append([]string(nil), in.Logs...)
+	out.HandAudit = truco.CloneHandAudit(in.HandAudit)
+	out.LastHandAudit = truco.CloneHandAudit(in.LastHandAudit)
 	return out
 }
 
@@ -105,7 +107,32 @@ func trimSnapshotForWire(in truco.Snapshot, maxPayload int) truco.Snapshot {
 
 func trimSnapshotForFailover(in truco.Snapshot) truco.Snapshot {
 	snap := cloneSnapshot(in)
-	// Estado autoritativo precisa das mãos e da rodada; logs ficam no snapshot visual.
+	// Anti-cheat: nunca vaza mãos de outros jogadores nem cartas cobertas no
+	// snapshot de failover. Em caso de queda abrupta do host, o novo host preserva
+	// o placar e distribui uma nova mão limpa.
+	for i := range snap.Players {
+		snap.Players[i].Hand = nil
+	}
+	for i := range snap.CurrentHand.RoundCards {
+		if snap.CurrentHand.RoundCards[i].FaceDown {
+			snap.CurrentHand.RoundCards[i].Card = truco.Card{}
+		}
+	}
+	for i := range snap.LastTrickCards {
+		if snap.LastTrickCards[i].FaceDown {
+			snap.LastTrickCards[i].Card = truco.Card{}
+		}
+	}
+	for i := range snap.TrickPiles {
+		for j := range snap.TrickPiles[i].Cards {
+			if snap.TrickPiles[i].Cards[j].FaceDown {
+				snap.TrickPiles[i].Cards[j].Card = truco.Card{}
+			}
+		}
+	}
+	if snap.HandAudit != nil && !snap.CurrentHand.Finished {
+		snap.HandAudit.Reveal = nil
+	}
 	snap.Logs = nil
 	snap.CurrentPlayerIdx = -1
 	return snap

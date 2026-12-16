@@ -335,7 +335,7 @@ func TestHeartbeatTimeoutEvictsIdleClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeInviteKey: %v", err)
 	}
-	conn, _, _, _, err := dialAndJoin(inv, "IdleGuest", "auto", "", 1, supportedProtocolVersions(), nil)
+	conn, _, _, _, _, err := dialAndJoin(inv, "IdleGuest", "auto", "", 1, supportedProtocolVersions(), nil)
 	if err != nil {
 		t.Fatalf("dialAndJoin: %v", err)
 	}

@@ -146,6 +146,8 @@ struct SetupView: View {
     @State private var playerName = "Voce"
     @State private var selectedLocale = "pt-BR"
     @State private var inviteKey = ""
+    @State private var relayURL = ""
+    @State private var transportMode = "auto"
     @State private var logoScale: CGFloat = 0.8
     @State private var logoOpacity: Double = 0
     
@@ -206,6 +208,21 @@ struct SetupView: View {
                         .pickerStyle(.segmented)
                     }
                     
+                    setupField(label: "TRANSPORTE ONLINE") {
+                        Picker("", selection: $transportMode) {
+                            Text("Auto").tag("auto")
+                            Text("Relay").tag("relay_quic_v2")
+                            Text("Tailnet").tag("tailnet_tsnet_v1")
+                            Text("Direto").tag("tcp_tls")
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    setupField(label: "RELAY URL (NAT RESTRITO)") {
+                        TextField("https://relay.exemplo.com", text: $relayURL)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
                     // Theme toggle
                     HStack {
                         Text("TEMA")
@@ -268,7 +285,13 @@ struct SetupView: View {
                     
                     Button(action: {
                         let players = numPlayers == 2 ? 2 : 4
-                        store.createHost(name: playerName.isEmpty ? "Voce" : playerName, numPlayers: players, relayURL: nil)
+                        let trimmedRelay = relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                        store.createHost(
+                            name: playerName.isEmpty ? "Voce" : playerName,
+                            numPlayers: players,
+                            relayURL: trimmedRelay.isEmpty ? nil : trimmedRelay,
+                            transportMode: transportMode
+                        )
                     }) {
                         Text("CRIAR SALA (HOST)")
                             .font(.headline.weight(.bold))

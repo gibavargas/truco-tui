@@ -66,8 +66,9 @@ func buildTLSConfig(tlsSeed string) (*tls.Config, string, time.Time, error) {
 	sum := sha256.Sum256(der)
 	fingerprint := hex.EncodeToString(sum[:])
 	cfg := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+		Certificates:     []tls.Certificate{cert},
 	}
 	return cfg, fingerprint, tmpl.NotAfter, nil
 }
@@ -144,6 +145,7 @@ func tlsClientConfig(inv InviteKey) (*tls.Config, error) {
 	}
 	cfg := &tls.Config{
 		MinVersion:         tls.VersionTLS13,
+		CurvePreferences:   []tls.CurveID{tls.X25519MLKEM768},
 		InsecureSkipVerify: true,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			if len(rawCerts) == 0 {
@@ -178,7 +180,7 @@ func dialSessionConnWithRelayState(inv InviteKey, timeout time.Duration, playerN
 		if cachedRelayState != nil &&
 			strings.TrimSpace(cachedRelayState.PeerID) != "" &&
 			strings.TrimSpace(cachedRelayState.PeerCredential) != "" &&
-			strings.TrimSpace(cachedRelayState.QuicAddr) != "" {
+			(strings.TrimSpace(cachedRelayState.QuicAddr) != "" || strings.TrimSpace(cachedRelayState.TCPAddr) != "") {
 			target := strings.TrimSpace(cachedRelayState.AuthorityPeer)
 			if target == "" {
 				target = strings.TrimSpace(inv.RelayAuthorityPeer)

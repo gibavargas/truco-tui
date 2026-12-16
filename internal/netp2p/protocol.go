@@ -205,6 +205,10 @@ type Message struct {
 	Action        string `json:"action,omitempty"` // play|truco|accept|refuse
 	CardIndex     int    `json:"card_index"`
 	FaceDown      bool   `json:"face_down,omitempty"`
+	ActionSeq     uint64 `json:"action_seq,omitempty"`
+	PQAuthTag     string `json:"pq_auth_tag,omitempty"`
+	PQEncapKey    string `json:"pq_encap_key,omitempty"`
+	PQCiphertext  string `json:"pq_ciphertext,omitempty"`
 	HostCandidate int    `json:"host_candidate,omitempty"`
 	TargetSeat    int    `json:"target_seat,omitempty"`
 

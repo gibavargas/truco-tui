@@ -164,13 +164,11 @@ func openRelayQUICStream(ctx context.Context, sec ClientSecurity, quicAddr strin
 }
 
 // dialRelayTCPConn abre uma conexão TCP+TLS com o relay e escreve o hello.
+// Quando HTTPS_PROXY/HTTP_PROXY está configurado no ambiente, estabelece túnel
+// HTTP CONNECT antes do handshake TLS para atravessar firewalls corporativos.
 // Retorna também o bufio.Reader para não descartar bytes já bufferizados.
 func dialRelayTCPConn(ctx context.Context, sec ClientSecurity, tcpAddr string, hello tunnelHello) (net.Conn, *bufio.Reader, error) {
-	d := &net.Dialer{
-		Timeout:   tcpDialTimeout,
-		KeepAlive: tcpKeepAlive,
-	}
-	raw, err := d.DialContext(ctx, "tcp", tcpAddr)
+	raw, err := dialTCPWithEnvProxy(ctx, tcpAddr)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -184,6 +182,64 @@ func dialRelayTCPConn(ctx context.Context, sec ClientSecurity, tcpAddr string, h
 		return nil, nil, err
 	}
 	return tconn, bufio.NewReader(tconn), nil
+}
+
+// dialTCPWithEnvProxy abre conexão TCP direta ou via HTTP CONNECT se houver
+// proxy configurado em HTTPS_PROXY/HTTP_PROXY (respeitando NO_PROXY).
+func dialTCPWithEnvProxy(ctx context.Context, targetAddr string) (net.Conn, error) {
+	d := &net.Dialer{
+		Timeout:   tcpDialTimeout,
+		KeepAlive: tcpKeepAlive,
+	}
+	probeReq := &http.Request{URL: &url.URL{Scheme: "https", Host: targetAddr}}
+	proxyURL, err := http.ProxyFromEnvironment(probeReq)
+	if err != nil || proxyURL == nil {
+		return d.DialContext(ctx, "tcp", targetAddr)
+	}
+	proxyHost := proxyURL.Host
+	if _, _, splitErr := net.SplitHostPort(proxyHost); splitErr != nil {
+		if strings.EqualFold(proxyURL.Scheme, "https") {
+			proxyHost = net.JoinHostPort(proxyHost, "443")
+		} else {
+			proxyHost = net.JoinHostPort(proxyHost, "80")
+		}
+	}
+	conn, err := d.DialContext(ctx, "tcp", proxyHost)
+	if err != nil {
+		return nil, err
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(tcpDialTimeout))
+	}
+	connectReq := &http.Request{
+		Method: http.MethodConnect,
+		URL:    &url.URL{Opaque: targetAddr},
+		Host:   targetAddr,
+		Header: make(http.Header),
+	}
+	if proxyURL.User != nil {
+		creds := base64.StdEncoding.EncodeToString([]byte(proxyURL.User.String()))
+		connectReq.Header.Set("Proxy-Authorization", "Basic "+creds)
+	}
+	if err := connectReq.Write(conn); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, connectReq)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_ = conn.Close()
+		return nil, fmt.Errorf("proxy CONNECT %s falhou: status %d", targetAddr, resp.StatusCode)
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, nil
 }
 
 type HostAcceptor struct {
@@ -440,10 +496,11 @@ func writeHello(w deadlineWriter, hello tunnelHello) error {
 
 func relayTLSConfig(sec ClientSecurity) *tls.Config {
 	cfg := &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		RootCAs:    sec.RootCAs,
-		ServerName: strings.TrimSpace(sec.ServerName),
-		NextProtos: []string{TunnelProto},
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+		RootCAs:          sec.RootCAs,
+		ServerName:       strings.TrimSpace(sec.ServerName),
+		NextProtos:       []string{TunnelProto},
 	}
 	if strings.TrimSpace(sec.RelaySPKIPin) != "" {
 		cfg.VerifyConnection = verifySPKIPin(strings.TrimSpace(sec.RelaySPKIPin))
@@ -475,9 +532,10 @@ func postJSON(relayURL string, sec ClientSecurity, path string, req any, out any
 	}
 
 	tlsCfg := &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		RootCAs:    sec.RootCAs,
-		ServerName: strings.TrimSpace(sec.ServerName),
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+		RootCAs:          sec.RootCAs,
+		ServerName:       strings.TrimSpace(sec.ServerName),
 	}
 	if strings.TrimSpace(sec.RelaySPKIPin) != "" {
 		tlsCfg.VerifyConnection = verifySPKIPin(strings.TrimSpace(sec.RelaySPKIPin))
@@ -485,6 +543,7 @@ func postJSON(relayURL string, sec ClientSecurity, path string, req any, out any
 	httpClient := &http.Client{
 		Timeout: httpTimeout,
 		Transport: &http.Transport{
+			Proxy:           http.ProxyFromEnvironment,
 			TLSClientConfig: tlsCfg,
 		},
 	}

@@ -48,6 +48,8 @@ type HostSession struct {
 	clients              map[int]net.Conn
 	seatID               map[int]string
 	seatProtocolVersions map[int]int
+	seatPQKey            map[int][]byte
+	seatActionSeq        map[int]uint64
 	peerHosts            map[int]string
 	tableHostSeat        int
 	hostVotes            map[int]int
@@ -414,6 +416,8 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 		clients:              map[int]net.Conn{},
 		seatID:               map[int]string{},
 		seatProtocolVersions: map[int]int{},
+		seatPQKey:            map[int][]byte{},
+		seatActionSeq:        map[int]uint64{},
 		peerHosts:            map[int]string{},
 		tableHostSeat:        0,
 		hostVotes:            map[int]int{},
@@ -1472,6 +1476,23 @@ func (h *HostSession) handleConn(conn net.Conn) {
 	}
 	h.clients[slot] = conn
 	h.seatProtocolVersions[slot] = joinMsg.ProtocolVersion
+	var pqCiphertext string
+	if strings.TrimSpace(joinMsg.PQEncapKey) != "" {
+		sharedSecret, ctB64, pqErr := encapsulateHostMLKEM768(strings.TrimSpace(joinMsg.PQEncapKey))
+		if pqErr != nil {
+			h.dropClientLocked(slot, "falha ML-KEM-768")
+			h.mu.Unlock()
+			_ = writeMessage(conn, Message{Type: "error", Error: pqErr.Error()})
+			closeConnWithLog(conn, "invalid pq encap key")
+			return
+		}
+		pqCiphertext = ctB64
+		h.seatPQKey[slot] = derivePQActionKey(sharedSecret, h.token, h.seatID[slot])
+		h.seatActionSeq[slot] = 0
+	} else {
+		delete(h.seatPQKey, slot)
+		delete(h.seatActionSeq, slot)
+	}
 	if h.cfg.TransportMode == TransportTailnetTSNetV1 {
 		h.peerHosts[slot] = firstNonEmpty(joinMsg.TailnetNodeName, h.seatAddressFromConnLocked(conn, joinMsg.AdvertiseHost))
 	} else if h.cfg.TransportMode == TransportRelayQUICV2 {
@@ -1490,6 +1511,7 @@ func (h *HostSession) handleConn(conn net.Conn) {
 		ConnectedSeats:  h.connectedSeatsLocked(),
 		HostSeat:        h.tableHostSeat,
 		SessionID:       h.seatID[slot],
+		PQCiphertext:    pqCiphertext,
 	}); err != nil {
 		if replacement {
 			h.slots[slot] = previousSlotName
@@ -1578,6 +1600,8 @@ func (h *HostSession) handleConn(conn net.Conn) {
 		case "game_action":
 			h.mu.Lock()
 			allowed := h.allowSeatMessageLocked(slot, "action")
+			pqKey := h.seatPQKey[slot]
+			lastSeq := h.seatActionSeq[slot]
 			h.mu.Unlock()
 			if !allowed {
 				h.SendSystemToSeat(slot, "Rate limit de ações excedido.")
@@ -1586,6 +1610,20 @@ func (h *HostSession) handleConn(conn net.Conn) {
 			if err := validateGameAction(msg.Action, msg.CardIndex); err != nil {
 				h.SendSystemToSeat(slot, "Ação inválida.")
 				continue
+			}
+			if len(pqKey) > 0 {
+				if msg.ActionSeq <= lastSeq || !verifyPQActionTag(pqKey, slot, msg.ActionSeq, msg.Action, msg.CardIndex, msg.FaceDown, msg.PQAuthTag) {
+					h.SendSystemToSeat(slot, "Ação rejeitada: falha na autenticação pós-quântica.")
+					h.mu.Lock()
+					h.sendEventLocked(fmt.Sprintf("[anticheat] ação rejeitada do slot %d (MAC/seq PQ inválido)", slot+1))
+					h.mu.Unlock()
+					continue
+				}
+				h.mu.Lock()
+				if msg.ActionSeq > h.seatActionSeq[slot] {
+					h.seatActionSeq[slot] = msg.ActionSeq
+				}
+				h.mu.Unlock()
 			}
 			h.mu.Lock()
 			started := h.started && !h.closed
