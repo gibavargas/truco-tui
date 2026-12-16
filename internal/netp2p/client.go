@@ -35,6 +35,9 @@ type ClientSession struct {
 	reconnecting        bool
 	closed              bool
 	relayState          RelayReconnectState
+	pqActionKey         []byte
+	actionSeq           uint64
+	verifiedHands       map[int]string
 
 	failoverHostSeat              int
 	failoverPort                  int
@@ -103,7 +106,7 @@ func JoinSession(key, playerName, desiredRole string) (*ClientSession, error) {
 	}
 	desiredRole = normalizeDesiredRole(desiredRole)
 
-	conn, reader, first, relayState, err := dialAndJoin(inv, name, desiredRole, "", clientConnectAttempts, supportedProtocolVersions(), nil)
+	conn, reader, first, relayState, pqKey, err := dialAndJoin(inv, name, desiredRole, "", clientConnectAttempts, supportedProtocolVersions(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -127,6 +130,8 @@ func JoinSession(key, playerName, desiredRole string) (*ClientSession, error) {
 		events:              make(chan string, 128),
 		states:              make(chan truco.Snapshot, 128),
 		relayState:          relayState,
+		pqActionKey:         pqKey,
+		verifiedHands:       map[int]string{},
 	}
 	go c.readLoop()
 	go c.heartbeatLoop()
@@ -143,7 +148,7 @@ func RejoinSession(inv InviteKey, playerName, desiredRole, sessionID string, att
 	if len(relayState) > 0 {
 		cachedRelayState = &relayState[0]
 	}
-	conn, reader, first, relayInfo, err := dialAndJoin(inv, name, desiredRole, sessionID, attempts, supportedProtocolVersions(), cachedRelayState)
+	conn, reader, first, relayInfo, pqKey, err := dialAndJoin(inv, name, desiredRole, sessionID, attempts, supportedProtocolVersions(), cachedRelayState)
 	if err != nil {
 		return nil, err
 	}
@@ -166,13 +171,15 @@ func RejoinSession(inv InviteKey, playerName, desiredRole, sessionID string, att
 		events:              make(chan string, 128),
 		states:              make(chan truco.Snapshot, 128),
 		relayState:          relayInfo,
+		pqActionKey:         pqKey,
+		verifiedHands:       map[int]string{},
 	}
 	go c.readLoop()
 	go c.heartbeatLoop()
 	return c, nil
 }
 
-func dialAndJoin(inv InviteKey, playerName, desiredRole, sessionID string, attempts int, protocolVersions []int, relayState *RelayReconnectState) (net.Conn, *bufio.Reader, Message, RelayReconnectState, error) {
+func dialAndJoin(inv InviteKey, playerName, desiredRole, sessionID string, attempts int, protocolVersions []int, relayState *RelayReconnectState) (net.Conn, *bufio.Reader, Message, RelayReconnectState, []byte, error) {
 	if attempts < 1 {
 		attempts = 1
 	}
@@ -193,9 +200,9 @@ func dialAndJoin(inv InviteKey, playerName, desiredRole, sessionID string, attem
 			for _, addr := range addrs {
 				tryInv := inv
 				tryInv.Addr = addr
-				conn, reader, first, relayInfo, err := attemptDialJoin(tryInv, playerName, desiredRole, sessionID, protocolVersionCandidate, relayState)
+				conn, reader, first, relayInfo, pqKey, err := attemptDialJoin(tryInv, playerName, desiredRole, sessionID, protocolVersionCandidate, relayState)
 				if err == nil {
-					return conn, reader, first, relayInfo, nil
+					return conn, reader, first, relayInfo, pqKey, nil
 				}
 				var protocolErr joinProtocolError
 				if errors.As(err, &protocolErr) {
@@ -204,7 +211,7 @@ func dialAndJoin(inv InviteKey, playerName, desiredRole, sessionID string, attem
 						fallbackToLower = true
 						break
 					}
-					return nil, nil, Message{}, RelayReconnectState{}, err
+					return nil, nil, Message{}, RelayReconnectState{}, nil, err
 				}
 				lastErr = fmt.Errorf("%s: %w", addr, err)
 			}
@@ -224,9 +231,9 @@ func dialAndJoin(inv InviteKey, playerName, desiredRole, sessionID string, attem
 		lastErr = errors.New("falha de conexão")
 	}
 	if attempts > 1 {
-		return nil, nil, Message{}, RelayReconnectState{}, fmt.Errorf("falha ao conectar após tentativas: %w", lastErr)
+		return nil, nil, Message{}, RelayReconnectState{}, nil, fmt.Errorf("falha ao conectar após tentativas: %w", lastErr)
 	}
-	return nil, nil, Message{}, RelayReconnectState{}, lastErr
+	return nil, nil, Message{}, RelayReconnectState{}, nil, lastErr
 }
 
 func inviteDialAddrs(addr string) []string {
@@ -284,10 +291,14 @@ func cloneSeatBoolMap(in map[int]bool) map[int]bool {
 	return out
 }
 
-func attemptDialJoin(inv InviteKey, playerName, desiredRole, sessionID string, protocolVersionCandidate int, relayState *RelayReconnectState) (net.Conn, *bufio.Reader, Message, RelayReconnectState, error) {
+func attemptDialJoin(inv InviteKey, playerName, desiredRole, sessionID string, protocolVersionCandidate int, relayState *RelayReconnectState) (net.Conn, *bufio.Reader, Message, RelayReconnectState, []byte, error) {
+	dk, ekB64, err := generateClientMLKEM768()
+	if err != nil {
+		return nil, nil, Message{}, RelayReconnectState{}, nil, err
+	}
 	conn, relayInfo, err := dialSessionConnWithRelayState(inv, 2*time.Second, playerName, desiredRole, sessionID, relayState)
 	if err != nil {
-		return nil, nil, Message{}, RelayReconnectState{}, err
+		return nil, nil, Message{}, RelayReconnectState{}, nil, err
 	}
 	advertiseHost := ""
 	if host, _, splitErr := net.SplitHostPort(conn.LocalAddr().String()); splitErr == nil {
@@ -303,6 +314,7 @@ func attemptDialJoin(inv InviteKey, playerName, desiredRole, sessionID string, p
 		SessionID:       sessionID,
 		ReplaceToken:    inv.ReplaceToken,
 		AdvertiseHost:   advertiseHost,
+		PQEncapKey:      ekB64,
 	}
 	if relayInfo != nil && strings.TrimSpace(relayInfo.TailnetNodeName) != "" {
 		req.TailnetNodeName = relayInfo.TailnetNodeName
@@ -310,34 +322,43 @@ func attemptDialJoin(inv InviteKey, playerName, desiredRole, sessionID string, p
 	}
 	if err := writeMessage(conn, req); err != nil {
 		closeConnWithLog(conn, "join send")
-		return nil, nil, Message{}, RelayReconnectState{}, err
+		return nil, nil, Message{}, RelayReconnectState{}, nil, err
 	}
 
 	first, err := readMessage(conn, reader)
 	if err != nil {
 		closeConnWithLog(conn, "join read")
-		return nil, nil, Message{}, RelayReconnectState{}, err
+		return nil, nil, Message{}, RelayReconnectState{}, nil, err
 	}
 	if first.Type == "error" {
 		closeConnWithLog(conn, "join protocol error")
-		return nil, nil, Message{}, RelayReconnectState{}, joinProtocolError{msg: first.Error, versionMismatch: isProtocolVersionMismatchMessage(first.Error)}
+		return nil, nil, Message{}, RelayReconnectState{}, nil, joinProtocolError{msg: first.Error, versionMismatch: isProtocolVersionMismatchMessage(first.Error)}
 	}
 	if first.Type != "join_ok" {
 		closeConnWithLog(conn, "join unexpected response")
-		return nil, nil, Message{}, RelayReconnectState{}, joinProtocolError{msg: fmt.Sprintf("resposta inesperada: %s", first.Type)}
+		return nil, nil, Message{}, RelayReconnectState{}, nil, joinProtocolError{msg: fmt.Sprintf("resposta inesperada: %s", first.Type)}
 	}
 	first.ProtocolVersion = normalizeProtocolVersion(first.ProtocolVersion)
 	if !supportsProtocolVersion(first.ProtocolVersion) {
 		closeConnWithLog(conn, "join protocol version mismatch")
-		return nil, nil, Message{}, RelayReconnectState{}, joinProtocolError{
+		return nil, nil, Message{}, RelayReconnectState{}, nil, joinProtocolError{
 			msg:             fmt.Sprintf("versão de protocolo incompatível (host=%d, suportado=%v)", first.ProtocolVersion, supportedProtocolVersions()),
 			versionMismatch: true,
 		}
 	}
+	var pqKey []byte
+	if strings.TrimSpace(first.PQCiphertext) != "" {
+		sharedSecret, decErr := decapsulateClientMLKEM768(dk, strings.TrimSpace(first.PQCiphertext))
+		if decErr != nil {
+			closeConnWithLog(conn, "pq decapsulate failed")
+			return nil, nil, Message{}, RelayReconnectState{}, nil, decErr
+		}
+		pqKey = derivePQActionKey(sharedSecret, inv.Token, first.SessionID)
+	}
 	if relayInfo == nil {
 		relayInfo = &RelayReconnectState{}
 	}
-	return conn, reader, first, *relayInfo, nil
+	return conn, reader, first, *relayInfo, pqKey, nil
 }
 
 func (c *ClientSession) Events() <-chan string               { return c.events }
@@ -462,7 +483,7 @@ func (c *ClientSession) FailoverState() ClientFailoverState {
 		out.Ready = out.Ready &&
 			strings.TrimSpace(out.Relay.PeerID) != "" &&
 			strings.TrimSpace(out.Relay.PeerCredential) != "" &&
-			strings.TrimSpace(out.Relay.QuicAddr) != ""
+			(strings.TrimSpace(out.Relay.QuicAddr) != "" || strings.TrimSpace(out.Relay.TCPAddr) != "")
 	case TransportTailnetTSNetV1:
 		out.Ready = out.Ready &&
 			strings.TrimSpace(out.Relay.TailnetNodeName) != "" &&
@@ -488,7 +509,23 @@ func (c *ClientSession) SendGameActionWithOptions(action string, cardIndex int, 
 	if err := validateGameAction(action, cardIndex); err != nil {
 		return err
 	}
-	return c.send(Message{Type: "game_action", Action: action, CardIndex: cardIndex, FaceDown: faceDown})
+	c.mu.Lock()
+	var seq uint64
+	var tag string
+	if len(c.pqActionKey) > 0 {
+		c.actionSeq++
+		seq = c.actionSeq
+		tag = computePQActionTag(c.pqActionKey, c.assigned, seq, action, cardIndex, faceDown)
+	}
+	c.mu.Unlock()
+	return c.send(Message{
+		Type:      "game_action",
+		Action:    action,
+		CardIndex: cardIndex,
+		FaceDown:  faceDown,
+		ActionSeq: seq,
+		PQAuthTag: tag,
+	})
 }
 
 func (c *ClientSession) SendHostVote(candidateSeat int) error {
@@ -622,13 +659,14 @@ func (c *ClientSession) tryReconnect() bool {
 			useRelayState = RelayReconnectState{}
 		}
 		var relayArg *RelayReconnectState
-		if strings.TrimSpace(useRelayState.PeerID) != "" && strings.TrimSpace(useRelayState.PeerCredential) != "" && strings.TrimSpace(useRelayState.QuicAddr) != "" {
+		if strings.TrimSpace(useRelayState.PeerID) != "" && strings.TrimSpace(useRelayState.PeerCredential) != "" &&
+			(strings.TrimSpace(useRelayState.QuicAddr) != "" || strings.TrimSpace(useRelayState.TCPAddr) != "") {
 			relayArg = &useRelayState
 		}
 		if strings.TrimSpace(useRelayState.TailnetNodeName) != "" && strings.TrimSpace(useRelayState.TailnetAuthority) != "" {
 			relayArg = &useRelayState
 		}
-		conn, reader, first, relayInfo, err := dialAndJoin(inv, name, role, sessionID, 1, protocolVersionCandidates(c.wireProtocolVersion), relayArg)
+		conn, reader, first, relayInfo, pqKey, err := dialAndJoin(inv, name, role, sessionID, 1, protocolVersionCandidates(c.wireProtocolVersion), relayArg)
 		if err == nil {
 			c.mu.Lock()
 			if c.closed {
@@ -653,6 +691,8 @@ func (c *ClientSession) tryReconnect() bool {
 				c.failoverHostSeat = first.HostSeat
 			}
 			c.relayState = relayInfo
+			c.pqActionKey = pqKey
+			c.actionSeq = 0
 			c.reconnecting = false
 			c.mu.Unlock()
 			c.safeEvent("Reconectado ao host.")
@@ -814,6 +854,7 @@ func (c *ClientSession) readLoop() {
 			}
 			c.mu.Unlock()
 			if msg.State != nil {
+				c.verifyStateAudit(*msg.State)
 				c.safeState(cloneSnapshot(*msg.State))
 			}
 		case "system":
@@ -858,6 +899,50 @@ func protocolVersionCandidates(preferred int) []int {
 func isProtocolVersionMismatchMessage(msg string) bool {
 	msg = strings.ToLower(strings.TrimSpace(msg))
 	return strings.Contains(msg, "protocolo incompatível") || (strings.Contains(msg, "protocolo") && strings.Contains(msg, "esperado"))
+}
+
+func (c *ClientSession) verifyStateAudit(snap truco.Snapshot) {
+	if snap.LastHandAudit != nil && snap.LastHandAudit.HandNumber > 0 && snap.LastHandAudit.Reveal != nil {
+		c.verifySingleHandAudit(*snap.LastHandAudit, snap.LastHandAudit.Reveal.PlayedCards)
+	}
+	if snap.HandAudit == nil || snap.HandAudit.HandNumber <= 0 || strings.TrimSpace(snap.HandAudit.Commitment) == "" {
+		return
+	}
+	var played []truco.PlayedCard
+	if snap.HandAudit.Reveal != nil {
+		for _, pile := range snap.TrickPiles {
+			played = append(played, pile.Cards...)
+		}
+		played = append(played, snap.CurrentHand.RoundCards...)
+	}
+	c.verifySingleHandAudit(*snap.HandAudit, played)
+}
+
+func (c *ClientSession) verifySingleHandAudit(audit truco.HandAudit, played []truco.PlayedCard) {
+	if audit.HandNumber <= 0 || strings.TrimSpace(audit.Commitment) == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.verifiedHands == nil {
+		c.verifiedHands = map[int]string{}
+	}
+	prev, seen := c.verifiedHands[audit.HandNumber]
+	if !seen {
+		c.verifiedHands[audit.HandNumber] = audit.Commitment
+		prev = audit.Commitment
+	}
+	c.mu.Unlock()
+
+	if prev != audit.Commitment {
+		c.safeEvent(fmt.Sprintf("[anticheat] ALERTA: compromisso SHA3-512 da mão %d foi alterado pelo host!", audit.HandNumber))
+		return
+	}
+	if audit.Reveal == nil {
+		return
+	}
+	if err := truco.VerifyHandAudit(prev, audit, played); err != nil {
+		c.safeEvent(fmt.Sprintf("[anticheat] ALERTA: violação pós-quântica na mão %d: %v", audit.HandNumber, err))
+	}
 }
 
 func (c *ClientSession) heartbeatLoop() {

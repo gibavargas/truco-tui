@@ -82,6 +82,8 @@ type Snapshot struct {
 	LastTrickWinner  int
 	LastTrickTie     bool
 	LastTrickRound   int
+	HandAudit        *HandAudit `json:"HandAudit,omitempty"`
+	LastHandAudit    *HandAudit `json:"LastHandAudit,omitempty"`
 }
 
 // Game concentra regras e sincronização para partida local/offline.
@@ -97,8 +99,11 @@ type Game struct {
 	numPlayers int
 	points     map[int]int
 
-	hand HandState
-	logs []string
+	hand          HandState
+	handAudit     HandAudit
+	handReveal    HandReveal
+	lastHandAudit *HandAudit
+	logs          []string
 
 	winnerTeam int
 	ended      bool
@@ -186,9 +191,13 @@ func NewGameFromSnapshot(s Snapshot) (*Game, error) {
 		trickPiles:      append([]TrickPile(nil), s.TrickPiles...),
 	}
 	copy(g.players, s.Players)
+	hasAnyHand := false
 	for i := range g.players {
 		g.players[i].ID = i
 		g.players[i].Hand = append([]Card(nil), s.Players[i].Hand...)
+		if len(g.players[i].Hand) > 0 {
+			hasAnyHand = true
+		}
 	}
 	g.hand = s.CurrentHand
 	g.hand.RoundCards = append([]PlayedCard(nil), s.CurrentHand.RoundCards...)
@@ -203,6 +212,12 @@ func NewGameFromSnapshot(s Snapshot) (*Game, error) {
 	if s.MatchPoints != nil {
 		g.points[0] = s.MatchPoints[0]
 		g.points[1] = s.MatchPoints[1]
+	}
+	// Failover anti-cheat: se o snapshot de recuperação veio sem mãos (redatado
+	// para não vazar cartas em trânsito) e a mão não terminou, distribui nova mão
+	// preservando o placar da partida.
+	if !hasAnyHand && !g.ended && !g.hand.Finished {
+		g.startHandLocked(g.hand.Dealer)
 	}
 	return g, nil
 }
@@ -282,6 +297,7 @@ func (g *Game) startHandLocked(dealer int) {
 		Finished:        false,
 		PendingRaiseFor: -1,
 	}
+	g.handAudit, g.handReveal = newHandAudit(g.handCount, dealer, vira, g.hand.Manilha, g.players)
 	if len(g.entropySources) > 0 {
 		g.addLogLocked(fmt.Sprintf("Entropia: ChaCha8+HKDF-SHA256 (%s).", strings.Join(g.entropySources, ", ")))
 	}
@@ -484,6 +500,31 @@ func (g *Game) finishHandLocked() {
 	g.points[team] += g.hand.Stake
 	g.addLogLocked(fmt.Sprintf("Mão encerrada: time %d ganhou %d ponto(s). Placar: %d x %d.", team+1, g.hand.Stake, g.points[0], g.points[1]))
 
+	// Fecha e preserva a auditoria revelável da mão concluída para verificação pós-quântica pelos clientes.
+	if g.handAudit.Commitment != "" {
+		completed := CloneHandAudit(&g.handAudit)
+		rev := g.handReveal
+		rev.InitialHands = cloneInitialHands(g.handReveal.InitialHands)
+		var played []PlayedCard
+		for _, pile := range g.trickPiles {
+			for _, pc := range pile.Cards {
+				if pc.FaceDown {
+					pc.Card = Card{}
+				}
+				played = append(played, pc)
+			}
+		}
+		for _, pc := range g.hand.RoundCards {
+			if pc.FaceDown {
+				pc.Card = Card{}
+			}
+			played = append(played, pc)
+		}
+		rev.PlayedCards = played
+		completed.Reveal = &rev
+		g.lastHandAudit = completed
+	}
+
 	if g.points[team] >= TargetPoints {
 		g.ended = true
 		g.winnerTeam = team
@@ -651,12 +692,41 @@ func (g *Game) snapshotLocked(forPlayer int, maskFaceDown bool) Snapshot {
 			hand.TrickWins[k] = v
 		}
 	}
+	lastTrickCards := append([]PlayedCard(nil), g.lastTrickCards...)
+	trickPiles := make([]TrickPile, len(g.trickPiles))
+	for i, pile := range g.trickPiles {
+		trickPiles[i] = pile
+		trickPiles[i].Cards = append([]PlayedCard(nil), pile.Cards...)
+	}
 	if maskFaceDown {
 		for i := range hand.RoundCards {
 			if hand.RoundCards[i].FaceDown {
 				hand.RoundCards[i].Card = Card{}
 			}
 		}
+		for i := range lastTrickCards {
+			if lastTrickCards[i].FaceDown {
+				lastTrickCards[i].Card = Card{}
+			}
+		}
+		for i := range trickPiles {
+			for j := range trickPiles[i].Cards {
+				if trickPiles[i].Cards[j].FaceDown {
+					trickPiles[i].Cards[j].Card = Card{}
+				}
+			}
+		}
+	}
+
+	var auditPtr *HandAudit
+	if g.handAudit.Commitment != "" {
+		a := CloneHandAudit(&g.handAudit)
+		if g.hand.Finished {
+			rev := g.handReveal
+			rev.InitialHands = cloneInitialHands(g.handReveal.InitialHands)
+			a.Reveal = &rev
+		}
+		auditPtr = a
 	}
 
 	currTeam := -1
@@ -676,8 +746,8 @@ func (g *Game) snapshotLocked(forPlayer int, maskFaceDown bool) Snapshot {
 		Players:          players,
 		NumPlayers:       g.numPlayers,
 		CurrentHand:      hand,
-		LastTrickCards:   append([]PlayedCard(nil), g.lastTrickCards...),
-		TrickPiles:       append([]TrickPile(nil), g.trickPiles...),
+		LastTrickCards:   lastTrickCards,
+		TrickPiles:       trickPiles,
 		MatchPoints:      map[int]int{0: g.points[0], 1: g.points[1]},
 		TurnPlayer:       g.hand.Turn,
 		CurrentTeamTurn:  currTeam,
@@ -694,6 +764,8 @@ func (g *Game) snapshotLocked(forPlayer int, maskFaceDown bool) Snapshot {
 		LastTrickWinner:  g.lastTrickWinner,
 		LastTrickTie:     g.lastTrickTie,
 		LastTrickRound:   g.lastTrickRound,
+		HandAudit:        auditPtr,
+		LastHandAudit:    CloneHandAudit(g.lastHandAudit),
 	}
 }
 

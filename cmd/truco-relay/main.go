@@ -969,9 +969,10 @@ func relayTLSConfig() (*tls.Config, error) {
 			return nil, fmt.Errorf("load managed cert: %w", err)
 		}
 		return &tls.Config{
-			MinVersion:   tls.VersionTLS13,
-			Certificates: []tls.Certificate{cert},
-			NextProtos:   []string{netrelay.TunnelProto},
+			MinVersion:       tls.VersionTLS13,
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+			Certificates:     []tls.Certificate{cert},
+			NextProtos:       []string{netrelay.TunnelProto, "h2", "http/1.1"},
 		}, nil
 	}
 	return relayTLSSelfSignedConfig()
@@ -1003,9 +1004,10 @@ func relayTLSSelfSignedConfig() (*tls.Config, error) {
 	}
 	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
 	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		NextProtos:   []string{netrelay.TunnelProto},
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+		Certificates:     []tls.Certificate{cert},
+		NextProtos:       []string{netrelay.TunnelProto, "h2", "http/1.1"},
 	}, nil
 }
 
@@ -1064,6 +1066,55 @@ func main() {
 		}
 	}()
 
+	httpSrv := &http.Server{
+		Addr:              httpAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		TLSConfig:         tlsCfg,
+	}
+
+	if strings.TrimSpace(tcpAddr) == strings.TrimSpace(httpAddr) {
+		// Modo porta única (ex.: :443): multiplexa control-plane HTTPS e data-plane TCP/TLS por ALPN.
+		ln, err := net.Listen("tcp", httpAddr)
+		if err != nil {
+			log.Fatalf("relay shared listen: %v", err)
+		}
+		httpChanLn := newChanListener(ln.Addr())
+		go func() {
+			defer httpChanLn.Close()
+			for {
+				raw, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					tconn := tls.Server(c, tlsCfg)
+					_ = tconn.SetDeadline(time.Now().Add(10 * time.Second))
+					if err := tconn.Handshake(); err != nil {
+						_ = tconn.Close()
+						return
+					}
+					_ = tconn.SetDeadline(time.Time{})
+					if tconn.ConnectionState().NegotiatedProtocol == netrelay.TunnelProto {
+						server.handleTCPConn(tconn)
+						return
+					}
+					if !httpChanLn.push(tconn) {
+						_ = tconn.Close()
+					}
+				}(raw)
+			}
+		}()
+		log.Printf("relay http+tcp(alpn)=%s quic=%s", httpAddr, quicAddr)
+		if err := httpSrv.Serve(httpChanLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("relay http serve: %v", err)
+		}
+		return
+	}
+
 	tcpLn, err := tls.Listen("tcp", tcpAddr, tlsCfg)
 	if err != nil {
 		log.Fatalf("relay tcp listen: %v", err)
@@ -1079,15 +1130,6 @@ func main() {
 	}()
 
 	log.Printf("relay http=%s quic=%s tcp=%s", httpAddr, quicAddr, tcpAddr)
-	httpSrv := &http.Server{
-		Addr:              httpAddr,
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       30 * time.Second,
-		TLSConfig:         tlsCfg,
-	}
 	ln, err := net.Listen("tcp", httpAddr)
 	if err != nil {
 		log.Fatalf("relay http listen: %v", err)
@@ -1096,4 +1138,46 @@ func main() {
 	if err := httpSrv.Serve(tlsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("relay http serve: %v", err)
 	}
+}
+
+type chanListener struct {
+	addr   net.Addr
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newChanListener(addr net.Addr) *chanListener {
+	return &chanListener{
+		addr:   addr,
+		conns:  make(chan net.Conn, 128),
+		closed: make(chan struct{}),
+	}
+}
+
+func (l *chanListener) push(c net.Conn) bool {
+	select {
+	case <-l.closed:
+		return false
+	case l.conns <- c:
+		return true
+	}
+}
+
+func (l *chanListener) Accept() (net.Conn, error) {
+	select {
+	case <-l.closed:
+		return nil, net.ErrClosed
+	case c := <-l.conns:
+		return c, nil
+	}
+}
+
+func (l *chanListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *chanListener) Addr() net.Addr {
+	return l.addr
 }
