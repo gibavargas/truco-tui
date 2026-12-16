@@ -112,7 +112,16 @@ func (t *TUI) collectOfflineSetup() (int, []string, []bool, error) {
 	for i := 1; i < numPlayers; i++ {
 		ans := strings.ToLower(strings.TrimSpace(t.ask(fmt.Sprintf(tr("prompt_player_cpu"), i+1))))
 		if ans == "s" || ans == "sim" || ans == "y" || ans == "yes" || ans == "" {
-			names[i] = fmt.Sprintf("CPU-%d", i+1)
+			switch i {
+			case 1:
+				names[i] = "CPU-adv1"
+			case 2:
+				names[i] = "CPU-amiga"
+			case 3:
+				names[i] = "CPU-adv2"
+			default:
+				names[i] = fmt.Sprintf("CPU-%d", i+1)
+			}
 			cpus[i] = true
 			continue
 		}

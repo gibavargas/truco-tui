@@ -1,4 +1,3 @@
-import { layout, prepare } from "@chenglou/pretext";
 import { translate } from "./i18n";
 import type {
   ApiResult,
@@ -31,6 +30,16 @@ interface PendingHandBanner {
   kind: string;
   durationMs: number;
   confettiMs: number;
+  scoreAnim?: { side: "us" | "them"; from: number; to: number; delta: number };
+}
+
+interface ScoreAnimState {
+  id: number;
+  side: "us" | "them";
+  from: number;
+  to: number;
+  delta: number;
+  until: number;
 }
 
 interface UIFxState {
@@ -42,6 +51,7 @@ interface UIFxState {
   confetti: { id: number; strength: number; until: number } | null;
   trickReveal: TrickRevealState | null;
   pendingHandBanner: PendingHandBanner | null;
+  scoreAnim: ScoreAnimState | null;
 }
 
 interface AppState {
@@ -67,7 +77,14 @@ const SESSION_KEY = "truco-browser-session-id";
 const LOCALE_KEY = "truco-browser-locale";
 const PLAYER_KEY = "truco-browser-player-name";
 const RELAY_KEY = "truco-browser-relay-url";
-const EVENT_LIMIT = 80;
+const EVENT_LIMIT = 50;
+const PERF_HUD_ENABLED = new URLSearchParams(window.location.search).get("perf") === "1";
+
+interface ChromePerformanceMemory {
+  usedJSHeapSize: number;
+  totalJSHeapSize: number;
+  jsHeapSizeLimit: number;
+}
 
 const NORMAL_RANK_POWER: Record<string, number> = {
   "4": 1,
@@ -105,10 +122,17 @@ const fxLayer = root.querySelector<HTMLElement>("#fx-layer")!;
 
 let fxSeq = 0;
 let refreshTimer = 0;
-let resizeTimer = 0;
 let fxTimer = 0;
 let shakeTimeout = 0;
 let pulseTimeout = 0;
+let apiCallCount = 0;
+let perfHudEl: HTMLElement | null = null;
+if (PERF_HUD_ENABLED) {
+  perfHudEl = document.createElement("div");
+  perfHudEl.className = "perf-hud";
+  perfHudEl.setAttribute("aria-live", "off");
+  root.appendChild(perfHudEl);
+}
 
 const state: AppState = {
   sessionId: sessionStorage.getItem(SESSION_KEY) || "",
@@ -135,10 +159,9 @@ const state: AppState = {
     confetti: null,
     trickReveal: null,
     pendingHandBanner: null,
+    scoreAnim: null,
   },
 };
-
-const preparedCache = new Map<string, ReturnType<typeof prepare>>();
 
 root.addEventListener("submit", (event) => {
   const form = (event.target as HTMLElement | null)?.closest<HTMLFormElement>("form[data-api-action]");
@@ -261,13 +284,16 @@ window.addEventListener("keydown", (event) => {
   void submitForm(form);
 });
 
-window.addEventListener("resize", () => {
-  window.clearTimeout(resizeTimer);
-  resizeTimer = window.setTimeout(() => syncMeasuredBlocks(), 90);
-});
-
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden || !state.bundle) {
+  if (document.hidden) {
+    window.clearTimeout(refreshTimer);
+    return;
+  }
+  if (!state.bundle) {
+    return;
+  }
+  if (!isOnlineMode() && currentView() === "game") {
+    syncRefreshLoop();
     return;
   }
   void (async () => {
@@ -414,6 +440,7 @@ async function sendRequest(
   }
 
   let response: Response;
+  apiCallCount++;
   try {
     response = await fetch(`/api/${action}`, {
       method: "POST",
@@ -813,6 +840,7 @@ function clearSession(): void {
   state.drawerOpen = false;
   state.uiFx.trickReveal = null;
   state.uiFx.pendingHandBanner = null;
+  state.uiFx.scoreAnim = null;
   state.uiFx.announcement = null;
   state.uiFx.trucoCall = null;
   state.uiFx.confetti = null;
@@ -830,6 +858,9 @@ function flushPendingVisualHold(): void {
     if (banner.confettiMs > 0) {
       triggerConfetti(banner.confettiMs, 1);
     }
+    if (banner.scoreAnim) {
+      triggerScoreAnim(banner.scoreAnim.side, banner.scoreAnim.from, banner.scoreAnim.to, banner.scoreAnim.delta);
+    }
   }
 }
 
@@ -846,7 +877,14 @@ function scheduleFxRefresh(): void {
       if (banner.confettiMs > 0) {
         triggerConfetti(banner.confettiMs, 1);
       }
+      if (banner.scoreAnim) {
+        triggerScoreAnim(banner.scoreAnim.side, banner.scoreAnim.from, banner.scoreAnim.to, banner.scoreAnim.delta);
+      }
     }
+  }
+
+  if (state.uiFx.scoreAnim && state.uiFx.scoreAnim.until <= now) {
+    state.uiFx.scoreAnim = null;
   }
 
   if (state.uiFx.trucoCall && state.uiFx.trucoCall.until <= now) {
@@ -864,6 +902,7 @@ function scheduleFxRefresh(): void {
     state.uiFx.trucoCall?.until || 0,
     state.uiFx.announcement?.until || 0,
     state.uiFx.confetti?.until || 0,
+    state.uiFx.scoreAnim?.until || 0,
   ].filter((time) => time > now);
 
   if (deadlines.length === 0) {
@@ -933,7 +972,6 @@ function render(): void {
     restoreDetailsState(detailsState);
     state.viewSig = nextViewSig;
     state.lastRenderedView = view;
-    syncMeasuredBlocks();
     scrollEventFeeds();
   }
 
@@ -942,6 +980,7 @@ function render(): void {
     state.fxSig = nextFxSig;
   }
 
+  updatePerfTelemetry();
   syncRefreshLoop();
 }
 
@@ -1343,6 +1382,9 @@ function renderGame(): string {
   const manilhaRank = match.CurrentHand.Manilha || "-";
   const vira = match.CurrentHand.Vira;
 
+  const usScoreAnim = state.uiFx.scoreAnim && state.uiFx.scoreAnim.until > now && state.uiFx.scoreAnim.side === "us" ? state.uiFx.scoreAnim : null;
+  const themScoreAnim = state.uiFx.scoreAnim && state.uiFx.scoreAnim.until > now && state.uiFx.scoreAnim.side === "them" ? state.uiFx.scoreAnim : null;
+
   return `
     <section class="game-layout">
       <header class="game-topbar surface-card score-card">
@@ -1360,28 +1402,30 @@ function renderGame(): string {
         </div>
 
         <div class="topbar-scoreboard">
-          <div class="score-block score-block-friendly${usScore >= 11 ? " score-block-matchpoint" : ""}" data-team="us">
+          <div class="score-block score-block-friendly${usScore >= 11 ? " score-block-matchpoint" : ""}${usScoreAnim ? " score-block-scored" : ""}" data-team="us">
             <div class="score-block-head">
               <span>${escapeHtml(t("team_us"))}</span>
               <span class="score-value-group">
+                ${usScoreAnim ? `<em class="score-delta-pop">+${usScoreAnim.delta}</em>` : ""}
                 <strong data-score="${usScore}">${usScore}</strong><small class="score-goal">/12</small>
               </span>
             </div>
-            ${renderMatchRoadTo12(t("team_us"), usScore, "us")}
+            ${renderMatchRoadTo12(t("team_us"), usScore, "us", usScoreAnim)}
           </div>
           <div class="score-center">
             <span class="score-round-tag">${escapeHtml(t("game_round"))} ${Math.min(match.CurrentHand.Round, 3)}/3 · ${escapeHtml(t("game_target"))}</span>
             <strong class="score-stake-badge${pendingFor >= 0 ? " score-stake-pending" : ""}">${escapeHtml(stakeLabel)}</strong>
             <div class="trick-dots" aria-label="${escapeHtml(t("game_trick_track"))}">${renderTrickDots(match)}</div>
           </div>
-          <div class="score-block score-block-foe${themScore >= 11 ? " score-block-matchpoint" : ""}" data-team="them">
+          <div class="score-block score-block-foe${themScore >= 11 ? " score-block-matchpoint" : ""}${themScoreAnim ? " score-block-scored" : ""}" data-team="them">
             <div class="score-block-head">
               <span>${escapeHtml(t("team_them"))}</span>
               <span class="score-value-group">
+                ${themScoreAnim ? `<em class="score-delta-pop">+${themScoreAnim.delta}</em>` : ""}
                 <strong data-score="${themScore}">${themScore}</strong><small class="score-goal">/12</small>
               </span>
             </div>
-            ${renderMatchRoadTo12(t("team_them"), themScore, "them")}
+            ${renderMatchRoadTo12(t("team_them"), themScore, "them", themScoreAnim)}
           </div>
         </div>
 
@@ -1713,19 +1757,27 @@ function formatTrickRevealHeadline(match: MatchSnapshot, reveal: TrickRevealStat
 
 const MATCH_TARGET_POINTS = 12;
 
-function renderMatchRoadTo12(teamLabel: string, points: number, side: "us" | "them"): string {
+function renderMatchRoadTo12(
+  teamLabel: string,
+  points: number,
+  side: "us" | "them",
+  anim: ScoreAnimState | null = null,
+): string {
   const clamped = Math.max(0, Math.min(MATCH_TARGET_POINTS, points));
   const isMatchPoint = clamped >= MATCH_TARGET_POINTS - 1;
   const groups = Array.from({ length: 4 }, (_, groupIdx) => {
     const pips = Array.from({ length: 3 }, (_, offset) => {
       const idx = groupIdx * 3 + offset;
       const filled = idx < clamped;
+      const isNew = anim !== null && filled && idx >= anim.from && idx < anim.to;
       const cls = [
         "score-bean",
         filled ? "score-bean-filled" : "score-bean-empty",
         filled && isMatchPoint ? "score-bean-gold" : "",
+        isNew ? "score-bean-new" : "",
       ].filter(Boolean).join(" ");
-      return `<span class="${cls}"></span>`;
+      const delayStyle = isNew ? ` style="--bean-delay:${(idx - anim.from) * 140}ms"` : "";
+      return `<span class="${cls}"${delayStyle}></span>`;
     }).join("");
     return `<span class="score-bean-group">${pips}</span>`;
   }).join("");
@@ -1963,11 +2015,15 @@ function renderFxLayers(): string {
   }
 
   if (state.uiFx.confetti && state.uiFx.confetti.until > now) {
-    const count = state.uiFx.confetti.strength > 1 ? 48 : 28;
-    const pieces = Array.from({ length: count }, (_, index) => `
-      <span class="confetti-piece" style="--piece:${index}; --hue:${(index * 37) % 360}; --drift:${index % 2 === 0 ? 1 : -1};"></span>
-    `).join("");
-    layers.push(`<div class="confetti-layer" aria-hidden="true">${pieces}</div>`);
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (!reducedMotion) {
+      const compactViewport = window.innerWidth <= 768;
+      const count = compactViewport ? 14 : state.uiFx.confetti.strength > 1 ? 36 : 22;
+      const pieces = Array.from({ length: count }, (_, index) => `
+        <span class="confetti-piece" style="--piece:${index}; --hue:${(index * 37) % 360}; --drift:${index % 2 === 0 ? 1 : -1};"></span>
+      `).join("");
+      layers.push(`<div class="confetti-layer" aria-hidden="true">${pieces}</div>`);
+    }
   }
 
   return layers.join("");
@@ -2081,14 +2137,33 @@ function localizeRaiseText(raw: string): string {
   }
 }
 
+function needsOfflinePolling(): boolean {
+  const match = state.bundle?.match;
+  if (!match || match.MatchFinished) {
+    return false;
+  }
+  const actions = state.bundle?.ui?.actions;
+  // When waiting on local human input (play card or respond to Truco), no background CPU work is pending.
+  if (actions && (actions.can_play_card || actions.must_respond)) {
+    return false;
+  }
+  return true;
+}
+
 function syncRefreshLoop(): void {
   window.clearTimeout(refreshTimer);
-  if (!state.bundle) {
+  if (!state.bundle || document.hidden) {
     return;
   }
 
   const view = currentView();
-  const delay = view === "game" && !isOnlineMode() ? 420 : isOnlineMode() ? 850 : 0;
+  let delay = 0;
+  if (isOnlineMode()) {
+    const idleMs = Date.now() - state.lastMatchChangeAt;
+    delay = idleMs > 15000 ? 2000 : 900;
+  } else if (view === "game" && needsOfflinePolling()) {
+    delay = 420;
+  }
   if (delay === 0) {
     return;
   }
@@ -2096,7 +2171,6 @@ function syncRefreshLoop(): void {
   refreshTimer = window.setTimeout(async () => {
     try {
       if (document.hidden) {
-        syncRefreshLoop();
         return;
       }
       // Do not poll new snapshots from the backend while a trick resolution hold is playing out on screen
@@ -2118,6 +2192,7 @@ function syncRefreshLoop(): void {
       if (computeViewSignature() !== prevViewSig || computeFxSignature() !== prevFxSig) {
         render();
       } else {
+        updatePerfTelemetry();
         syncRefreshLoop();
       }
     } catch (error) {
@@ -2150,51 +2225,93 @@ function shouldNudgeCpu(): boolean {
 function computeViewSignature(): string {
   const now = Date.now();
   const trickHoldActive = state.uiFx.trickReveal !== null && state.uiFx.trickReveal.until > now;
-  return JSON.stringify([
-    state.bundle?.mode,
-    activeDisplayMatch(),
-    state.bundle?.lobby,
-    state.bundle?.ui,
-    state.bundle?.connection,
+  const match = activeDisplayMatch();
+  const actions = state.bundle?.ui?.actions;
+  const lobby = state.bundle?.lobby;
+  const conn = state.bundle?.connection;
+
+  let matchPart = "";
+  if (match) {
+    const handCards = match.Players.map((p) => `${p.ID}:${p.Hand.length}:${p.ID === match.CurrentPlayerIdx ? p.Hand.map((c) => `${c.Rank}${c.Suit[0] || ""}`).join(",") : ""}`).join("|");
+    const roundCards = match.CurrentHand.RoundCards.map((rc) => `${rc.PlayerID}${rc.FaceDown ? "d" : `${rc.Card.Rank}${rc.Card.Suit[0] || ""}`}`).join(",");
+    matchPart = [
+      match.NumPlayers,
+      match.TurnPlayer,
+      match.CurrentPlayerIdx,
+      match.CurrentHand.Round,
+      match.CurrentHand.Stake,
+      match.CurrentHand.Vira.Rank,
+      match.CurrentHand.Vira.Suit,
+      match.CurrentHand.Manilha,
+      match.CurrentHand.TrickResults.join(","),
+      match.PendingRaiseFor,
+      match.PendingRaiseTo,
+      match.MatchPoints["0"] || 0,
+      match.MatchPoints["1"] || 0,
+      match.MatchFinished ? 1 : 0,
+      match.WinnerTeam,
+      match.LastTrickSeq,
+      match.TrickPiles.length,
+      match.Logs.length,
+      handCards,
+      roundCards,
+    ].join(";");
+  }
+
+  let lobbyPart = "";
+  if (lobby) {
+    const slots = (state.bundle?.ui?.lobby_slots || [])
+      .map((s) => `${s.seat}:${s.name || ""}:${s.is_connected ? 1 : 0}:${s.is_host ? 1 : 0}:${s.is_provisional_cpu ? 1 : 0}:${s.can_vote_host ? 1 : 0}:${s.can_request_replacement ? 1 : 0}`)
+      .join(",");
+    lobbyPart = `${lobby.invite_key || ""};${lobby.started ? 1 : 0};${lobby.host_seat};${slots}`;
+  }
+
+  const actionPart = actions
+    ? `${actions.can_play_card ? 1 : 0}${actions.can_ask_or_raise ? 1 : 0}${actions.must_respond ? 1 : 0}${actions.can_accept ? 1 : 0}${actions.can_refuse ? 1 : 0}`
+    : "";
+
+  return [
+    state.bundle?.mode || "",
+    matchPart,
+    lobbyPart,
+    actionPart,
+    conn?.status || "",
     trickHoldActive ? state.uiFx.trickReveal?.seq : 0,
+    state.uiFx.scoreAnim && state.uiFx.scoreAnim.until > now ? state.uiFx.scoreAnim.id : 0,
     state.events.length,
     state.error,
     state.busyForm,
     state.locale,
-    state.initialized,
-    state.drawerOpen,
-  ]);
+    state.initialized ? 1 : 0,
+    state.drawerOpen ? 1 : 0,
+  ].join("##");
 }
 
 function computeFxSignature(): string {
   const now = Date.now();
-  return JSON.stringify([
+  return [
     state.uiFx.trucoCall && state.uiFx.trucoCall.until > now ? state.uiFx.trucoCall.id : 0,
     state.uiFx.announcement && state.uiFx.announcement.until > now ? state.uiFx.announcement.id : 0,
     state.uiFx.confetti && state.uiFx.confetti.until > now ? state.uiFx.confetti.id : 0,
-    state.bundle?.match?.MatchFinished === true,
-  ]);
+    state.bundle?.match?.MatchFinished === true ? 1 : 0,
+  ].join(":");
 }
 
-function syncMeasuredBlocks(): void {
-  const blocks = viewLayer.querySelectorAll<HTMLElement>("[data-pretext-block]");
-  for (const block of blocks) {
-    const width = block.clientWidth;
-    if (width <= 0) {
-      continue;
-    }
-    const style = window.getComputedStyle(block);
-    const whiteSpace = block.dataset.pretextWhitespace === "pre-wrap" ? "pre-wrap" : "normal";
-    const key = `${style.font}|${whiteSpace}|${block.textContent || ""}`;
-    let preparedText = preparedCache.get(key);
-    if (!preparedText) {
-      preparedText = prepare(block.textContent || "", style.font, { whiteSpace });
-      preparedCache.set(key, preparedText);
-    }
-    const lineHeight = numericLineHeight(style);
-    const result = layout(preparedText, width, lineHeight);
-    block.style.minHeight = `${Math.ceil(result.height)}px`;
-    block.dataset.pretextLines = String(result.lineCount);
+function updatePerfTelemetry(): void {
+  const domCount = document.getElementsByTagName("*").length;
+  const mem = (performance as Performance & { memory?: ChromePerformanceMemory }).memory;
+  const usedMB = mem ? (mem.usedJSHeapSize / 1048576).toFixed(2) : "n/a";
+  const totalMB = mem ? (mem.totalJSHeapSize / 1048576).toFixed(2) : "n/a";
+  const vp = `${window.innerWidth}x${window.innerHeight}`;
+
+  root.dataset.perfDom = String(domCount);
+  root.dataset.perfHeapMb = usedMB;
+  root.dataset.perfHeapTotalMb = totalMB;
+  root.dataset.perfApiCalls = String(apiCallCount);
+  root.dataset.perfViewport = vp;
+
+  if (perfHudEl) {
+    perfHudEl.textContent = `RAM(JS): ${usedMB}/${totalMB} MB | DOM: ${domCount} | API: ${apiCallCount} | ${vp}`;
   }
 }
 
@@ -2261,12 +2378,16 @@ function updateVisualFx(
       const sub = nextMatch.MatchFinished
         ? ""
         : t("banner_new_hand", cardLabel(nextMatch.CurrentHand.Vira), nextMatch.CurrentHand.Manilha || "-");
+      const scoreAnim = usDelta > 0
+        ? { side: "us" as const, from: teamScore(previousMatch, localTeamId), to: teamScore(nextMatch, localTeamId), delta: usDelta }
+        : { side: "them" as const, from: teamScore(previousMatch, opponentTeamId), to: teamScore(nextMatch, opponentTeamId), delta: themDelta };
       state.uiFx.pendingHandBanner = {
         title: usDelta > 0 ? t("banner_hand_us", usDelta) : t("banner_hand_them", themDelta),
         sub,
         kind: usDelta > 0 ? "hand-us" : "hand-them",
         durationMs: 2800,
         confettiMs: nextMatch.MatchFinished ? 3200 : usDelta > 0 ? 1600 : 0,
+        scoreAnim,
       };
     } else {
       const trickTitle = nextMatch.LastTrickTie
@@ -2283,9 +2404,11 @@ function updateVisualFx(
       ? ""
       : t("banner_new_hand", cardLabel(nextMatch.CurrentHand.Vira), nextMatch.CurrentHand.Manilha || "-");
     if (usDelta > 0) {
+      triggerScoreAnim("us", teamScore(previousMatch, localTeamId), teamScore(nextMatch, localTeamId), usDelta);
       showAnnouncement(t("banner_hand_us", usDelta), sub, "hand-us", 2800);
       triggerConfetti(nextMatch.MatchFinished ? 3200 : 1600, nextMatch.MatchFinished ? 2 : 1);
     } else {
+      triggerScoreAnim("them", teamScore(previousMatch, opponentTeamId), teamScore(nextMatch, opponentTeamId), themDelta);
       showAnnouncement(t("banner_hand_them", themDelta), sub, "hand-them", 2800);
     }
   } else if (!previousMatch.MatchFinished && nextMatch.MatchFinished) {
@@ -2339,7 +2462,7 @@ function consumeCardAnimationKey(key: string): boolean {
     return false;
   }
   state.uiFx.animatedCardKeys.add(key);
-  if (state.uiFx.animatedCardKeys.size > 240) {
+  if (state.uiFx.animatedCardKeys.size > 80) {
     const first = state.uiFx.animatedCardKeys.values().next().value;
     if (first) {
       state.uiFx.animatedCardKeys.delete(first);
@@ -2378,6 +2501,18 @@ function triggerPulse(durationMs: number): void {
   }, durationMs);
 }
 
+function triggerScoreAnim(side: "us" | "them", from: number, to: number, delta: number): void {
+  fxSeq++;
+  state.uiFx.scoreAnim = {
+    id: fxSeq,
+    side,
+    from: Math.max(0, from),
+    to: Math.min(MATCH_TARGET_POINTS, to),
+    delta,
+    until: Date.now() + 1850,
+  };
+}
+
 function triggerConfetti(durationMs: number, strength: number): void {
   fxSeq++;
   state.uiFx.confetti = {
@@ -2408,15 +2543,6 @@ function showAnnouncement(title: string, sub: string, kind: string, durationMs: 
     kind,
     until: Date.now() + durationMs,
   };
-}
-
-function numericLineHeight(style: CSSStyleDeclaration): number {
-  const parsed = Number.parseFloat(style.lineHeight);
-  if (Number.isFinite(parsed)) {
-    return parsed;
-  }
-  const fontSize = Number.parseFloat(style.fontSize);
-  return Number.isFinite(fontSize) ? fontSize * 1.3 : 22;
 }
 
 function localeOptions(active: LocaleCode): string {

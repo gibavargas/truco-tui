@@ -355,12 +355,12 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
     private void StartOfflineGame()
     {
         string playerName = NormalizeName(OfflinePlayerName);
-        List<string> names = [playerName, "CPU-2"];
+        List<string> names = [playerName, "CPU-adv1"];
         List<bool> cpu = [false, true];
         if (OfflineNumPlayers == 4)
         {
-            names.Add("CPU-3");
-            names.Add("CPU-4");
+            names.Add("CPU-amiga");
+            names.Add("CPU-adv2");
             cpu.Add(true);
             cpu.Add(true);
         }
@@ -712,10 +712,17 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
     public string UsProgressAccessibilityLabel => $"Nós: {Math.Clamp(UsScore, 0, MatchTargetPoints)} de {MatchTargetPoints} pontos";
     public string ThemProgressAccessibilityLabel => $"Eles: {Math.Clamp(ThemScore, 0, MatchTargetPoints)} de {MatchTargetPoints} pontos";
 
+    private int _prevUsScore;
+    private int _prevThemScore;
+
     private void UpdateScorePips()
     {
-        ReplacePips(UsScorePips, BuildScorePips(UsScore, isFriendly: true));
-        ReplacePips(ThemScorePips, BuildScorePips(ThemScore, isFriendly: false));
+        int us = UsScore;
+        int them = ThemScore;
+        ReplacePips(UsScorePips, BuildScorePips(us, _prevUsScore, isFriendly: true));
+        ReplacePips(ThemScorePips, BuildScorePips(them, _prevThemScore, isFriendly: false));
+        _prevUsScore = us;
+        _prevThemScore = them;
     }
 
     private static void ReplacePips(ObservableCollection<MatchScorePipViewModel> target, List<MatchScorePipViewModel> items)
@@ -727,25 +734,28 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static List<MatchScorePipViewModel> BuildScorePips(int points, bool isFriendly)
+    private static List<MatchScorePipViewModel> BuildScorePips(int points, int prevPoints, bool isFriendly)
     {
         int clamped = Math.Clamp(points, 0, MatchTargetPoints);
+        int prevClamped = Math.Clamp(prevPoints, 0, MatchTargetPoints);
         bool isMatchPoint = clamped >= MatchTargetPoints - 1;
         string filledHex = isMatchPoint
             ? "#FFFFD54F"
             : isFriendly
                 ? "#FF4FD195"
                 : "#FFF47C63";
+        const string newBeanHex = "#FFFFD54F";
         const string emptyHex = "#26FFFFFF";
 
         var list = new List<MatchScorePipViewModel>(MatchTargetPoints);
         for (int i = 0; i < MatchTargetPoints; i++)
         {
             bool filled = i < clamped;
+            bool isNew = filled && clamped > prevClamped && i >= prevClamped;
             double rightGap = (i < MatchTargetPoints - 1 && (i + 1) % 3 == 0) ? 6 : 2;
             list.Add(new MatchScorePipViewModel
             {
-                FillHex = filled ? filledHex : emptyHex,
+                FillHex = isNew ? newBeanHex : (filled ? filledHex : emptyHex),
                 PipMargin = new Thickness(0, 0, rightGap, 0),
             });
         }

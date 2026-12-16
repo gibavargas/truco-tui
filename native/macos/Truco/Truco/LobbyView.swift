@@ -200,11 +200,11 @@ struct OfflineSetupSheet: View {
     @State private var playerName = "Você"
     @State private var numPlayers = 2
     @State private var player2IsCPU = true
-    @State private var player2Name = "CPU-2"
+    @State private var player2Name = "CPU-adv1"
     @State private var player3IsCPU = true
-    @State private var player3Name = "CPU-3"
+    @State private var player3Name = "CPU-amiga"
     @State private var player4IsCPU = true
-    @State private var player4Name = "CPU-4"
+    @State private var player4Name = "CPU-adv2"
     
     var body: some View {
         VStack(spacing: 20) {
@@ -270,13 +270,13 @@ struct OfflineSetupSheet: View {
         var names = [playerName.isEmpty ? "Você" : playerName]
         var cpus = [false]
         
-        names.append(player2IsCPU ? "CPU-2" : (player2Name.isEmpty ? "Jogador 2" : player2Name))
+        names.append(player2IsCPU ? "CPU-adv1" : (player2Name.isEmpty ? "Jogador 2" : player2Name))
         cpus.append(player2IsCPU)
         
         if numPlayers == 4 {
-            names.append(player3IsCPU ? "CPU-3" : (player3Name.isEmpty ? "Jogador 3" : player3Name))
+            names.append(player3IsCPU ? "CPU-amiga" : (player3Name.isEmpty ? "Jogador 3" : player3Name))
             cpus.append(player3IsCPU)
-            names.append(player4IsCPU ? "CPU-4" : (player4Name.isEmpty ? "Jogador 4" : player4Name))
+            names.append(player4IsCPU ? "CPU-adv2" : (player4Name.isEmpty ? "Jogador 4" : player4Name))
             cpus.append(player4IsCPU)
         }
         

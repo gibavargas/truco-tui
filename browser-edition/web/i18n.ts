@@ -140,7 +140,7 @@ const translations: Record<LocaleCode, Dictionary> = {
     trick_tie: "%sª vaza empatada!",
     trick_win: "%s levou a %sª vaza!",
     trick_winner_card_badge: "Venceu a vaza",
-    trick_leading_card_badge: "Mais forte na mesa",
+    trick_leading_card_badge: "Fazendo",
     trick_tied_card_badge: "Empatando",
     banner_hand_us: "Mão para Nós! +%s tento(s)",
     banner_hand_them: "Mão para Eles · +%s tento(s)",

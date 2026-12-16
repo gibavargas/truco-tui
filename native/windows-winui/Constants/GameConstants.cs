@@ -18,10 +18,10 @@ public static class GameConstants
     public const int DefaultHandCount = 3;
 
     public const string DefaultPlayerName = "Voce";
-    public const string CpuOpponentName = "CPU-Oponente";
-    public const string CpuRightName = "CPU-Direita";
-    public const string CpuPartnerName = "CPU-Parceiro";
-    public const string CpuLeftName = "CPU-Esquerda";
+    public const string CpuOpponentName = "CPU-adv1";
+    public const string CpuRightName = "CPU-adv1";
+    public const string CpuPartnerName = "CPU-amiga";
+    public const string CpuLeftName = "CPU-adv2";
 
     public static readonly string[] SupportedLocales = { "pt-BR", "en-US" };
     public static readonly string DefaultLocale = "pt-BR";

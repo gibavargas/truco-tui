@@ -318,11 +318,11 @@ struct SetupView: View {
     
     private func playerNameFor(index: Int) -> String {
         if index == 0 { return playerName.isEmpty ? "Voce" : playerName }
-        if numPlayers == 2 { return "CPU-Oponente" }
+        if numPlayers == 2 { return "CPU-adv1" }
         switch index {
-        case 1: return "CPU-Direita"
-        case 2: return "CPU-Parceiro"
-        case 3: return "CPU-Esquerda"
+        case 1: return "CPU-adv1"
+        case 2: return "CPU-amiga"
+        case 3: return "CPU-adv2"
         default: return "CPU-\(index)"
         }
     }
