@@ -1,12 +1,12 @@
 package truco
 
 import (
-	cryptorand "crypto/rand"
-	"encoding/binary"
+	"context"
 	"errors"
 	"fmt"
 	randv2 "math/rand/v2"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -88,8 +88,12 @@ type Snapshot struct {
 type Game struct {
 	mu sync.Mutex
 
-	rng        *randv2.Rand
-	players    []Player
+	rng            *randv2.Rand
+	mixer          *EntropyMixer
+	deterministic  bool
+	handCount      int
+	entropySources []string
+	players        []Player
 	numPlayers int
 	points     map[int]int
 
@@ -109,18 +113,18 @@ type Game struct {
 }
 
 func NewGame(playerNames []string, cpuFlags []bool) (*Game, error) {
-	rng, err := newSecureRNG()
+	rng, sources, err := newSecureRNGWithSources(defaultMixer)
 	if err != nil {
 		return nil, fmt.Errorf("falha ao inicializar RNG seguro: %w", err)
 	}
-	return newGameWithRNG(playerNames, cpuFlags, rng)
+	return newGameWithRNG(playerNames, cpuFlags, rng, defaultMixer, sources, false)
 }
 
 func NewGameWithSeed(playerNames []string, cpuFlags []bool, seedLo, seedHi uint64) (*Game, error) {
-	return newGameWithRNG(playerNames, cpuFlags, randv2.New(randv2.NewPCG(seedLo, seedHi)))
+	return newGameWithRNG(playerNames, cpuFlags, randv2.New(randv2.NewPCG(seedLo, seedHi)), nil, []string{"seed-determinístico"}, true)
 }
 
-func newGameWithRNG(playerNames []string, cpuFlags []bool, rng *randv2.Rand) (*Game, error) {
+func newGameWithRNG(playerNames []string, cpuFlags []bool, rng *randv2.Rand, mixer *EntropyMixer, sources []string, deterministic bool) (*Game, error) {
 	if len(playerNames) != 2 && len(playerNames) != 4 {
 		return nil, fmt.Errorf("quantidade de jogadores inválida: %d", len(playerNames))
 	}
@@ -130,6 +134,9 @@ func newGameWithRNG(playerNames []string, cpuFlags []bool, rng *randv2.Rand) (*G
 
 	g := &Game{
 		rng:             rng,
+		mixer:           mixer,
+		deterministic:   deterministic,
+		entropySources:  sources,
 		numPlayers:      len(playerNames),
 		points:          map[int]int{0: 0, 1: 0},
 		winnerTeam:      -1,
@@ -158,12 +165,14 @@ func NewGameFromSnapshot(s Snapshot) (*Game, error) {
 	if len(s.Players) != s.NumPlayers {
 		return nil, errors.New("snapshot inválido: jogadores inconsistentes")
 	}
-	rng, err := newSecureRNG()
+	rng, sources, err := newSecureRNGWithSources(defaultMixer)
 	if err != nil {
 		return nil, fmt.Errorf("falha ao inicializar RNG seguro: %w", err)
 	}
 	g := &Game{
 		rng:             rng,
+		mixer:           defaultMixer,
+		entropySources:  sources,
 		numPlayers:      s.NumPlayers,
 		players:         make([]Player, len(s.Players)),
 		points:          map[int]int{0: 0, 1: 0},
@@ -198,14 +207,11 @@ func NewGameFromSnapshot(s Snapshot) (*Game, error) {
 	return g, nil
 }
 
-func newSecureRNG() (*randv2.Rand, error) {
-	var seed [16]byte
-	if _, err := cryptorand.Read(seed[:]); err != nil {
-		return nil, err
+func newSecureRNGWithSources(mixer *EntropyMixer) (*randv2.Rand, []string, error) {
+	if mixer == nil {
+		mixer = defaultMixer
 	}
-	lo := binary.LittleEndian.Uint64(seed[:8])
-	hi := binary.LittleEndian.Uint64(seed[8:])
-	return randv2.New(randv2.NewPCG(lo, hi)), nil
+	return mixer.NewMixedRNG(context.Background())
 }
 
 func (g *Game) addLogLocked(msg string) {
@@ -223,6 +229,14 @@ func (g *Game) StartNewHand() {
 }
 
 func (g *Game) startHandLocked(dealer int) {
+	if !g.deterministic && g.handCount > 0 {
+		if rng, sources, err := newSecureRNGWithSources(g.mixer); err == nil {
+			g.rng = rng
+			g.entropySources = sources
+		}
+	}
+	g.handCount++
+
 	deck := NewDeck()
 	deck.Shuffle(g.rng)
 	g.trickPiles = nil
@@ -267,6 +281,9 @@ func (g *Game) startHandLocked(dealer int) {
 		WinnerTeam:      -1,
 		Finished:        false,
 		PendingRaiseFor: -1,
+	}
+	if len(g.entropySources) > 0 {
+		g.addLogLocked(fmt.Sprintf("Entropia: ChaCha8+HKDF-SHA256 (%s).", strings.Join(g.entropySources, ", ")))
 	}
 	g.addLogLocked(fmt.Sprintf("Nova mão: vira %s, manilha %s.", g.hand.Vira, g.hand.Manilha))
 }
