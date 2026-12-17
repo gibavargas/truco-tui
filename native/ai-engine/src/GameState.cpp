@@ -38,11 +38,12 @@ HandQuality evaluateHand(const std::vector<Card>& hand, Rank manilha) {
             hq.manilhas++;
             if (p >= 103) hq.score += 4.5;  // high manilha (Clubs, Hearts)
             else hq.score += 3.0;           // low manilha (Spades, Diamonds)
-        } else if (p >= 8) {
+        } else if (p >= 9) {
             hq.highCards++;
             hq.score += 1.8;  // 3, 2
-        } else if (p >= 5) {
-            hq.mediumCards++;
+        } else if (p >= 7) {
+            if (p >= 8) hq.highCards++;
+            else hq.mediumCards++;
             hq.score += 1.0;  // A, K
         } else if (p >= 5) {
             hq.mediumCards++;

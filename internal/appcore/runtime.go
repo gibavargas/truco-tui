@@ -502,10 +502,18 @@ func (r *Runtime) sendChatLocked(text string) error {
 			return r.failLocked("send_chat_failed", err)
 		}
 		r.queueEventLocked(EventChat, map[string]any{"author": "local", "text": clean})
+		if author, reply, ok := truco.HandlePartnerChat(r.game, r.localSeat, clean, ui.LocaleCode()); ok {
+			r.queueEventLocked(EventChat, map[string]any{"author": author, "text": reply})
+		}
 		return nil
 	case ModeHostLobby, ModeHostMatch:
 		if err := r.host.SendHostChat(text); err != nil {
 			return r.failLocked("send_chat_failed", err)
+		}
+		if r.mode == ModeHostMatch && r.game != nil {
+			if author, reply, ok := truco.HandlePartnerChat(r.game, r.localSeat, text, ui.LocaleCode()); ok {
+				r.queueEventLocked(EventChat, map[string]any{"author": author, "text": reply})
+			}
 		}
 		return nil
 	case ModeClientLobby, ModeClientMatch:
@@ -560,6 +568,16 @@ func (r *Runtime) setMatchLocked(s truco.Snapshot) {
 	r.match = &s
 	r.scheduleNextCPUPaceLocked(prev, &s)
 	r.queueEventLocked(EventMatchUpdated, s)
+	r.maybeEmitPartnerQuestionLocked()
+}
+
+func (r *Runtime) maybeEmitPartnerQuestionLocked() {
+	if r.game == nil || (r.mode != ModeOfflineMatch && r.mode != ModeHostMatch) {
+		return
+	}
+	if author, question, ok := truco.GenerateCPUQuestion(r.game, r.localSeat, ui.LocaleCode()); ok {
+		r.queueEventLocked(EventChat, map[string]any{"author": author, "text": question})
+	}
 }
 
 func (r *Runtime) scheduleNextCPUPaceLocked(prev, next *truco.Snapshot) {

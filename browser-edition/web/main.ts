@@ -1874,6 +1874,11 @@ function renderGameSideDrawer(bundle: SnapshotBundle, match: MatchSnapshot): str
   }
   const manilhaRank = match.CurrentHand.Manilha || "-";
   const replacementInvite = isOnlineMode() ? latestReplacementInviteKey() : "";
+  const localTeamId = localTeam(match);
+  const hasCPUPartner = match.NumPlayers === 4 && match.Players.some((p) => p.ID !== match.CurrentPlayerIdx && p.Team === localTeamId && p.CPU);
+  const quickReplies = appState.bundle.locale.toLowerCase().startsWith("en")
+    ? ["Got anything?", "I have manilha", "I'm strong", "I'm weak", "Play face-down", "Call truco"]
+    : ["Tem algo?", "Tenho manilha", "Tô forte", "Tô fraco", "Joga virada", "Pede truco"];
   return `
     <aside class="game-drawer-backdrop" data-toggle-drawer="true">
       <article class="surface-card game-drawer" onclick="event.stopPropagation()">
@@ -1889,7 +1894,17 @@ function renderGameSideDrawer(bundle: SnapshotBundle, match: MatchSnapshot): str
         </div>
         <div class="activity-summary">${escapeHtml(lastTrickCopy(match))}</div>
         <pre class="event-feed compact" role="log" aria-live="polite">${escapeHtml(renderEventFeed(match.Logs.slice(-10)))}</pre>
-        ${isOnlineMode() ? `
+        ${hasCPUPartner ? `
+          <div class="partner-quick-replies">
+            ${quickReplies.map((msg, i) => `
+              <form data-api-action="sendChat" data-form-id="quickChat-${i}">
+                <input type="hidden" name="message" value="${escapeHtml(msg)}">
+                <button class="ghost-button partner-chip" type="submit"${busyAttr(`quickChat-${i}`)}>${escapeHtml(msg)}</button>
+              </form>
+            `).join("")}
+          </div>
+        ` : ""}
+        ${(isOnlineMode() || hasCPUPartner) ? `
           <form class="chat-form" data-api-action="sendChat" data-form-id="sendChat">
             <input name="message" type="text" maxlength="256" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
             <button class="secondary-button" type="submit"${busyAttr("sendChat")}>${buttonLabel("sendChat", t("lobby_chat_send"))}</button>

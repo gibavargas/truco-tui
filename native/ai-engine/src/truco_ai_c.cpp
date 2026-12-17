@@ -38,6 +38,15 @@ extern "C" TrucoDecision truco_ai_decide(int personality, const TrucoAIState* s)
     state.turnPlayer = s->turn_player;
     state.canAskTruco = s->can_ask_truco != 0;
 
+    // Refined tactical context & partner signaling
+    state.numPlayers = s->num_players > 0 ? s->num_players : 2;
+    state.round1Status = s->round1_status;
+    state.remainingAfterMe = s->remaining_after_me;
+    state.partnerStillToPlay = s->partner_still_to_play != 0;
+    state.opponentStillToPlay = s->opponent_still_to_play != 0;
+    state.partnerSignalStrength = s->partner_signal_strength;
+    state.partnerSignalIntent = s->partner_signal_intent;
+
     // My hand
     state.myHand.reserve(s->hand_len);
     for (int i = 0; i < s->hand_len; i++) {

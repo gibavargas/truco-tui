@@ -65,11 +65,15 @@ type uiTickMsg struct{}
 
 func InitialModel(g *truco.Game) UIModel {
 	snap := g.Snapshot(0)
+	chatLog := []string{tr("chat_welcome")}
+	if author, question, ok := truco.GenerateCPUQuestion(g, 0, localeCode()); ok {
+		chatLog = appendChatLine(chatLog, author, question)
+	}
 	return UIModel{
 		game:           g,
 		snapshot:       snap,
 		activeTab:      "mesa",
-		chatLog:        []string{tr("chat_welcome")},
+		chatLog:        chatLog,
 		chatGuard:      chatguard.NewDefaultLimiter(),
 		localPlayerIdx: 0,
 		isOnline:       false,
@@ -159,6 +163,9 @@ func (m UIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.faceDownMode = false
 		}
 		m.visualState.applySnapshotVisualTransitions(prev, m.snapshot)
+		if author, question, ok := truco.GenerateCPUQuestion(m.game, m.localPlayerIdx, localeCode()); ok {
+			m.chatLog = appendChatLine(m.chatLog, author, question)
+		}
 		cmds := []tea.Cmd{
 			m.visualState.updateTrickOverlay(m.snapshot, m.localPlayerIdx),
 			m.visualState.updatePlayAnimation(m.snapshot),
@@ -215,6 +222,9 @@ func (m UIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				actor := safePlayerName(m.snapshot.Players, m.localPlayerIdx)
 				m.chatLog = appendChatLine(m.chatLog, actor, clean)
+				if author, reply, ok := truco.HandlePartnerChat(m.game, m.localPlayerIdx, clean, localeCode()); ok {
+					m.chatLog = appendChatLine(m.chatLog, author, reply)
+				}
 			}
 			return m, nil
 		}

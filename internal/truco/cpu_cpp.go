@@ -22,7 +22,10 @@ static void fill_ai_state(
     int my_id, int my_team, int turn_player, int can_ask_truco,
     const int* hand_suits, const int* hand_ranks, int hand_len,
     const int* tbl_suits, const int* tbl_ranks,
-    const int* tbl_pids, const int* tbl_teams, int tbl_len
+    const int* tbl_pids, const int* tbl_teams, int tbl_len,
+    int num_players, int round1_status, int remaining_after_me,
+    int partner_still_to_play, int opponent_still_to_play,
+    int partner_signal_strength, int partner_signal_intent
 ) {
     s->manilha = manilha;
     s->vira_suit = vira_suit;
@@ -49,6 +52,13 @@ static void fill_ai_state(
     s->table_player_ids = tbl_pids;
     s->table_teams = tbl_teams;
     s->table_len = tbl_len;
+    s->num_players = num_players;
+    s->round1_status = round1_status;
+    s->remaining_after_me = remaining_after_me;
+    s->partner_still_to_play = partner_still_to_play ? 1 : 0;
+    s->opponent_still_to_play = opponent_still_to_play ? 1 : 0;
+    s->partner_signal_strength = partner_signal_strength;
+    s->partner_signal_intent = partner_signal_intent;
 }
 */
 import "C"
@@ -170,10 +180,25 @@ func DecideCPUActionCpp(g *Game, playerID int) CPUAction {
 	tblTeamsPtr := cIntSlice(tblTeams)
 	defer C.free(unsafe.Pointer(tblTeamsPtr))
 
-	// Determine truco_by_team
+	// Determine truco_by_team and refined trick/partner context
 	trucoByTeam := -1
 	if snap.CurrentHand.TrucoByTeam >= 0 && snap.CurrentHand.TrucoByTeam <= 1 {
 		trucoByTeam = snap.CurrentHand.TrucoByTeam
+	}
+	ctx := buildTrickContext(snap, g, playerID, team)
+	partnerStill := 0
+	if ctx.partnerStillToPlay {
+		partnerStill = 1
+	}
+	oppStill := 0
+	if ctx.opponentStillToPlay {
+		oppStill = 1
+	}
+	sigStrength := 0
+	sigIntent := 0
+	if ctx.hasPartnerSig {
+		sigStrength = int(ctx.partnerSig.Strength)
+		sigIntent = int(ctx.partnerSig.Intent)
 	}
 
 	// Fill the C struct
@@ -205,6 +230,13 @@ func DecideCPUActionCpp(g *Game, playerID int) CPUAction {
 		tblPidsPtr,
 		tblTeamsPtr,
 		C.int(len(tblSuits)),
+		C.int(ctx.numPlayers),
+		C.int(ctx.round1Status),
+		C.int(ctx.remainingAfterMe),
+		C.int(partnerStill),
+		C.int(oppStill),
+		C.int(sigStrength),
+		C.int(sigIntent),
 	)
 	cs.can_ask_truco = 0
 	if g.CanAskTrucoByPlayer(playerID) {

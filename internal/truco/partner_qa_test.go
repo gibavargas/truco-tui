@@ -1,0 +1,258 @@
+package truco
+
+import "testing"
+
+func TestParsePartnerMessageQuestionsClaimsAndIntents(t *testing.T) {
+	cases := []struct {
+		text      string
+		pendingQ  bool
+		isQ       bool
+		strength  PartnerStrength
+		intent    PartnerIntent
+		wantMatch bool
+	}{
+		{"Tem algo aí, parceiro?", false, true, PartnerStrengthUnknown, PartnerIntentNone, true},
+		{"tá forte?", false, true, PartnerStrengthUnknown, PartnerIntentNone, true},
+		{"Got anything?", false, true, PartnerStrengthUnknown, PartnerIntentNone, true},
+		{"Tenho zap!", false, false, PartnerStrengthManilha, PartnerIntentNone, true},
+		{"tô com manilha e pode pedir truco", false, false, PartnerStrengthManilha, PartnerIntentTruco, true},
+		{"tô forte aqui", false, false, PartnerStrengthStrong, PartnerIntentNone, true},
+		{"tô mais ou menos", false, false, PartnerStrengthMedium, PartnerIntentNone, true},
+		{"não tenho nada, corre!", false, false, PartnerStrengthWeak, PartnerIntentFold, true},
+		{"joga virada!", false, false, PartnerStrengthUnknown, PartnerIntentFaceDown, true},
+		{"deixa comigo", false, false, PartnerStrengthUnknown, PartnerIntentCover, true},
+		{"sim", true, false, PartnerStrengthStrong, PartnerIntentNone, true},
+		{"não", true, false, PartnerStrengthWeak, PartnerIntentNone, true},
+		{"sim", false, false, PartnerStrengthUnknown, PartnerIntentNone, false},
+		{"Boa jogada!", false, false, PartnerStrengthUnknown, PartnerIntentNone, false},
+	}
+
+	for _, tc := range cases {
+		got := ParsePartnerMessage(tc.text, tc.pendingQ)
+		if got.Matched != tc.wantMatch || got.IsQuestion != tc.isQ || got.Strength != tc.strength || got.Intent != tc.intent {
+			t.Errorf("ParsePartnerMessage(%q, %v) = %+v, want matched=%v isQ=%v strength=%v intent=%v",
+				tc.text, tc.pendingQ, got, tc.wantMatch, tc.isQ, tc.strength, tc.intent)
+		}
+	}
+}
+
+func TestGenerateCPUQuestionAndHandlePartnerChat(t *testing.T) {
+	g, err := NewGame([]string{"Você", "CPU-1", "Parceiro-CPU", "CPU-2"}, []bool{false, true, true, true})
+	if err != nil {
+		t.Fatalf("NewGame: %v", err)
+	}
+
+	// Primeira chamada gera pergunta do parceiro CPU (seat 2).
+	author, q, ok := GenerateCPUQuestion(g, 0, "pt-BR")
+	if !ok || author != "Parceiro-CPU" || q == "" {
+		t.Fatalf("expected CPU partner question, got author=%q q=%q ok=%v", author, q, ok)
+	}
+	// Não repete pergunta na mesma mão.
+	if _, _, ok2 := GenerateCPUQuestion(g, 0, "pt-BR"); ok2 {
+		t.Fatalf("expected no duplicate question in same hand")
+	}
+
+	// Usuário responde "tenho manilha" -> grava sinal para o CPU parceiro (seat 2).
+	replyAuthor, reply, replied := HandlePartnerChat(g, 0, "tenho manilha", "pt-BR")
+	if !replied || replyAuthor != "Parceiro-CPU" || reply == "" {
+		t.Fatalf("expected CPU partner reply, got author=%q reply=%q ok=%v", replyAuthor, reply, replied)
+	}
+	sig, hasSig := g.PartnerSignalFor(2)
+	if !hasSig || sig.Strength != PartnerStrengthManilha {
+		t.Fatalf("expected PartnerStrengthManilha for CPU partner, got hasSig=%v sig=%+v", hasSig, sig)
+	}
+
+	// Usuário pergunta "tem algo?" -> CPU responde sem sobrescrever o sinal do usuário.
+	_, ans, okAns := HandlePartnerChat(g, 0, "tem algo?", "pt-BR")
+	if !okAns || ans == "" {
+		t.Fatalf("expected answer to user question")
+	}
+	sigAfter, _ := g.PartnerSignalFor(2)
+	if sigAfter.Strength != PartnerStrengthManilha {
+		t.Fatalf("user question should not erase previous signal; got %+v", sigAfter)
+	}
+
+	// Nova mão limpa sinais e permite nova pergunta.
+	g.StartNewHand()
+	if _, hasSig := g.PartnerSignalFor(2); hasSig {
+		t.Fatalf("expected partner signals to reset on new hand")
+	}
+	if _, _, ok3 := GenerateCPUQuestion(g, 0, "pt-BR"); !ok3 {
+		t.Fatalf("expected CPU partner to be able to ask again on new hand")
+	}
+}
+
+func TestCPUFaceDownWhenLastToPlayAndTeamLeading(t *testing.T) {
+	g, err := NewGame([]string{"P0", "P1", "P2", "P3"}, []bool{false, true, true, true})
+	if err != nil {
+		t.Fatalf("NewGame: %v", err)
+	}
+
+	g.mu.Lock()
+	g.hand.Manilha = R4
+	g.hand.Round = 2
+	g.hand.Stake = 12 // foca na escolha de carta
+	g.hand.Turn = 2
+	g.hand.TrickResults = []int{0}
+	g.hand.TrickWins = map[int]int{0: 1, 1: 0}
+	g.hand.RoundCards = []PlayedCard{
+		{PlayerID: 3, Card: Card{Rank: R7, Suit: Spades}},
+		{PlayerID: 0, Card: Card{Rank: R3, Suit: Hearts}}, // parceiro (time 0) lidera
+		{PlayerID: 1, Card: Card{Rank: RK, Suit: Clubs}},
+	}
+	g.players[2].Hand = []Card{
+		{Rank: R5, Suit: Diamonds}, // mais fraca
+		{Rank: R4, Suit: Clubs},    // zap
+	}
+	g.mu.Unlock()
+
+	for name, decide := range map[string]func(*Game, int) CPUAction{
+		"go":  DecideCPUAction,
+		"cpp": DecideCPUActionCpp,
+	} {
+		act := decide(g, 2)
+		if act.Kind != "play_facedown" || act.CardIndex != 0 {
+			t.Errorf("[%s] expected play_facedown of weakest card (idx 0) as last player when team leads in R2, got %+v", name, act)
+		}
+	}
+}
+
+func TestCPUFaceDownWhenCannotBeatTableInRound2(t *testing.T) {
+	g, err := NewGame([]string{"P0", "P1"}, []bool{true, true})
+	if err != nil {
+		t.Fatalf("NewGame: %v", err)
+	}
+
+	g.mu.Lock()
+	g.hand.Manilha = R4
+	g.hand.Round = 2
+	g.hand.Stake = 12
+	g.hand.Turn = 0
+	g.hand.TrickResults = []int{0} // vencemos a 1ª
+	g.hand.TrickWins = map[int]int{0: 1, 1: 0}
+	g.hand.RoundCards = []PlayedCard{
+		{PlayerID: 1, Card: Card{Rank: R4, Suit: Clubs}}, // adversário jogou Zap
+	}
+	g.players[0].Hand = []Card{
+		{Rank: R6, Suit: Hearts},
+		{Rank: R2, Suit: Spades},
+	}
+	g.mu.Unlock()
+
+	for name, decide := range map[string]func(*Game, int) CPUAction{
+		"go":  DecideCPUAction,
+		"cpp": DecideCPUActionCpp,
+	} {
+		act := decide(g, 0)
+		if act.Kind != "play_facedown" || act.CardIndex != 0 {
+			t.Errorf("[%s] expected play_facedown of weakest card when table cannot be beaten in R2, got %+v", name, act)
+		}
+	}
+}
+
+func TestCPULeadsFaceDownRound2AfterWinningRound1WithStrongBackup(t *testing.T) {
+	g, err := NewGame([]string{"P0", "P1"}, []bool{true, true})
+	if err != nil {
+		t.Fatalf("NewGame: %v", err)
+	}
+
+	g.mu.Lock()
+	g.hand.Manilha = R4
+	g.hand.Round = 2
+	g.hand.Stake = 12
+	g.hand.Turn = 0
+	g.hand.TrickResults = []int{0} // fizemos a primeira
+	g.hand.TrickWins = map[int]int{0: 1, 1: 0}
+	g.hand.RoundCards = nil
+	g.players[0].Hand = []Card{
+		{Rank: R5, Suit: Diamonds}, // carta fraca para esconder
+		{Rank: R4, Suit: Clubs},    // Zap guardado para a 3ª
+	}
+	g.mu.Unlock()
+
+	for name, decide := range map[string]func(*Game, int) CPUAction{
+		"go":  DecideCPUAction,
+		"cpp": DecideCPUActionCpp,
+	} {
+		act := decide(g, 0)
+		if act.Kind != "play_facedown" || act.CardIndex != 0 {
+			t.Errorf("[%s] expected strategic face-down lead (idx 0) in R2 after winning R1 with Zap backup, got %+v", name, act)
+		}
+	}
+}
+
+func TestCPUTiesToWinHandAfterWinningRound1(t *testing.T) {
+	g, err := NewGame([]string{"P0", "P1"}, []bool{true, true})
+	if err != nil {
+		t.Fatalf("NewGame: %v", err)
+	}
+
+	g.mu.Lock()
+	g.hand.Manilha = R4
+	g.hand.Round = 2
+	g.hand.Stake = 12
+	g.hand.Turn = 0
+	g.hand.TrickResults = []int{0} // vencemos a 1ª -> empatar a 2ª ganha a mão!
+	g.hand.TrickWins = map[int]int{0: 1, 1: 0}
+	g.hand.RoundCards = []PlayedCard{
+		{PlayerID: 1, Card: Card{Rank: R3, Suit: Hearts}},
+	}
+	g.players[0].Hand = []Card{
+		{Rank: R5, Suit: Clubs},
+		{Rank: R3, Suit: Spades}, // empata com 3♥ e vence a mão!
+	}
+	g.mu.Unlock()
+
+	for name, decide := range map[string]func(*Game, int) CPUAction{
+		"go":  DecideCPUAction,
+		"cpp": DecideCPUActionCpp,
+	} {
+		act := decide(g, 0)
+		if act.Kind != "play" || act.CardIndex != 1 {
+			t.Errorf("[%s] expected face-up tying card (idx 1) to win hand immediately, got %+v", name, act)
+		}
+	}
+}
+
+func TestPartnerSignalGuidesTrucoOutcome(t *testing.T) {
+	// Cenário 1: CPU tem mão fraca (sem manilha), adversário pediu truco.
+	// Se parceiro disse "não tenho nada / corre", CPU deve recusar.
+	g1, err := NewGame([]string{"Human", "Opp1", "CPU-Partner", "Opp2"}, []bool{false, true, true, true})
+	if err != nil {
+		t.Fatalf("NewGame: %v", err)
+	}
+	g1.mu.Lock()
+	g1.hand.Manilha = R4
+	g1.hand.Stake = 1
+	g1.hand.PendingRaiseFor = 0
+	g1.hand.TrucoByTeam = 1
+	g1.players[2].Hand = []Card{
+		{Rank: R5, Suit: Clubs},
+		{Rank: R6, Suit: Hearts},
+		{Rank: R7, Suit: Spades},
+	}
+	g1.mu.Unlock()
+	g1.SetPartnerSignal(0, PartnerSignal{Strength: PartnerStrengthWeak, Intent: PartnerIntentFold})
+
+	for name, decide := range map[string]func(*Game, int) CPUAction{
+		"go":  DecideCPUAction,
+		"cpp": DecideCPUActionCpp,
+	} {
+		act := decide(g1, 2)
+		if act.Kind != "refuse" {
+			t.Errorf("[%s] expected refuse when weak hand + partner claims weak/fold, got %+v", name, act)
+		}
+	}
+
+	// Cenário 2: mesma mão fraca da CPU, mas parceiro afirmou "tenho manilha" e "pede truco" -> CPU aceita!
+	g1.SetPartnerSignal(0, PartnerSignal{Strength: PartnerStrengthManilha, Intent: PartnerIntentTruco})
+	for name, decide := range map[string]func(*Game, int) CPUAction{
+		"go":  DecideCPUAction,
+		"cpp": DecideCPUActionCpp,
+	} {
+		act := decide(g1, 2)
+		if act.Kind != "accept" && act.Kind != "raise" {
+			t.Errorf("[%s] expected accept/raise when partner claims Manilha+Truco, got %+v", name, act)
+		}
+	}
+}
