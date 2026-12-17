@@ -98,8 +98,8 @@ func TestPlayFaceDownCardUsesFaceDownPath(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected first-trick face-down play to fail")
 	}
-	if err.Code != "dispatch_failed" {
-		t.Fatalf("error code = %q, want dispatch_failed", err.Code)
+	if err.Code != "game_action_failed" {
+		t.Fatalf("error code = %q, want game_action_failed", err.Code)
 	}
 	if !strings.Contains(strings.ToLower(err.Message), "virada") {
 		t.Fatalf("error message = %q, want face-down validation", err.Message)
@@ -206,7 +206,7 @@ func TestStartHostedMatchTransitionsHostAndClientToMatch(t *testing.T) {
 	}
 }
 
-func TestHostedLobbyChatArrivesAsSystemEvent(t *testing.T) {
+func TestHostedLobbyChatArrivesAsChatEvent(t *testing.T) {
 	host := NewApp()
 	if err := host.CreateHostSession("Mesa", 2, "127.0.0.1:0", "", "tcp_tls"); err != nil {
 		t.Fatalf("CreateHostSession: %v", err)
@@ -226,8 +226,8 @@ func TestHostedLobbyChatArrivesAsSystemEvent(t *testing.T) {
 		t.Fatalf("SendChat: %v", err)
 	}
 
-	waitForEventText(t, host, 3*time.Second, "[chat] Visitante: oi da mesa")
-	waitForEventText(t, client, 3*time.Second, "[chat] Visitante: oi da mesa")
+	waitForChatEvent(t, host, 3*time.Second, "Visitante", "oi da mesa")
+	waitForChatEvent(t, client, 3*time.Second, "Visitante", "oi da mesa")
 }
 
 func TestVoteHostUpdatesLobbyHostSeat(t *testing.T) {
@@ -487,6 +487,25 @@ func waitForEventText(t *testing.T, app *App, timeout time.Duration, want string
 	}
 
 	t.Fatalf("timed out waiting for event text %q", want)
+}
+
+func waitForChatEvent(t *testing.T, app *App, timeout time.Duration, wantAuthor, wantText string) {
+	t.Helper()
+
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		for _, event := range app.PollEvents() {
+			if event.Kind != appcore.EventChat {
+				continue
+			}
+			if payloadString(event, "author") == wantAuthor && payloadString(event, "text") == wantText {
+				return
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	t.Fatalf("timed out waiting for chat event from %q with text %q", wantAuthor, wantText)
 }
 
 func payloadText(event appcore.AppEvent) string {
