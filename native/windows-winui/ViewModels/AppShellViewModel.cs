@@ -21,13 +21,17 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
     private readonly TrucoCoreService _core;
     private readonly DispatcherQueue _dispatcherQueue;
     private readonly CancellationTokenSource _cts = new();
+    private readonly IStringProvider _strings = new StringProvider();
 
     private SnapshotBundle _bundle = new();
     private string _menuPane = "home";
+    private string _lastMode = "idle";
+    private int _localTeamIndex;
 
     public ObservableCollection<LobbySeatViewModel> LobbySeats { get; } = [];
     public ObservableCollection<LobbySeatViewModel> CandidateSeats { get; } = [];
     public ObservableCollection<LobbySeatViewModel> ReplacementSeats { get; } = [];
+    public ObservableCollection<string> PartnerQuickReplies { get; } = [];
     public ObservableCollection<ActivityEntry> ChatFeed { get; } = [];
     public ObservableCollection<string> MatchLog { get; } = [];
     public ObservableCollection<string> DiagnosticsLog { get; } = [];
@@ -307,7 +311,7 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
 
     partial void OnChatInputChanged(string value)
     {
-        CanSendChat = HasActiveSession && !string.IsNullOrWhiteSpace(value);
+        CanSendChat = HasActiveSession && (_bundle.Connection.IsOnline || HasCpuPartner) && !string.IsNullOrWhiteSpace(value);
         OnPropertyChanged(nameof(ChatHintText));
     }
 
@@ -443,8 +447,25 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
             return;
         }
 
-        HandleDispatchResult(_core.SendChat(text), "Mensagem enviada.");
-        ChatInput = string.Empty;
+        AppError? error = _core.SendChat(text);
+        HandleDispatchResult(error, "Mensagem enviada.");
+        if (error is null)
+        {
+            ChatInput = string.Empty;
+        }
+        RefreshSnapshot(_core.GetSnapshot(), preserveMenuPane: false);
+    }
+
+    [RelayCommand]
+    private void SendQuickChat(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return;
+        }
+
+        AppError? error = _core.SendChat(message.Trim());
+        HandleDispatchResult(error, "Mensagem enviada.");
         RefreshSnapshot(_core.GetSnapshot(), preserveMenuPane: false);
     }
 
@@ -582,11 +603,18 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
     private void RefreshSnapshot(SnapshotBundle bundle, bool preserveMenuPane)
     {
         NormalizeBundle(bundle);
+        string previousMode = _lastMode;
         _bundle = bundle;
-        if (bundle.Mode == "idle" && !preserveMenuPane)
+        _lastMode = bundle.Mode;
+        _strings.SetLocale(bundle.Locale);
+
+        if (bundle.Mode == "idle" && previousMode != "idle" && !preserveMenuPane)
         {
             ChatFeed.Clear();
             InfoBannerText = string.Empty;
+            ErrorBannerText = string.Empty;
+            _prevUsScore = 0;
+            _prevThemScore = 0;
         }
         LocaleCode = bundle.Locale;
         LocaleDisplayText = BuildLocaleDisplayText(bundle.Locale);
@@ -598,7 +626,19 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
         }
         ConnectionDetails = BuildConnectionDetails(bundle);
         StatusText = BuildStatusText(bundle);
-        ErrorBannerText = FormatAppError(bundle.Connection.LastError);
+        if (bundle.Connection.LastError is not null)
+        {
+            ErrorBannerText = FormatAppError(bundle.Connection.LastError);
+        }
+        else if (bundle.Mode != previousMode && bundle.Mode != "idle")
+        {
+            ErrorBannerText = string.Empty;
+        }
+
+        int resolvedTeam = bundle.Ui.Actions.LocalTeam >= 0
+            ? bundle.Ui.Actions.LocalTeam
+            : (bundle.Match?.Players.FirstOrDefault(p => p.Id == (bundle.Ui.Actions.LocalPlayerId >= 0 ? bundle.Ui.Actions.LocalPlayerId : bundle.Match.CurrentPlayerIdx))?.Team ?? 0);
+        _localTeamIndex = resolvedTeam == 1 ? 1 : 0;
 
         MatchLog.ReplaceWith(bundle.Match?.Logs ?? []);
         DiagnosticsLog.ReplaceWith(bundle.Diagnostics.EventLog ?? []);
@@ -627,6 +667,19 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(UsProgressAccessibilityLabel));
         OnPropertyChanged(nameof(ThemProgressAccessibilityLabel));
         OnPropertyChanged(nameof(DisputeBannerVisibility));
+        OnPropertyChanged(nameof(MaoBannerVisibility));
+        OnPropertyChanged(nameof(MaoBannerTitle));
+        OnPropertyChanged(nameof(MaoBannerSubtitle));
+        OnPropertyChanged(nameof(Truco11WarningVisibility));
+        OnPropertyChanged(nameof(Truco11WarningText));
+        OnPropertyChanged(nameof(HasCpuPartner));
+        OnPropertyChanged(nameof(PartnerQuickRepliesVisibility));
+        OnPropertyChanged(nameof(MidMatchSeatsVisibility));
+        OnPropertyChanged(nameof(UsTeamLabel));
+        OnPropertyChanged(nameof(ThemTeamLabel));
+        OnPropertyChanged(nameof(TurnYourLabel));
+        OnPropertyChanged(nameof(FaceDownButtonLabel));
+        OnPropertyChanged(nameof(NewHandButtonLabel));
         OnPropertyChanged(nameof(StakeText));
         OnPropertyChanged(nameof(ViraText));
         OnPropertyChanged(nameof(ManilhaText));
@@ -699,18 +752,88 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
     public Microsoft.UI.Xaml.Visibility Trick1Visibility => string.IsNullOrWhiteSpace(Trick1Text) ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
     public Microsoft.UI.Xaml.Visibility Trick2Visibility => string.IsNullOrWhiteSpace(Trick2Text) ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
     public Microsoft.UI.Xaml.Visibility Trick3Visibility => string.IsNullOrWhiteSpace(Trick3Text) ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
-    public Microsoft.UI.Xaml.Visibility DisputeBannerVisibility => CanAnswerRaise ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
+    public Microsoft.UI.Xaml.Visibility DisputeBannerVisibility => CanAnswerRaise && _bundle.Match?.CurrentHand?.MaoDeOnzePending != true ? Microsoft.UI.Xaml.Visibility.Visible : Visibility.Collapsed;
+
+    public string MaoBannerTitle
+    {
+        get
+        {
+            HandState? hand = _bundle.Match?.CurrentHand;
+            if (hand is null)
+            {
+                return string.Empty;
+            }
+            if (hand.MaoDeOnzePending)
+            {
+                return hand.MaoDeOnzeTeam == _localTeamIndex
+                    ? _strings.Get("mao11.banner")
+                    : _strings.Get("mao11.waiting");
+            }
+            return hand.IsMaoDeFerro ? _strings.Get("mao_ferro.banner") : string.Empty;
+        }
+    }
+
+    public string MaoBannerSubtitle
+    {
+        get
+        {
+            HandState? hand = _bundle.Match?.CurrentHand;
+            if (hand is null)
+            {
+                return string.Empty;
+            }
+            if (hand.MaoDeOnzePending && hand.MaoDeOnzeTeam == _localTeamIndex)
+            {
+                return _strings.Get("mao11.sub");
+            }
+            return hand.IsMaoDeFerro ? _strings.Get("mao_ferro.sub") : string.Empty;
+        }
+    }
+
+    public Microsoft.UI.Xaml.Visibility MaoBannerVisibility =>
+        IsGameScreen && !string.IsNullOrWhiteSpace(MaoBannerTitle)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+    public Microsoft.UI.Xaml.Visibility Truco11WarningVisibility =>
+        IsGameScreen && UsScore >= 11 && CanRequestTruco
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+    public string Truco11WarningText => _strings.Get("truco.warning_11");
+    public string UsTeamLabel => _strings.Get("team.us.title");
+    public string ThemTeamLabel => _strings.Get("team.them.title");
+    public string TurnYourLabel => _strings.Get("turn.yours");
+    public string FaceDownButtonLabel => _bundle.Locale == "en-US" ? "Face down" : "Virada";
+    public string NewHandButtonLabel => _bundle.Locale == "en-US" ? "New hand" : "Nova mão";
+
+    public bool HasCpuPartner
+    {
+        get
+        {
+            MatchSnapshot? match = _bundle.Match;
+            if (match is null || match.NumPlayers != 4)
+            {
+                return false;
+            }
+            int localId = _bundle.Ui.Actions.LocalPlayerId >= 0 ? _bundle.Ui.Actions.LocalPlayerId : match.CurrentPlayerIdx;
+            return match.Players.Any(p => p.Id != localId && p.Team == _localTeamIndex && p.Cpu);
+        }
+    }
+
+    public Visibility PartnerQuickRepliesVisibility => HasCpuPartner && IsGameScreen ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility MidMatchSeatsVisibility => IsGameScreen && _bundle.Connection.IsOnline && LobbySeats.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
     public const int MatchTargetPoints = 12;
 
-    public int UsScore => _bundle.Match?.MatchPoints.GetValueOrDefault(0) ?? 0;
-    public int ThemScore => _bundle.Match?.MatchPoints.GetValueOrDefault(1) ?? 0;
+    public int UsScore => _bundle.Match?.MatchPoints.GetValueOrDefault(_localTeamIndex) ?? 0;
+    public int ThemScore => _bundle.Match?.MatchPoints.GetValueOrDefault(_localTeamIndex == 0 ? 1 : 0) ?? 0;
     public double UsProgressValue => Math.Clamp(UsScore, 0, MatchTargetPoints);
     public double ThemProgressValue => Math.Clamp(ThemScore, 0, MatchTargetPoints);
     public string UsProgressBrushHex => UsScore >= MatchTargetPoints - 1 ? "#FFFFD54F" : "#FF4FD195";
     public string ThemProgressBrushHex => ThemScore >= MatchTargetPoints - 1 ? "#FFFFD54F" : "#FFF47C63";
-    public string UsProgressAccessibilityLabel => $"Nós: {Math.Clamp(UsScore, 0, MatchTargetPoints)} de {MatchTargetPoints} pontos";
-    public string ThemProgressAccessibilityLabel => $"Eles: {Math.Clamp(ThemScore, 0, MatchTargetPoints)} de {MatchTargetPoints} pontos";
+    public string UsProgressAccessibilityLabel => $"{UsTeamLabel}: {Math.Clamp(UsScore, 0, MatchTargetPoints)} / {MatchTargetPoints}";
+    public string ThemProgressAccessibilityLabel => $"{ThemTeamLabel}: {Math.Clamp(ThemScore, 0, MatchTargetPoints)} / {MatchTargetPoints}";
 
     private int _prevUsScore;
     private int _prevThemScore;
@@ -873,7 +996,8 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
         TopSeatVisibility = TopSeat.IsVisible ? Visibility.Visible : Visibility.Collapsed;
         LeftSeatVisibility = LeftSeat.IsVisible ? Visibility.Visible : Visibility.Collapsed;
         RightSeatVisibility = RightSeat.IsVisible ? Visibility.Visible : Visibility.Collapsed;
-        HandSummary = $"Mão local: {BottomSeat.HandCount} cartas  |  Rodada {match.CurrentHand.Round + 1}";
+        int clampedRound = Math.Clamp(match.CurrentHand?.Round ?? 1, 1, 3);
+        HandSummary = _strings.Format("hand.summary.format", BottomSeat.HandCount, clampedRound);
         PendingRaiseText = BuildRaiseSummary(match);
 
         if (match.CurrentHand?.RoundCards is { Count: > 0 } played)
@@ -882,8 +1006,8 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
             {
                 RoundCardsPile.Add(new HandCardViewModel
                 {
-                    Card = played[i].Card,
-                    IsFaceUp = !string.IsNullOrEmpty(played[i].Card?.Rank),
+                    Card = played[i].FaceDown ? new CardState() : played[i].Card,
+                    IsFaceUp = !played[i].FaceDown && !string.IsNullOrEmpty(played[i].Card?.Rank),
                     Scale = 0.9,
                     Rotation = i * 15 - 10,
                     TranslateX = i * 15 - 5,
@@ -934,19 +1058,21 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
 
     private static void SyncHandCards(ObservableCollection<HandCardViewModel> existing, IList<HandCardViewModel> targetList)
     {
+        bool[] matchedTarget = new bool[targetList.Count];
         for (int i = existing.Count - 1; i >= 0; i--)
         {
             var item = existing[i];
-            bool found = false;
-            foreach (var target in targetList)
+            int matchIdx = -1;
+            for (int t = 0; t < targetList.Count; t++)
             {
-                if (CardsEqual(item.Card, target.Card))
+                if (!matchedTarget[t] && CardsEqual(item.Card, targetList[t].Card))
                 {
-                    found = true;
+                    matchedTarget[t] = true;
+                    matchIdx = t;
                     break;
                 }
             }
-            if (!found)
+            if (matchIdx == -1)
             {
                 existing.RemoveAt(i);
             }
@@ -956,7 +1082,7 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
         {
             var target = targetList[i];
             int existingIdx = -1;
-            for (int j = 0; j < existing.Count; j++)
+            for (int j = i; j < existing.Count; j++)
             {
                 if (CardsEqual(existing[j].Card, target.Card))
                 {
@@ -967,14 +1093,7 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
 
             if (existingIdx == -1)
             {
-                if (i < existing.Count)
-                {
-                    existing.Insert(i, target);
-                }
-                else
-                {
-                    existing.Add(target);
-                }
+                existing.Insert(Math.Min(i, existing.Count), target);
             }
             else
             {
@@ -1007,9 +1126,21 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
         ActionSnapshot actions = bundle.Ui.Actions;
         HasActiveSession = bundle.Mode != "idle";
         CanResetSession = actions.CanCloseSession;
-        CanSendChat = HasActiveSession && !string.IsNullOrWhiteSpace(ChatInput);
+        bool hasCpuPartner = HasCpuPartner;
+        CanSendChat = HasActiveSession && (bundle.Connection.IsOnline || hasCpuPartner) && !string.IsNullOrWhiteSpace(ChatInput);
         CanForceTick = hasMatch;
-        CanStartNewHand = hasMatch && (bundle.Mode == "offline_match" || bundle.Mode == "host_match");
+        CanStartNewHand = hasMatch && !match!.MatchFinished && actions.CanNewHand;
+
+        IReadOnlyList<string> quick = hasCpuPartner
+            ? (bundle.Locale == "en-US"
+                ? ["Got anything?", "I'm strong", "I'm weak", "Call truco"]
+                : ["Tem algo?", "Tô forte", "Tô fraco", "Pede truco"])
+            : Array.Empty<string>();
+        if (!PartnerQuickReplies.SequenceEqual(quick))
+        {
+            PartnerQuickReplies.ReplaceWith(quick);
+        }
+
         bool isMaoDeOnzePending = match?.CurrentHand?.MaoDeOnzePending == true;
         bool isMaoDeFerro = match?.CurrentHand?.IsMaoDeFerro == true;
         int currentStake = match?.CurrentHand?.Stake ?? 1;
@@ -1020,40 +1151,40 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
                 : currentStake switch { 1 => 3, 3 => 6, 6 => 9, _ => 12 };
         bool canEscalate = !isMaoDeOnzePending && (!actions.MustRespond || pendingTo < MatchTargetPoints);
 
-        CanRequestTruco = hasMatch && actions.CanAskOrRaise && canEscalate;
-        CanAcceptTruco = hasMatch && actions.CanAccept;
-        CanRefuseTruco = hasMatch && actions.CanRefuse;
-        CanAnswerRaise = hasMatch && actions.MustRespond;
-        CanPlayCards = hasMatch && actions.CanPlayCard && BottomSeat.HandCount > 0;
-        CanPlayFaceDown = CanPlayCards && (match?.CurrentHand?.Round ?? 0) >= 2 && !isMaoDeFerro;
+        CanRequestTruco = hasMatch && !match!.MatchFinished && actions.CanAskOrRaise && canEscalate;
+        CanAcceptTruco = hasMatch && !match!.MatchFinished && actions.CanAccept;
+        CanRefuseTruco = hasMatch && !match!.MatchFinished && actions.CanRefuse;
+        CanAnswerRaise = hasMatch && !match!.MatchFinished && actions.MustRespond;
+        CanPlayCards = hasMatch && !match!.MatchFinished && actions.CanPlayCard && BottomSeat.HandCount > 0;
+        CanPlayFaceDown = CanPlayCards && actions.CanPlayFaceDown;
         if (hasMatch && actions.MustRespond)
         {
             if (isMaoDeOnzePending)
             {
-                AcceptTrucoLabel = "[A] Jogar Mão de 11 (3)";
-                RefuseTrucoLabel = "[R] Correr (+1)";
+                AcceptTrucoLabel = _strings.Get("mao11.play");
+                RefuseTrucoLabel = _strings.Get("mao11.fold");
                 RequestTrucoLabel = "[T] Subir";
             }
             else
             {
-                AcceptTrucoLabel = $"[A] Aceitar ({pendingTo})";
-                RefuseTrucoLabel = "[R] Correr";
+                AcceptTrucoLabel = bundle.Locale == "en-US" ? $"[A] Accept ({pendingTo})" : $"[A] Aceitar ({pendingTo})";
+                RefuseTrucoLabel = bundle.Locale == "en-US" ? "[R] Fold" : "[R] Correr";
                 if (pendingTo < MatchTargetPoints)
                 {
                     string nextCall = GameStateHelper.GetAskTrucoLabel(pendingTo);
                     int nextTo = pendingTo switch { 3 => 6, 6 => 9, _ => 12 };
-                    RequestTrucoLabel = $"[T] Subir ({nextCall} {nextTo})";
+                    RequestTrucoLabel = bundle.Locale == "en-US" ? $"[T] Raise ({nextCall} {nextTo})" : $"[T] Subir ({nextCall} {nextTo})";
                 }
                 else
                 {
-                    RequestTrucoLabel = "[T] Subir";
+                    RequestTrucoLabel = bundle.Locale == "en-US" ? "[T] Raise" : "[T] Subir";
                 }
             }
         }
         else
         {
-            AcceptTrucoLabel = "[A] Aceitar";
-            RefuseTrucoLabel = "[R] Correr";
+            AcceptTrucoLabel = bundle.Locale == "en-US" ? "[A] Accept" : "[A] Aceitar";
+            RefuseTrucoLabel = bundle.Locale == "en-US" ? "[R] Fold" : "[R] Correr";
             RequestTrucoLabel = hasMatch
                 ? $"[T] {GameStateHelper.GetAskTrucoLabel(match?.CurrentHand?.Stake)}"
                 : "[T] TRUCO!";
@@ -1062,6 +1193,7 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
 
     private void HandleEvent(AppEvent appEvent)
     {
+        bool hasObject = appEvent.Payload.ValueKind == JsonValueKind.Object;
         switch (appEvent.Kind)
         {
             case "error":
@@ -1072,57 +1204,54 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
                     AddChatEntry("error", ErrorBannerText, "#FF7070", appEvent.Timestamp);
                 }
                 break;
-            case "locale_changed":
-                if (appEvent.Payload.TryGetProperty("locale", out JsonElement localeEl))
-                {
-                    string locale = localeEl.GetString() ?? LocaleCode;
-                    LocaleCode = locale;
-                    LocaleDisplayText = BuildLocaleDisplayText(locale);
-                    AddChatEntry("system", $"Idioma alterado para {BuildLocaleName(locale)}.", "#80C8FF", appEvent.Timestamp);
-                }
-                break;
             case "chat":
+                if (!hasObject) break;
                 string author = appEvent.Payload.TryGetProperty("author", out JsonElement authorEl) ? authorEl.GetString() ?? "chat" : "chat";
                 string text = appEvent.Payload.TryGetProperty("text", out JsonElement textEl) ? textEl.GetString() ?? string.Empty : string.Empty;
                 AddChatEntry("chat", $"{author}: {text}", "#7EE787", appEvent.Timestamp);
                 break;
             case "system":
-                string systemText = appEvent.Payload.TryGetProperty("text", out JsonElement systemEl) ? systemEl.GetString() ?? string.Empty : appEvent.Payload.ToString();
-                InfoBannerText = systemText;
-                AddChatEntry("system", systemText, "#80C8FF", appEvent.Timestamp);
+                string systemText = hasObject && appEvent.Payload.TryGetProperty("text", out JsonElement systemEl)
+                    ? systemEl.GetString() ?? string.Empty
+                    : appEvent.Payload.ValueKind == JsonValueKind.String
+                        ? appEvent.Payload.GetString() ?? string.Empty
+                        : string.Empty;
+                if (!string.IsNullOrWhiteSpace(systemText))
+                {
+                    InfoBannerText = systemText;
+                    AddChatEntry("system", systemText, "#80C8FF", appEvent.Timestamp);
+                }
                 break;
             case "host_created":
-                if (appEvent.Payload.TryGetProperty("invite_key", out JsonElement inviteEl))
+                if (hasObject && appEvent.Payload.TryGetProperty("invite_key", out JsonElement inviteEl))
                 {
                     InviteKey = inviteEl.GetString() ?? string.Empty;
                     AddChatEntry("system", "Convite do host atualizado.", "#80C8FF", appEvent.Timestamp);
                 }
                 break;
             case "replacement_invite":
-                if (appEvent.Payload.TryGetProperty("invite_key", out JsonElement replacementEl))
+                if (hasObject && appEvent.Payload.TryGetProperty("invite_key", out JsonElement replacementEl))
                 {
                     ReplacementInviteKey = replacementEl.GetString() ?? string.Empty;
-                    AddChatEntry("system", "Convite de reposição gerado.", "#FFD166", appEvent.Timestamp);
+                    AddChatEntry("system", $"Convite de reposição: {ReplacementInviteKey}", "#FFD166", appEvent.Timestamp);
                 }
-                break;
-            case "tick":
-                AddChatEntry("system", "Pulso de CPU processado.", "#80C8FF", appEvent.Timestamp);
                 break;
             case "client_joined":
                 AddChatEntry("system", "Jogador entrou na sessão.", "#80C8FF", appEvent.Timestamp);
                 break;
-            case "lobby_updated":
-                AddChatEntry("system", "Lobby atualizado.", "#80C8FF", appEvent.Timestamp);
-                break;
-            case "match_updated":
-                AddChatEntry("system", "Mesa atualizada.", "#80C8FF", appEvent.Timestamp);
-                break;
             case "failover_promoted":
             case "failover_rejoined":
-            case "session_ready":
             case "match_started":
+                string msg = BuildSystemEventMessage(appEvent.Kind);
+                InfoBannerText = msg;
+                AddChatEntry("system", msg, "#FFD166", appEvent.Timestamp);
+                break;
+            case "locale_changed":
+            case "tick":
+            case "lobby_updated":
+            case "match_updated":
+            case "session_ready":
             case "session_closed":
-                AddChatEntry("system", BuildSystemEventMessage(appEvent.Kind), "#80C8FF", appEvent.Timestamp);
                 break;
         }
     }
@@ -1394,13 +1523,21 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
         Dictionary<int, PlayedCardState> playedByPlayerId = (match.CurrentHand?.RoundCards ?? [])
             .ToDictionary(card => card.PlayerId, card => card);
 
-        int playerCount = match.Players.Count;
+        int playerCount = Math.Max(match.Players.Count, 1);
+        int localTeam = localIndex >= 0 && localIndex < match.Players.Count ? match.Players[localIndex].Team : 0;
+        bool isMaoDeFerro = match.CurrentHand?.IsMaoDeFerro == true;
+        bool revealPartnerHand = match.NumPlayers == 4
+            && match.CurrentHand?.IsMaoDeOnze == true
+            && !isMaoDeFerro
+            && match.CurrentHand.MaoDeOnzeTeam == localTeam;
+
         TableSeatViewModel[] seats = [new(), new(), new(), new()];
         for (int relative = 0; relative < Math.Min(playerCount, 4); relative++)
         {
             int playerIndex = (localIndex + relative) % playerCount;
             PlayerState player = match.Players[playerIndex];
-            TableSeatViewModel seat = ToSeatViewModel(playerIndex, relative, player, match, playedByPlayerId);
+            bool revealRemotePartner = revealPartnerHand && relative != 0 && player.Team == localTeam;
+            TableSeatViewModel seat = ToSeatViewModel(playerIndex, relative, player, match, playedByPlayerId, isMaoDeFerro, revealRemotePartner);
             switch (relative)
             {
                 case 0:
@@ -1421,7 +1558,7 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
         return seats.ToList();
     }
 
-    private static TableSeatViewModel ToSeatViewModel(int playerIndex, int relativeIndex, PlayerState player, MatchSnapshot match, IReadOnlyDictionary<int, PlayedCardState> playedByPlayerId)
+    private static TableSeatViewModel ToSeatViewModel(int playerIndex, int relativeIndex, PlayerState player, MatchSnapshot match, IReadOnlyDictionary<int, PlayedCardState> playedByPlayerId, bool isMaoDeFerro, bool revealPartnerHand)
     {
         string role = relativeIndex switch
         {
@@ -1447,13 +1584,13 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
             IsCpu = player.Cpu,
             IsProvisionalCpu = player.ProvisionalCpu,
             HandCount = player.Hand.Count,
-            HandCards = new ObservableCollection<HandCardViewModel>(BuildHandVisuals(player.Hand, relativeIndex == 0)),
+            HandCards = new ObservableCollection<HandCardViewModel>(BuildHandVisuals(player.Hand, relativeIndex == 0, isMaoDeFerro, revealPartnerHand)),
             PlayedCard = playedByPlayerId.TryGetValue(player.Id, out PlayedCardState? played) ? played.Card : null,
             PlayedCardViewModel = playedByPlayerId.TryGetValue(player.Id, out PlayedCardState? playedCard)
                 ? new HandCardViewModel
                 {
                     Card = playedCard.FaceDown ? new CardState() : playedCard.Card,
-                    IsFaceUp = !playedCard.FaceDown,
+                    IsFaceUp = !playedCard.FaceDown && !string.IsNullOrEmpty(playedCard.Card?.Rank),
                     Scale = 0.85,
                     Rotation = 0
                 }
@@ -1461,7 +1598,7 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
         };
     }
 
-    private static List<HandCardViewModel> BuildHandVisuals(IReadOnlyList<CardState> cards, bool isLocalSeat)
+    private static List<HandCardViewModel> BuildHandVisuals(IReadOnlyList<CardState> cards, bool isLocalSeat, bool isMaoDeFerro, bool revealPartnerHand)
     {
         if (cards.Count == 0)
         {
@@ -1470,17 +1607,19 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
 
         int visibleCount = isLocalSeat ? cards.Count : Math.Min(cards.Count, 3);
         double rotationStep = isLocalSeat ? 9.0 : 7.0;
-        double scale = isLocalSeat ? 1.0 : 0.72;
+        double scale = isLocalSeat ? 1.0 : 0.68;
         double midpoint = (visibleCount - 1) / 2.0;
         List<HandCardViewModel> result = [];
 
         for (int index = 0; index < visibleCount; index++)
         {
             double offset = index - midpoint;
+            bool hasFace = !string.IsNullOrWhiteSpace(cards[index].Rank);
+            bool faceUp = (isLocalSeat && !isMaoDeFerro && hasFace) || (!isLocalSeat && revealPartnerHand && hasFace);
             result.Add(new HandCardViewModel
             {
-                Card = isLocalSeat ? cards[index] : new CardState { Rank = string.Empty, Suit = string.Empty },
-                IsFaceUp = isLocalSeat,
+                Card = faceUp ? cards[index] : new CardState { Rank = string.Empty, Suit = string.Empty },
+                IsFaceUp = faceUp,
                 Rotation = offset * rotationStep,
                 Scale = scale,
             });
@@ -1491,7 +1630,7 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
 
     private static T? DeserializePayload<T>(JsonElement payload)
     {
-        if (payload.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        if (payload.ValueKind != JsonValueKind.Object)
         {
             return default;
         }

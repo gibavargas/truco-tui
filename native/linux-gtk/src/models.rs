@@ -96,65 +96,73 @@ pub struct AppError {
     pub message: Option<String>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, Default)]
 pub struct UIStateSnapshot {
-    #[serde(rename = "lobby_slots")]
+    #[serde(rename = "lobby_slots", default)]
     pub lobby_slots: Option<Vec<LobbySlotState>>,
-    #[serde(rename = "actions")]
+    #[serde(rename = "actions", default)]
     pub actions: Option<ActionSnapshot>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, Default)]
 pub struct LobbySlotState {
-    #[serde(rename = "seat")]
+    #[serde(rename = "seat", default)]
     pub seat: i32,
-    #[serde(rename = "name")]
+    #[serde(rename = "name", default)]
     pub name: Option<String>,
-    #[serde(rename = "status")]
+    #[serde(rename = "status", default)]
     pub status: Option<String>,
-    #[serde(rename = "is_empty")]
+    #[serde(rename = "is_empty", default)]
     pub is_empty: bool,
-    #[serde(rename = "is_local")]
+    #[serde(rename = "is_local", default)]
     pub is_local: bool,
-    #[serde(rename = "is_host")]
+    #[serde(rename = "is_host", default)]
     pub is_host: bool,
-    #[serde(rename = "is_connected")]
+    #[serde(rename = "is_connected", default)]
     pub is_connected: bool,
-    #[serde(rename = "is_occupied")]
+    #[serde(rename = "is_occupied", default)]
     pub is_occupied: bool,
-    #[serde(rename = "is_provisional_cpu")]
+    #[serde(rename = "is_provisional_cpu", default)]
     pub is_provisional_cpu: bool,
-    #[serde(rename = "can_vote_host")]
+    #[serde(rename = "can_vote_host", default)]
     pub can_vote_host: bool,
-    #[serde(rename = "can_request_replacement")]
+    #[serde(rename = "can_request_replacement", default)]
     pub can_request_replacement: bool,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, Default)]
 pub struct ActionSnapshot {
-    #[serde(rename = "local_player_id")]
+    #[serde(rename = "local_player_id", default)]
     pub local_player_id: i32,
-    #[serde(rename = "local_team")]
+    #[serde(rename = "local_team", default)]
     pub local_team: i32,
-    #[serde(rename = "can_play_card")]
+    #[serde(rename = "can_play_card", default)]
     pub can_play_card: bool,
-    #[serde(rename = "can_ask_or_raise")]
+    #[serde(rename = "can_play_face_down", default)]
+    pub can_play_face_down: bool,
+    #[serde(rename = "can_ask_or_raise", default)]
     pub can_ask_or_raise: bool,
-    #[serde(rename = "must_respond")]
+    #[serde(rename = "must_respond", default)]
     pub must_respond: bool,
-    #[serde(rename = "can_accept")]
+    #[serde(rename = "can_accept", default)]
     pub can_accept: bool,
-    #[serde(rename = "can_refuse")]
+    #[serde(rename = "can_refuse", default)]
     pub can_refuse: bool,
-    #[serde(rename = "can_close_session")]
+    #[serde(rename = "can_new_hand", default)]
+    pub can_new_hand: bool,
+    #[serde(rename = "can_close_session", default)]
     pub can_close_session: bool,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, Default)]
 pub struct AppEvent {
+    #[serde(default)]
     pub kind: String,
+    #[serde(default)]
     pub sequence: i64,
+    #[serde(default)]
     pub timestamp: String,
+    #[serde(default)]
     pub payload: Option<Value>,
 }
 
@@ -293,17 +301,19 @@ pub struct HandState {
     pub winner_team: Option<i32>,
     #[serde(rename = "Finished")]
     pub finished: Option<bool>,
-    #[serde(rename = "TrickWins")]
+    #[serde(rename = "TrickWins", default)]
     pub trick_wins: Option<HashMap<String, i32>>,
-    #[serde(rename = "TrickResults")]
+    #[serde(rename = "TrickResults", default)]
     pub trick_results: Option<Vec<i32>>,
-    #[serde(rename = "IsMaoDeOnze")]
+    #[serde(rename = "PendingRaiseFor", default)]
+    pub pending_raise_for: Option<i32>,
+    #[serde(rename = "IsMaoDeOnze", default)]
     pub is_mao_de_onze: Option<bool>,
-    #[serde(rename = "IsMaoDeFerro")]
+    #[serde(rename = "IsMaoDeFerro", default)]
     pub is_mao_de_ferro: Option<bool>,
-    #[serde(rename = "MaoDeOnzeTeam")]
+    #[serde(rename = "MaoDeOnzeTeam", default)]
     pub mao_de_onze_team: Option<i32>,
-    #[serde(rename = "MaoDeOnzePending")]
+    #[serde(rename = "MaoDeOnzePending", default)]
     pub mao_de_onze_pending: Option<bool>,
 }
 
@@ -344,19 +354,19 @@ impl HandState {
     }
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, Default)]
 pub struct Player {
-    #[serde(rename = "ID")]
+    #[serde(rename = "ID", default)]
     pub id: i32,
-    #[serde(rename = "Name")]
+    #[serde(rename = "Name", default)]
     pub name: String,
-    #[serde(rename = "Team")]
+    #[serde(rename = "Team", default)]
     pub team: i32,
-    #[serde(rename = "Hand")]
+    #[serde(rename = "Hand", default)]
     pub hand: Option<Vec<Card>>,
-    #[serde(rename = "CPU")]
+    #[serde(rename = "CPU", default)]
     pub cpu: Option<bool>,
-    #[serde(rename = "ProvisionalCPU")]
+    #[serde(rename = "ProvisionalCPU", default)]
     pub provisional_cpu: Option<bool>,
 }
 
@@ -441,6 +451,21 @@ mod tests {
         let bundle = SnapshotBundle::from_json(input).expect("bundle");
         let versions = bundle.versions.expect("versions");
         assert_eq!(versions.core_api_version, 1);
+        assert_eq!(versions.protocol_version, 2);
         assert_eq!(versions.snapshot_schema_version, 2);
+    }
+
+    #[test]
+    fn action_snapshot_decodes_face_down_and_new_hand_with_defaults() {
+        let minimal = r#"{"local_player_id":0,"local_team":0,"can_play_card":true,"can_ask_or_raise":false,"must_respond":false,"can_accept":false,"can_refuse":false,"can_close_session":true}"#;
+        let parsed: ActionSnapshot = serde_json::from_str(minimal).expect("minimal action snapshot");
+        assert!(!parsed.can_play_face_down);
+        assert!(!parsed.can_new_hand);
+
+        let extended = r#"{"local_player_id":0,"local_team":1,"can_play_card":true,"can_play_face_down":true,"can_ask_or_raise":false,"must_respond":false,"can_accept":false,"can_refuse":false,"can_new_hand":true,"can_close_session":true}"#;
+        let parsed_ext: ActionSnapshot =
+            serde_json::from_str(extended).expect("extended action snapshot");
+        assert!(parsed_ext.can_play_face_down);
+        assert!(parsed_ext.can_new_hand);
     }
 }

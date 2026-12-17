@@ -27,7 +27,8 @@ type onlineMatchModel struct {
 	host *netp2p.HostSession
 	cli  *netp2p.ClientSession
 
-	failoverRunning bool
+	failoverRunning    bool
+	nextCPUPaceAfter   time.Time
 
 	UIModel
 }
@@ -76,14 +77,19 @@ func newOnlineHostModel(host *netp2p.HostSession, game *truco.Game) onlineMatchM
 		activeTab:      "mesa",
 		chatLog:        []string{tr("chat_online_started")},
 		localPlayerIdx: 0,
+		hostSeat:       host.CurrentHostSeat(),
 		isOnline:       true,
 		isHost:         true,
 		visualState:    newVisualState(s),
 	}
+	if author, question, ok := truco.GenerateCPUQuestion(game, 0, localeCode()); ok {
+		base.chatLog = appendChatLine(base.chatLog, author, question)
+	}
 	return onlineMatchModel{
-		mode:    onlineModeHost,
-		host:    host,
-		UIModel: base,
+		mode:             onlineModeHost,
+		host:             host,
+		nextCPUPaceAfter: time.Now().Add(850 * time.Millisecond),
+		UIModel:          base,
 	}
 }
 
@@ -97,6 +103,7 @@ func newOnlineClientModel(cli *netp2p.ClientSession, initial truco.Snapshot) onl
 		activeTab:      "mesa",
 		chatLog:        []string{tr("chat_online_started")},
 		localPlayerIdx: seat,
+		hostSeat:       cli.CurrentHostSeat(),
 		isOnline:       true,
 		isHost:         false,
 		visualState:    newVisualState(initial),
@@ -115,7 +122,7 @@ func (m onlineMatchModel) Init() tea.Cmd {
 	}
 	if m.mode == onlineModeHost {
 		pushSnapshotsToClients(m.host, m.game)
-		cmds = append(cmds, waitHostActionCmd(m.host), waitHostEventCmd(m.host), hostCPUStepCmd(m.game, m.host, m.localPlayerIdx))
+		cmds = append(cmds, waitHostActionCmd(m.host), waitHostEventCmd(m.host), hostCPUStepCmd(m.game, m.host, m.localPlayerIdx, m.nextCPUPaceAfter))
 	}
 	if m.mode == onlineModeClient {
 		cmds = append(cmds, waitClientStateCmd(m.cli), waitClientEventCmd(m.cli))
@@ -184,6 +191,7 @@ func (m onlineMatchModel) handleUITick() (tea.Model, tea.Cmd) {
 	m.visualState.onUITick()
 	if m.mode == onlineModeHost && m.syncProvisionalCPUs() {
 		return m, tea.Batch(
+			uiTickCmd(),
 			m.visualState.updateTrickOverlay(m.snapshot, m.localPlayerIdx),
 			m.visualState.updatePlayAnimation(m.snapshot),
 		)
@@ -198,6 +206,22 @@ func (m onlineMatchModel) handlePlayAnimTick(msg playAnimTickMsg) (tea.Model, te
 	return m, nil
 }
 
+func (m *onlineMatchModel) updateCPUPace(prev, next truco.Snapshot) {
+	now := time.Now()
+	switch {
+	case next.LastTrickSeq > prev.LastTrickSeq:
+		m.nextCPUPaceAfter = now.Add(1500 * time.Millisecond)
+	case next.CurrentHand.Round == 1 && prev.CurrentHand.Round > 1 && len(next.CurrentHand.RoundCards) == 0:
+		m.nextCPUPaceAfter = now.Add(1300 * time.Millisecond)
+	case next.PendingRaiseFor >= 0 && (next.PendingRaiseFor != prev.PendingRaiseFor || next.PendingRaiseTo != prev.PendingRaiseTo):
+		m.nextCPUPaceAfter = now.Add(1150 * time.Millisecond)
+	case next.CurrentHand.MaoDeOnzePending && !prev.CurrentHand.MaoDeOnzePending:
+		m.nextCPUPaceAfter = now.Add(1150 * time.Millisecond)
+	default:
+		m.nextCPUPaceAfter = now.Add(900 * time.Millisecond)
+	}
+}
+
 func (m onlineMatchModel) handleHostAction(msg hostActionMsg) (tea.Model, tea.Cmd) {
 	if !msg.ok {
 		return m, nil
@@ -209,10 +233,15 @@ func (m onlineMatchModel) handleHostAction(msg hostActionMsg) (tea.Model, tea.Cm
 		pushSnapshotsToClients(m.host, m.game)
 	}
 	m.snapshot = m.game.Snapshot(m.localPlayerIdx)
+	m.hostSeat = m.host.CurrentHostSeat()
 	if !m.canFaceDownNow() {
 		m.faceDownMode = false
 	}
 	m.visualState.applySnapshotVisualTransitions(prev, m.snapshot)
+	(&m).updateCPUPace(prev, m.snapshot)
+	if author, question, ok := truco.GenerateCPUQuestion(m.game, m.localPlayerIdx, localeCode()); ok {
+		m.chatLog = appendChatLine(m.chatLog, author, question)
+	}
 	return m, tea.Batch(
 		waitHostActionCmd(m.host),
 		m.visualState.updateTrickOverlay(m.snapshot, m.localPlayerIdx),
@@ -224,6 +253,9 @@ func (m onlineMatchModel) handleHostEvent(msg hostEventMsg) (tea.Model, tea.Cmd)
 	if !msg.ok {
 		return m, nil
 	}
+	if m.host != nil {
+		m.hostSeat = m.host.CurrentHostSeat()
+	}
 	if strings.TrimSpace(msg.text) != "" {
 		m.chatLog = append(m.chatLog, msg.text)
 	}
@@ -232,22 +264,26 @@ func (m onlineMatchModel) handleHostEvent(msg hostEventMsg) (tea.Model, tea.Cmd)
 
 func (m onlineMatchModel) handleHostCPUStep(msg hostCPUStepMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
-		return m, tea.Batch(m.setTransientError(msg.err), hostCPUStepCmd(m.game, m.host, m.localPlayerIdx))
+		return m, tea.Batch(m.setTransientError(msg.err), hostCPUStepCmd(m.game, m.host, m.localPlayerIdx, time.Now().Add(1*time.Second)))
 	}
 	if msg.changed {
 		prev := m.snapshot
-		m.snapshot = msg.snapshot
+		m.snapshot = m.game.Snapshot(m.localPlayerIdx)
 		if !m.canFaceDownNow() {
 			m.faceDownMode = false
 		}
 		m.visualState.applySnapshotVisualTransitions(prev, m.snapshot)
+		(&m).updateCPUPace(prev, m.snapshot)
+		if author, question, ok := truco.GenerateCPUQuestion(m.game, m.localPlayerIdx, localeCode()); ok {
+			m.chatLog = appendChatLine(m.chatLog, author, question)
+		}
 		return m, tea.Batch(
-			hostCPUStepCmd(m.game, m.host, m.localPlayerIdx),
+			hostCPUStepCmd(m.game, m.host, m.localPlayerIdx, m.nextCPUPaceAfter),
 			m.visualState.updateTrickOverlay(m.snapshot, m.localPlayerIdx),
 			m.visualState.updatePlayAnimation(m.snapshot),
 		)
 	}
-	return m, hostCPUStepCmd(m.game, m.host, m.localPlayerIdx)
+	return m, hostCPUStepCmd(m.game, m.host, m.localPlayerIdx, m.nextCPUPaceAfter)
 }
 
 func (m onlineMatchModel) handleClientState(msg clientStateMsg) (tea.Model, tea.Cmd) {
@@ -258,6 +294,9 @@ func (m onlineMatchModel) handleClientState(msg clientStateMsg) (tea.Model, tea.
 	m.snapshot = msg.snapshot
 	if msg.snapshot.CurrentPlayerIdx >= 0 {
 		m.localPlayerIdx = msg.snapshot.CurrentPlayerIdx
+	}
+	if m.cli != nil {
+		m.hostSeat = m.cli.CurrentHostSeat()
 	}
 	if !m.canFaceDownNow() {
 		m.faceDownMode = false
@@ -274,6 +313,9 @@ func (m onlineMatchModel) handleClientEvent(msg clientEventMsg) (tea.Model, tea.
 	if !msg.ok {
 		return m, nil
 	}
+	if m.cli != nil {
+		m.hostSeat = m.cli.CurrentHostSeat()
+	}
 	if msg.text == netp2p.ClientEventHostLostFailover {
 		if m.failoverRunning || m.cli == nil {
 			return m, nil
@@ -281,8 +323,28 @@ func (m onlineMatchModel) handleClientEvent(msg clientEventMsg) (tea.Model, tea.
 		m.failoverRunning = true
 		return m, attemptClientFailoverCmd(m.cli)
 	}
+	if msg.text == netp2p.ClientEventHostShutdown {
+		err := errors.New(tr("online_host_shutdown"))
+		m.err = err
+		m.errorLog = append(m.errorLog, err.Error())
+		m.chatLog = append(m.chatLog, tr("online_host_shutdown"))
+		return m, nil
+	}
+	if strings.HasPrefix(msg.text, "[replacement_invite] ") {
+		rest := strings.TrimSpace(strings.TrimPrefix(msg.text, "[replacement_invite] "))
+		if seatStr, keyStr, ok := strings.Cut(rest, " "); ok {
+			if seatIdx, err := strconv.Atoi(strings.TrimSpace(seatStr)); err == nil {
+				m.replacementKey = strings.TrimSpace(keyStr)
+				m.chatLog = append(m.chatLog, fmt.Sprintf(tr("online_replacement_invite_format"), seatIdx+1, m.replacementKey))
+				return m, waitClientEventCmd(m.cli)
+			}
+		}
+	}
 	if strings.TrimSpace(msg.text) != "" {
 		m.chatLog = append(m.chatLog, msg.text)
+	}
+	if strings.HasPrefix(msg.text, "[erro] ") || strings.HasPrefix(msg.text, "[anticheat] ") || strings.HasPrefix(msg.text, "[system] "+tr("online_invalid_action_prefix")) {
+		return m, tea.Batch(waitClientEventCmd(m.cli), m.setTransientError(errors.New(msg.text)))
 	}
 	return m, waitClientEventCmd(m.cli)
 }
@@ -290,7 +352,10 @@ func (m onlineMatchModel) handleClientEvent(msg clientEventMsg) (tea.Model, tea.
 func (m onlineMatchModel) handleClientFailover(msg clientFailoverMsg) (tea.Model, tea.Cmd) {
 	m.failoverRunning = false
 	if msg.err != nil {
-		return m, m.setTransientError(msg.err)
+		m.err = msg.err
+		m.errorLog = append(m.errorLog, msg.err.Error())
+		m.chatLog = append(m.chatLog, tr("error_prefix")+msg.err.Error())
+		return m, nil
 	}
 	if strings.TrimSpace(msg.note) != "" {
 		m.chatLog = append(m.chatLog, msg.note)
@@ -303,19 +368,21 @@ func (m onlineMatchModel) handleClientFailover(msg clientFailoverMsg) (tea.Model
 		m.host = msg.host
 		m.cli = nil
 		m.game = msg.game
-		prev := m.snapshot
 		m.snapshot = msg.snapshot
 		m.localPlayerIdx = 0
+		m.hostSeat = 0
+		m.replacementKey = ""
 		m.isOnline = true
 		m.isHost = true
 		if !m.canFaceDownNow() {
 			m.faceDownMode = false
 		}
-		m.visualState.applySnapshotVisualTransitions(prev, m.snapshot)
+		m.visualState = newVisualState(m.snapshot)
+		m.nextCPUPaceAfter = time.Now().Add(900 * time.Millisecond)
 		return m, tea.Batch(
 			waitHostActionCmd(m.host),
 			waitHostEventCmd(m.host),
-			hostCPUStepCmd(m.game, m.host, m.localPlayerIdx),
+			hostCPUStepCmd(m.game, m.host, m.localPlayerIdx, m.nextCPUPaceAfter),
 			m.visualState.updateTrickOverlay(m.snapshot, m.localPlayerIdx),
 			m.visualState.updatePlayAnimation(m.snapshot),
 		)
@@ -326,6 +393,9 @@ func (m onlineMatchModel) handleClientFailover(msg clientFailoverMsg) (tea.Model
 		}
 		m.mode = onlineModeClient
 		m.cli = msg.cli
+		m.localPlayerIdx = msg.cli.AssignedSeat()
+		m.hostSeat = msg.cli.CurrentHostSeat()
+		m.replacementKey = ""
 		m.isOnline = true
 		m.isHost = false
 		return m, tea.Batch(waitClientStateCmd(m.cli), waitClientEventCmd(m.cli))
@@ -342,7 +412,7 @@ func (m onlineMatchModel) handleOnlineKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *onlineMatchModel) handleKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	switch msg.String() {
-	case "ctrl+c", "q":
+	case "ctrl+c":
 		if m.mode == onlineModeHost && m.host != nil {
 			m.host.SendSystem(tr("online_host_closed_match"))
 		}
@@ -373,6 +443,9 @@ func (m *onlineMatchModel) handleKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 				if err := m.host.SendHostChat(submitted); err != nil {
 					return false, m.setTransientError(err)
 				}
+				if author, reply, ok := truco.HandlePartnerChat(m.game, m.localPlayerIdx, submitted, localeCode()); ok {
+					m.chatLog = appendChatLine(m.chatLog, author, reply)
+				}
 			}
 			if m.mode == onlineModeClient && m.cli != nil {
 				if err := m.cli.SendChat(submitted); err != nil {
@@ -384,6 +457,12 @@ func (m *onlineMatchModel) handleKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	}
 
 	key := strings.ToLower(msg.String())
+	if key == "q" {
+		if m.mode == onlineModeHost && m.host != nil {
+			m.host.SendSystem(tr("online_host_closed_match"))
+		}
+		return true, tea.Quit
+	}
 	if key == "s" && m.mustRespondNow() {
 		key = "t"
 	} else if key == "c" && m.mustRespondNow() {
@@ -452,7 +531,8 @@ func (m *onlineMatchModel) handleOnlineChatCommand(input string) (bool, error) {
 			if err != nil {
 				return true, err
 			}
-			m.chatLog = append(m.chatLog, fmt.Sprintf("[host] convite de reposição slot %d: %s", slot, key))
+			m.replacementKey = key
+			m.chatLog = append(m.chatLog, fmt.Sprintf(tr("online_replacement_invite_format"), slot, key))
 			return true, nil
 		}
 		return true, m.cli.RequestReplacementInvite(target)
@@ -466,8 +546,14 @@ func (m *onlineMatchModel) syncProvisionalCPUs() bool {
 		return false
 	}
 	connected := m.host.ConnectedSeats()
+	slots := m.host.Slots()
 	changed := false
 	for i := range m.snapshot.Players {
+		if i < len(slots) && strings.TrimSpace(slots[i]) != "" {
+			if m.game.SetPlayerName(m.snapshot.Players[i].ID, slots[i]) {
+				changed = true
+			}
+		}
 		if i == 0 {
 			continue
 		}
@@ -495,8 +581,12 @@ func (m *onlineMatchModel) syncProvisionalCPUs() bool {
 	return changed
 }
 
-func hostCPUStepCmd(game *truco.Game, host *netp2p.HostSession, localSeat int) tea.Cmd {
-	return tea.Tick(850*time.Millisecond, func(time.Time) tea.Msg {
+func hostCPUStepCmd(game *truco.Game, host *netp2p.HostSession, localSeat int, notBefore time.Time) tea.Cmd {
+	delay := 150 * time.Millisecond
+	if until := time.Until(notBefore); until > delay {
+		delay = until
+	}
+	return tea.Tick(delay, func(time.Time) tea.Msg {
 		if game == nil || host == nil {
 			return hostCPUStepMsg{}
 		}
@@ -508,7 +598,7 @@ func hostCPUStepCmd(game *truco.Game, host *netp2p.HostSession, localSeat int) t
 		if !isCPU || pid == 0 {
 			return hostCPUStepMsg{}
 		}
-		act := truco.DecideCPUAction(game, pid)
+		act := truco.DecideCPUActionCpp(game, pid)
 		if err := applyCPUActionToGame(game, pid, act); err != nil {
 			return hostCPUStepMsg{err: err}
 		}
@@ -526,10 +616,11 @@ func (m *onlineMatchModel) applyKeyAction(key string) error {
 	}
 
 	if m.mode == onlineModeHost {
+		prev := m.snapshot
 		switch key {
 		case "v":
 			if !m.canFaceDownNow() {
-				return errors.New("carta virada indisponível agora")
+				return errors.New(tr("facedown_unavailable"))
 			}
 			m.faceDownMode = !m.faceDownMode
 			return nil
@@ -560,6 +651,10 @@ func (m *onlineMatchModel) applyKeyAction(key string) error {
 		}
 		pushSnapshotsToClients(m.host, m.game)
 		m.snapshot = m.game.Snapshot(m.localPlayerIdx)
+		m.updateCPUPace(prev, m.snapshot)
+		if author, question, ok := truco.GenerateCPUQuestion(m.game, m.localPlayerIdx, localeCode()); ok {
+			m.chatLog = appendChatLine(m.chatLog, author, question)
+		}
 		return nil
 	}
 
@@ -567,7 +662,7 @@ func (m *onlineMatchModel) applyKeyAction(key string) error {
 		switch key {
 		case "v":
 			if !m.canFaceDownNow() {
-				return errors.New("carta virada indisponível agora")
+				return errors.New(tr("facedown_unavailable"))
 			}
 			m.faceDownMode = !m.faceDownMode
 			return nil
@@ -631,23 +726,23 @@ func firstNonZero(values ...int) int {
 func attemptClientFailoverCmd(cli *netp2p.ClientSession) tea.Cmd {
 	return func() tea.Msg {
 		if cli == nil {
-			return clientFailoverMsg{err: fmt.Errorf("sessão cliente ausente para failover")}
+			return clientFailoverMsg{err: errors.New(tr("online_failover_missing_session"))}
 		}
 		fs := cli.FailoverState()
 		if !fs.Ready {
-			return clientFailoverMsg{err: fmt.Errorf("estado insuficiente para failover automático")}
+			return clientFailoverMsg{err: errors.New(tr("online_failover_missing_state"))}
 		}
 		targetSeat := selectFailoverSeat(fs)
 		if targetSeat < 0 {
-			return clientFailoverMsg{err: fmt.Errorf("não foi possível eleger novo host")}
+			return clientFailoverMsg{err: errors.New(tr("online_failover_no_candidate"))}
 		}
 		inv := fs.Invite
 		hostAddr := strings.TrimSpace(fs.PeerHosts[targetSeat])
 		switch strings.TrimSpace(inv.Transport) {
 		case netp2p.TransportRelayQUICV2:
-			inv.RelayAuthorityPeer = fs.RouteHint
+			inv.RelayAuthorityPeer = firstNonEmpty(hostAddr, fs.RouteHint)
 		case netp2p.TransportTailnetTSNetV1:
-			inv.TailnetAuthorityNode = firstNonEmpty(fs.RouteHint, hostAddr, fs.Relay.TailnetAuthority)
+			inv.TailnetAuthorityNode = firstNonEmpty(hostAddr, fs.RouteHint, fs.Relay.TailnetAuthority)
 			if fs.Relay.TailnetServicePort > 0 {
 				inv.TailnetServicePort = fs.Relay.TailnetServicePort
 			}
@@ -656,7 +751,7 @@ func attemptClientFailoverCmd(cli *netp2p.ClientSession) tea.Cmd {
 			}
 		default:
 			if hostAddr == "" {
-				return clientFailoverMsg{err: fmt.Errorf("endereço do host eleito indisponível")}
+				return clientFailoverMsg{err: errors.New(tr("online_failover_no_addr"))}
 			}
 			addr := net.JoinHostPort(hostAddr, strconv.Itoa(fs.HandoffPort))
 			inv.Addr = addr
@@ -725,7 +820,20 @@ func attemptClientFailoverCmd(cli *netp2p.ClientSession) tea.Cmd {
 
 		var lastErr error
 		for attempt := 1; attempt <= 16; attempt++ {
-			newCli, err := netp2p.RejoinSession(inv, fs.Name, fs.DesiredRole, fs.SessionID, 1)
+			var newCli *netp2p.ClientSession
+			var err error
+			if inv.Transport == netp2p.TransportRelayQUICV2 || inv.Transport == netp2p.TransportTailnetTSNetV1 {
+				rs := fs.Relay
+				if inv.RelayAuthorityPeer != "" {
+					rs.AuthorityPeer = inv.RelayAuthorityPeer
+				}
+				if inv.TailnetAuthorityNode != "" {
+					rs.TailnetAuthority = inv.TailnetAuthorityNode
+				}
+				newCli, err = netp2p.RejoinSession(inv, fs.Name, fs.DesiredRole, fs.SessionID, 1, rs)
+			} else {
+				newCli, err = netp2p.RejoinSession(inv, fs.Name, fs.DesiredRole, fs.SessionID, 1)
+			}
 			if err == nil {
 				return clientFailoverMsg{
 					cli:  newCli,
@@ -733,36 +841,54 @@ func attemptClientFailoverCmd(cli *netp2p.ClientSession) tea.Cmd {
 				}
 			}
 			lastErr = err
-			time.Sleep(time.Duration(minInt(attempt, 6)) * 300 * time.Millisecond)
+			if attempt < 16 {
+				time.Sleep(time.Duration(minInt(attempt, 6)) * 300 * time.Millisecond)
+			}
 		}
-		return clientFailoverMsg{err: fmt.Errorf("failover não concluiu reconexão: %w", lastErr)}
+		return clientFailoverMsg{err: fmt.Errorf(tr("online_failover_rejoin_failed"), lastErr)}
 	}
 }
 
 func waitHostActionCmd(host *netp2p.HostSession) tea.Cmd {
 	return func() tea.Msg {
-		a, ok := <-host.Actions()
-		return hostActionMsg{action: a, ok: ok}
+		select {
+		case <-host.Done():
+			return hostActionMsg{ok: false}
+		case a, ok := <-host.Actions():
+			return hostActionMsg{action: a, ok: ok}
+		}
 	}
 }
 
 func waitHostEventCmd(host *netp2p.HostSession) tea.Cmd {
 	return func() tea.Msg {
-		ev, ok := <-host.Events()
-		return hostEventMsg{text: ev, ok: ok}
+		select {
+		case <-host.Done():
+			return hostEventMsg{ok: false}
+		case ev, ok := <-host.Events():
+			return hostEventMsg{text: ev, ok: ok}
+		}
 	}
 }
 
 func waitClientStateCmd(cli *netp2p.ClientSession) tea.Cmd {
 	return func() tea.Msg {
-		st, ok := <-cli.StateUpdates()
-		return clientStateMsg{snapshot: st, ok: ok}
+		select {
+		case <-cli.Done():
+			return clientStateMsg{ok: false}
+		case st, ok := <-cli.StateUpdates():
+			return clientStateMsg{snapshot: st, ok: ok}
+		}
 	}
 }
 
 func waitClientEventCmd(cli *netp2p.ClientSession) tea.Cmd {
 	return func() tea.Msg {
-		ev, ok := <-cli.Events()
-		return clientEventMsg{text: ev, ok: ok}
+		select {
+		case <-cli.Done():
+			return clientEventMsg{ok: false}
+		case ev, ok := <-cli.Events():
+			return clientEventMsg{text: ev, ok: ok}
+		}
 	}
 }

@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,9 +37,17 @@ type App struct {
 	pumpDone     chan struct{}
 }
 
+func resolveDesktopAppDataDir() string {
+	dir, err := os.UserConfigDir()
+	if err != nil || strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	return filepath.Join(dir, "Truco")
+}
+
 func NewApp() *App {
 	return &App{
-		runtime:      appcore.NewRuntime(),
+		runtime:      appcore.NewRuntimeWithConfig(appcore.RuntimeConfig{AppDataDir: resolveDesktopAppDataDir()}),
 		pumpInterval: defaultPumpInterval,
 	}
 }
@@ -77,7 +87,8 @@ func (a *App) DispatchIntentJSON(intentJSON string) *appcore.AppError {
 		return &appcore.AppError{Code: "invalid_json", Message: err.Error()}
 	}
 	if err := a.runtime.DispatchIntent(intent); err != nil {
-		return &appcore.AppError{Code: "dispatch_failed", Message: err.Error()}
+		a.emitRuntimeUpdate(true)
+		return a.runtimeAppError(err)
 	}
 	a.emitRuntimeUpdate(true)
 	return nil
@@ -225,10 +236,22 @@ func (a *App) dispatch(kind string, payload any) *appcore.AppError {
 		raw = b
 	}
 	if err := a.runtime.DispatchIntent(appcore.AppIntent{Kind: kind, Payload: raw}); err != nil {
-		return &appcore.AppError{Code: "dispatch_failed", Message: err.Error()}
+		a.emitRuntimeUpdate(true)
+		return a.runtimeAppError(err)
 	}
 	a.emitRuntimeUpdate(true)
 	return nil
+}
+
+func (a *App) runtimeAppError(err error) *appcore.AppError {
+	code := "dispatch_failed"
+	if a.runtime != nil {
+		bundle := a.runtime.SnapshotBundle()
+		if bundle.Connection.LastError != nil && strings.TrimSpace(bundle.Connection.LastError.Code) != "" {
+			code = bundle.Connection.LastError.Code
+		}
+	}
+	return &appcore.AppError{Code: code, Message: err.Error()}
 }
 
 func (a *App) emitRuntimeUpdate(force bool) bool {

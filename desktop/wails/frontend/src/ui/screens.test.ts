@@ -413,6 +413,73 @@ test("renderGameScreen dispute banner shows explicit A, T, R keycaps and hides r
   assert.doesNotMatch(html12, /data-form-id="raise"/);
 });
 
+test("renderGameScreen renders Mao de Onze decision, 4P partner reveal, Mao de Ferro blind backs, and partner Q&A", () => {
+  const bundle = baseBundle("offline_match");
+  bundle.match = fourPlayerMatch();
+  bundle.match.CurrentHand.IsMaoDeOnze = true;
+  bundle.match.CurrentHand.MaoDeOnzeTeam = 0;
+  bundle.match.CurrentHand.MaoDeOnzePending = true;
+  bundle.ui.actions.must_respond = true;
+  bundle.ui.actions.can_accept = true;
+  bundle.ui.actions.can_refuse = true;
+
+  const htmlMao11 = renderGameScreen({
+    bundle,
+    panelTab: "chat",
+    events: [],
+    isOnlineMode: false,
+    t,
+    escapeHtml,
+    busyAttr,
+    buttonLabel,
+    renderMetric,
+    renderEventFeed,
+    renderCard,
+    protocolLabel,
+    cardLabel,
+    playerName,
+    teamScore,
+    localTeam,
+    nextStake,
+    raiseLabel,
+    lastTrickCopy,
+    seatPositions: (match, _bundle) => seatPositions(match),
+  });
+  assert.match(htmlMao11, /game10-mao11-banner/);
+  assert.match(htmlMao11, /mao11_play_btn/);
+  assert.match(htmlMao11, /5-Espadas/);
+  assert.match(htmlMao11, /partner-quick-replies/);
+
+  bundle.match.CurrentHand.MaoDeOnzePending = false;
+  bundle.match.CurrentHand.IsMaoDeFerro = true;
+  bundle.ui.actions.must_respond = false;
+  const htmlFerro = renderGameScreen({
+    bundle,
+    panelTab: "network",
+    events: [{ kind: "replacement_invite", sequence: 9, timestamp: "2026-01-01T00:00:00Z", payload: { invite_key: "REPL-9999" } }],
+    isOnlineMode: true,
+    t,
+    escapeHtml,
+    busyAttr,
+    buttonLabel,
+    renderMetric,
+    renderEventFeed,
+    renderCard,
+    protocolLabel,
+    cardLabel,
+    playerName,
+    teamScore,
+    localTeam,
+    nextStake,
+    raiseLabel,
+    lastTrickCopy,
+    seatPositions: (match, _bundle) => seatPositions(match),
+  });
+  assert.match(htmlFerro, /game10-mao-ferro-banner/);
+  assert.match(htmlFerro, /card-back regular/);
+  assert.match(htmlFerro, /REPL-9999/);
+});
+
 function baseBundle(mode: SnapshotBundle["mode"]): SnapshotBundle {
   return {
     versions: { core_api_version: 1, protocol_version: 2, snapshot_schema_version: 2 },

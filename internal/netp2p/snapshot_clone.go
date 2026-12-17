@@ -99,9 +99,21 @@ func trimSnapshotForWire(in truco.Snapshot, maxPayload int) truco.Snapshot {
 
 	// Fallback: remove histórico textual e detalhes transitórios de rodada.
 	snap.Logs = nil
+	if snapshotWireSize(snap) <= maxPayload {
+		return snap
+	}
 	snap.CurrentHand.RoundCards = nil
 	snap.CurrentHand.TrickResults = nil
 	snap.CurrentHand.TrickWins = nil
+	if snapshotWireSize(snap) <= maxPayload {
+		return snap
+	}
+	snap.LastTrickCards = nil
+	snap.TrickPiles = nil
+	if snapshotWireSize(snap) <= maxPayload {
+		return snap
+	}
+	snap.LastHandAudit = nil
 	return snap
 }
 
@@ -113,26 +125,11 @@ func trimSnapshotForFailover(in truco.Snapshot) truco.Snapshot {
 	for i := range snap.Players {
 		snap.Players[i].Hand = nil
 	}
-	for i := range snap.CurrentHand.RoundCards {
-		if snap.CurrentHand.RoundCards[i].FaceDown {
-			snap.CurrentHand.RoundCards[i].Card = truco.Card{}
-		}
-	}
-	for i := range snap.LastTrickCards {
-		if snap.LastTrickCards[i].FaceDown {
-			snap.LastTrickCards[i].Card = truco.Card{}
-		}
-	}
-	for i := range snap.TrickPiles {
-		for j := range snap.TrickPiles[i].Cards {
-			if snap.TrickPiles[i].Cards[j].FaceDown {
-				snap.TrickPiles[i].Cards[j].Card = truco.Card{}
-			}
-		}
-	}
-	if snap.HandAudit != nil && !snap.CurrentHand.Finished {
-		snap.HandAudit.Reveal = nil
-	}
+	snap.CurrentHand.RoundCards = nil
+	snap.LastTrickCards = nil
+	snap.TrickPiles = nil
+	snap.HandAudit = nil
+	snap.LastHandAudit = nil
 	snap.Logs = nil
 	snap.CurrentPlayerIdx = -1
 	return snap
@@ -178,6 +175,9 @@ func RotateFailoverSnapshot(in truco.Snapshot, pivot int) (truco.Snapshot, error
 	if n != 2 && n != 4 {
 		return truco.Snapshot{}, errors.New("snapshot inválido para rotação")
 	}
+	if len(in.Players) < n {
+		return truco.Snapshot{}, errors.New("snapshot inválido: jogadores insuficientes")
+	}
 	if pivot < 0 || pivot >= n {
 		return truco.Snapshot{}, errors.New("pivot inválido para rotação")
 	}
@@ -187,7 +187,14 @@ func RotateFailoverSnapshot(in truco.Snapshot, pivot int) (truco.Snapshot, error
 		oldSeat := unrotateSeat(newSeat, pivot, n)
 		out.Players[newSeat] = in.Players[oldSeat]
 		out.Players[newSeat].ID = newSeat
+		if in.Players[oldSeat].Hand != nil {
+			out.Players[newSeat].Hand = append([]truco.Card(nil), in.Players[oldSeat].Hand...)
+		} else {
+			out.Players[newSeat].Hand = nil
+		}
 	}
+	out.HandAudit = nil
+	out.LastHandAudit = nil
 
 	remapPlayer := func(pid int) int {
 		if pid < 0 || pid >= n {
@@ -228,6 +235,5 @@ func RotateFailoverSnapshot(in truco.Snapshot, pivot int) (truco.Snapshot, error
 	if in.CurrentPlayerIdx >= 0 {
 		out.CurrentPlayerIdx = rotateSeat(in.CurrentPlayerIdx, pivot, n)
 	}
-	out.LastTrickWinner = remapPlayer(in.LastTrickWinner)
 	return out, nil
 }

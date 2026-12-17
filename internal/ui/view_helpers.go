@@ -20,6 +20,12 @@ func (m UIModel) renderStatusLine(width int) string {
 
 func (m UIModel) buildStatusLead() string {
 	s := m.snapshot
+	if len(s.Players) == 0 {
+		if m.err != nil {
+			return m.renderAlert(tr("error_prefix") + m.err.Error())
+		}
+		return ""
+	}
 	localIdx := 0
 	if s.CurrentPlayerIdx >= 0 {
 		localIdx = s.CurrentPlayerIdx
@@ -39,7 +45,14 @@ func (m UIModel) buildStatusLead() string {
 			tr("status_match_over_format"), s.WinnerTeam+1))
 	}
 
-	if s.PendingRaiseFor == s.Players[localIdx].Team {
+	if s.CurrentHand.MaoDeOnzePending {
+		if s.CurrentHand.MaoDeOnzeTeam == localTeam {
+			return m.renderAlert(tr("status_mao_de_onze_respond_format"))
+		}
+		return m.renderAlert(fmt.Sprintf(tr("status_mao_de_onze_wait_format"), s.CurrentHand.MaoDeOnzeTeam+1))
+	}
+
+	if s.PendingRaiseFor == localTeam {
 		raiseTo := s.PendingRaiseTo
 		if raiseTo == 0 {
 			raiseTo = nextStakeUI(s.CurrentHand.Stake)
@@ -74,8 +87,11 @@ func (m UIModel) buildStatusLead() string {
 		))
 	}
 
-	turnName := s.Players[s.CurrentHand.Turn].Name
+	turnName := safePlayerName(s.Players, s.CurrentHand.Turn)
 	turnInfo := fmt.Sprintf(tr("status_turn_format"), turnName)
+	if s.CurrentHand.IsMaoDeFerro {
+		turnInfo = tr("status_mao_de_ferro") + "  │  " + turnInfo
+	}
 
 	provisional := make([]string, 0, len(s.Players))
 	for _, p := range s.Players {
@@ -351,7 +367,7 @@ func (m UIModel) renderRoleLane(width int) string {
 		localIdx = 0
 	}
 	localID := m.snapshot.Players[localIdx].ID
-	roles := deriveSeatRoles(m.snapshot, localIdx, m.isOnline)
+	roles := deriveSeatRoles(m.snapshot, localIdx, m.isOnline, m.hostSeat)
 	localInfo := roles[localID]
 	badges := m.roleBadgeLabels(localInfo)
 	if len(badges) == 0 {
@@ -376,7 +392,7 @@ func (m UIModel) renderRoleLane(width int) string {
 		))
 	}
 	if m.isOnline {
-		extras = append(extras, chipStyle.Render(fmt.Sprintf("%s %s", tr("role_lane_host_prefix"), safePlayerName(m.snapshot.Players, 0))))
+		extras = append(extras, chipStyle.Render(fmt.Sprintf("%s %s", tr("role_lane_host_prefix"), safePlayerName(m.snapshot.Players, m.hostSeat))))
 	}
 	provisional := make([]string, 0, len(m.snapshot.Players))
 	for _, p := range m.snapshot.Players {
@@ -581,7 +597,7 @@ func (m UIModel) renderTrickPilesInline(playerID int) string {
 	if len(matched) == 0 {
 		return ""
 	}
-	title := lipgloss.NewStyle().Foreground(lgYellow).Bold(true).Render("MONTE:")
+	title := lipgloss.NewStyle().Foreground(lgYellow).Bold(true).Render(tr("trick_pile_label"))
 	stacks := make([]string, 0, len(matched))
 	for range matched {
 		stacks = append(stacks, miniBackCompact.Render("◇◇"))
@@ -594,7 +610,7 @@ func (m UIModel) renderTrickPilesShort(playerID int, maxW int) string {
 	if len(matched) == 0 {
 		return ""
 	}
-	short := fmt.Sprintf("MONTE×%d", len(matched))
+	short := fmt.Sprintf(tr("trick_pile_short_format"), len(matched))
 	if lipgloss.Width(short) > maxW {
 		short = fmt.Sprintf("M×%d", len(matched))
 	}

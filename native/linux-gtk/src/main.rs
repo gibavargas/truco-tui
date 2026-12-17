@@ -20,9 +20,18 @@ use intents::{
 use models::{ActionSnapshot, AppEvent, GameSnapshot, SnapshotBundle};
 use truco_core::TrucoCore;
 
+#[derive(Clone)]
+struct MatchOverlayWidgets {
+    logs_box: gtk::Box,
+    chat_panel: gtk::Box,
+    chat_list: gtk::ListBox,
+    quick_replies_box: gtk::Box,
+}
+
 struct AppState {
     pub core: Option<TrucoCore>,
     pub window: window::TrucoWindow,
+    pub match_widgets: MatchOverlayWidgets,
     pub last_snapshot_str: String,
     pub current_invite_key: Option<String>,
     pub locale: Locale,
@@ -41,15 +50,69 @@ fn main() {
         let window = window::TrucoWindow::new(app);
         let locale = Locale::PtBr;
         let core = TrucoCore::new();
+
+        let logs_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let chat_panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let chat_title = gtk::Label::new(Some(text(locale, "match-chat-title")));
+        chat_title.add_css_class("section-title");
+        chat_title.set_halign(gtk::Align::Start);
+        let chat_list = gtk::ListBox::new();
+        chat_list.set_selection_mode(gtk::SelectionMode::None);
+        let chat_scroll = gtk::ScrolledWindow::builder()
+            .child(&chat_list)
+            .min_content_height(90)
+            .max_content_height(130)
+            .min_content_width(220)
+            .build();
+        let quick_replies_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        quick_replies_box.set_halign(gtk::Align::Start);
+        let chat_entry_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let match_chat_entry = gtk::Entry::new();
+        match_chat_entry.set_hexpand(true);
+        match_chat_entry.set_placeholder_text(Some(text(locale, "chat-placeholder")));
+        let match_chat_send = gtk::Button::with_label(text(locale, "send"));
+        match_chat_send.add_css_class("pill-button");
+        chat_entry_row.append(&match_chat_entry);
+        chat_entry_row.append(&match_chat_send);
+        chat_panel.append(&chat_title);
+        chat_panel.append(&chat_scroll);
+        chat_panel.append(&quick_replies_box);
+        chat_panel.append(&chat_entry_row);
+        chat_panel.set_visible(false);
+
+        window.log_box().append(&logs_box);
+        window.log_box().append(&chat_panel);
+
+        let match_widgets = MatchOverlayWidgets {
+            logs_box,
+            chat_panel,
+            chat_list,
+            quick_replies_box,
+        };
+
         let state = Rc::new(RefCell::new(AppState {
             core: core.clone().ok(),
             window: window.clone(),
+            match_widgets,
             last_snapshot_str: String::new(),
             current_invite_key: None,
             locale,
             last_actions: None,
             last_pending_raise_to: 0,
         }));
+
+        {
+            let entry_click = match_chat_entry.clone();
+            let state_click = state.clone();
+            match_chat_send.connect_clicked(move |_| {
+                send_chat_from_entry(&state_click, &entry_click);
+            });
+            let entry_enter = match_chat_entry.clone();
+            let state_enter = state.clone();
+            match_chat_entry.connect_activate(move |_| {
+                send_chat_from_entry(&state_enter, &entry_enter);
+            });
+        }
 
         apply_locale(&window, locale);
         connect_shell_actions(&state);
@@ -107,23 +170,30 @@ fn connect_shell_actions(state: &Rc<RefCell<AppState>>) {
         ) {
             return glib::Propagation::Proceed;
         }
-        let state_ref = key_state.borrow();
-        if let Some(focused) = gtk::prelude::GtkWindowExt::focus(&state_ref.window) {
-            if focused.is::<gtk::Editable>() || focused.is::<gtk::Text>() {
-                return glib::Propagation::Proceed;
+        let (win_clone, core_opt, actions_opt, pending_raise_to, locale) = {
+            let state_ref = key_state.borrow();
+            if let Some(focused) = gtk::prelude::GtkWindowExt::focus(&state_ref.window) {
+                if focused.is::<gtk::Editable>() || focused.is::<gtk::Text>() {
+                    return glib::Propagation::Proceed;
+                }
             }
-        }
-        let (Some(core), Some(actions)) =
-            (state_ref.core.as_ref(), state_ref.last_actions.as_ref())
-        else {
+            (
+                state_ref.window.clone(),
+                state_ref.core.clone(),
+                state_ref.last_actions.clone(),
+                state_ref.last_pending_raise_to,
+                state_ref.locale,
+            )
+        };
+        let (Some(core), Some(actions)) = (core_opt.as_ref(), actions_opt.as_ref()) else {
             return glib::Propagation::Proceed;
         };
         let Some(ch) = keyval.to_unicode().map(|c| c.to_ascii_lowercase()) else {
             return glib::Propagation::Proceed;
         };
-        let action = resolve_truco_hotkey(ch, actions, state_ref.last_pending_raise_to);
+        let action = resolve_truco_hotkey(ch, actions, pending_raise_to);
         if let Some(act) = action {
-            dispatch_game_action(core, act, None);
+            dispatch_game_action(&win_clone, core, locale, act, None);
             return glib::Propagation::Stop;
         }
         glib::Propagation::Proceed
@@ -299,6 +369,7 @@ fn connect_primary_actions(state: &Rc<RefCell<AppState>>) {
         let intent = AppIntent::without_payload("close_session");
         dispatch_serialized(&mut state_ref, &intent, None);
         clear_listbox(&state_ref.window.list_chat());
+        clear_listbox(&state_ref.match_widgets.chat_list);
     });
 
     let leave_match_state = state.clone();
@@ -313,6 +384,7 @@ fn connect_primary_actions(state: &Rc<RefCell<AppState>>) {
             .main_stack()
             .set_visible_child_name("lobby");
         clear_listbox(&state_ref.window.list_chat());
+        clear_listbox(&state_ref.match_widgets.chat_list);
     });
 
     let chat_state = state.clone();
@@ -326,30 +398,29 @@ fn connect_primary_actions(state: &Rc<RefCell<AppState>>) {
 
     let join_enter_state = state.clone();
     window.entry_invite_key().connect_activate(move |_| {
-        join_enter_state
-            .borrow()
-            .window
-            .btn_join_online()
-            .emit_clicked();
+        let btn = join_enter_state.borrow().window.btn_join_online();
+        btn.emit_clicked();
     });
 
     let host_enter_state = state.clone();
     window.entry_relay_url().connect_activate(move |_| {
-        host_enter_state
-            .borrow()
-            .window
-            .btn_host_online()
-            .emit_clicked();
+        let btn = host_enter_state.borrow().window.btn_host_online();
+        btn.emit_clicked();
     });
 
     let back_state = state.clone();
     window.btn_back_lobby().connect_clicked(move |_| {
-        let state_ref = back_state.borrow();
+        let mut state_ref = back_state.borrow_mut();
+        let intent = AppIntent::without_payload("close_session");
+        dispatch_serialized(&mut state_ref, &intent, None);
         state_ref.window.game_over_overlay().set_visible(false);
+        state_ref.window.trick_end_overlay().set_visible(false);
         state_ref
             .window
             .main_stack()
             .set_visible_child_name("lobby");
+        clear_listbox(&state_ref.window.list_chat());
+        clear_listbox(&state_ref.match_widgets.chat_list);
     });
 }
 
@@ -361,15 +432,18 @@ fn bind_poll_loop(state: &Rc<RefCell<AppState>>) {
             return glib::ControlFlow::Continue;
         };
 
-        match core.poll_event() {
-            Ok(Some(event_str)) => {
-                if let Ok(ev) = serde_json::from_str::<AppEvent>(&event_str) {
-                    process_event(&mut app, &ev);
+        for _ in 0..64 {
+            match core.poll_event() {
+                Ok(Some(event_str)) => {
+                    if let Ok(ev) = serde_json::from_str::<AppEvent>(&event_str) {
+                        process_event(&mut app, &ev);
+                    }
                 }
-            }
-            Ok(None) => {}
-            Err(err) => {
-                show_banner(&app.window, &err.to_string());
+                Ok(None) => break,
+                Err(err) => {
+                    show_banner(&app.window, &err.to_string());
+                    break;
+                }
             }
         }
 
@@ -387,10 +461,16 @@ fn bind_poll_loop(state: &Rc<RefCell<AppState>>) {
                             .as_ref()
                             .and_then(|lobby| lobby.invite_key.clone());
                         if let Some(conn) = bundle.connection.as_ref() {
-                            if let Some(err) =
-                                conn.last_error.as_ref().and_then(|e| e.message.as_deref())
-                            {
-                                show_banner(&app.window, err);
+                            if let Some(err_obj) = conn.last_error.as_ref() {
+                                if let Some(msg) = err_obj.message.as_deref().filter(|m| !m.is_empty()) {
+                                    let formatted = err_obj
+                                        .code
+                                        .as_deref()
+                                        .filter(|c| !c.is_empty())
+                                        .map(|c| format!("{c}: {msg}"))
+                                        .unwrap_or_else(|| msg.to_string());
+                                    show_banner(&app.window, &formatted);
+                                }
                             }
                         }
                         app.last_actions = bundle.ui.as_ref().and_then(|ui| ui.actions.clone());
@@ -399,7 +479,8 @@ fn bind_poll_loop(state: &Rc<RefCell<AppState>>) {
                             .as_ref()
                             .and_then(|g| g.pending_raise_to)
                             .unwrap_or(0);
-                        update_ui(&app.window, &bundle, &core, app.locale);
+                        let match_widgets = app.match_widgets.clone();
+                        update_ui(&app.window, &match_widgets, &bundle, &core, app.locale);
                     }
                 }
             }
@@ -412,8 +493,13 @@ fn bind_poll_loop(state: &Rc<RefCell<AppState>>) {
 }
 
 fn send_chat(state: &Rc<RefCell<AppState>>) {
+    let entry = state.borrow().window.entry_chat();
+    send_chat_from_entry(state, &entry);
+}
+
+fn send_chat_from_entry(state: &Rc<RefCell<AppState>>, entry: &gtk::Entry) {
     let mut app = state.borrow_mut();
-    let text_value = app.window.entry_chat().text().to_string();
+    let text_value = entry.text().to_string();
     if text_value.trim().is_empty() {
         return;
     }
@@ -423,21 +509,26 @@ fn send_chat(state: &Rc<RefCell<AppState>>) {
             text: text_value.trim(),
         },
     );
-    dispatch_serialized(&mut app, &intent, None);
-    app.window.entry_chat().set_text("");
+    if dispatch_serialized(&mut app, &intent, None) {
+        entry.set_text("");
+    }
 }
 
-fn dispatch_serialized<T>(state: &mut AppState, intent: &AppIntent<T>, fallback_error: Option<&str>)
+fn dispatch_serialized<T>(
+    state: &mut AppState,
+    intent: &AppIntent<T>,
+    fallback_error: Option<&str>,
+) -> bool
 where
     T: serde::Serialize,
 {
     let Some(json) = to_json(intent) else {
         show_banner(&state.window, text(state.locale, "serialize-error"));
-        return;
+        return false;
     };
     let Some(core) = state.core.clone() else {
         show_banner(&state.window, text(state.locale, "missing-core"));
-        return;
+        return false;
     };
     match core.dispatch(&json) {
         Ok(Some(response)) => {
@@ -446,9 +537,11 @@ where
                 .unwrap_or(response);
             show_banner(&state.window, &message);
             set_status(&state.window, &message);
+            false
         }
         Ok(None) => {
             hide_banner(&state.window);
+            true
         }
         Err(err) => {
             let message = fallback_error
@@ -456,24 +549,33 @@ where
                 .unwrap_or_else(|| err.to_string());
             show_banner(&state.window, &message);
             set_status(&state.window, &message);
+            false
         }
     }
 }
 
 fn process_event(app: &mut AppState, ev: &AppEvent) {
     if let Some(text_value) = event_text(ev, app.locale) {
-        let lbl = gtk::Label::new(Some(&text_value));
-        lbl.set_halign(gtk::Align::Start);
-        lbl.set_wrap(true);
-        lbl.set_xalign(0.0);
-        lbl.set_selectable(ev.kind == "replacement_invite");
-        lbl.add_css_class(match ev.kind.as_str() {
+        let css_class = match ev.kind.as_str() {
             "error" => "event-error",
-            "system" | "replacement_invite" => "event-system",
+            "system" | "replacement_invite" | "failover_promoted" | "failover_rejoined" => {
+                "event-system"
+            }
             _ => "event-chat",
-        });
-        app.window.list_chat().append(&lbl);
-        if matches!(ev.kind.as_str(), "error" | "system" | "replacement_invite") {
+        };
+        for target_list in [&app.window.list_chat(), &app.match_widgets.chat_list] {
+            let lbl = gtk::Label::new(Some(&text_value));
+            lbl.set_halign(gtk::Align::Start);
+            lbl.set_wrap(true);
+            lbl.set_xalign(0.0);
+            lbl.set_selectable(ev.kind == "replacement_invite");
+            lbl.add_css_class(css_class);
+            target_list.append(&lbl);
+        }
+        if matches!(
+            ev.kind.as_str(),
+            "error" | "system" | "replacement_invite" | "failover_promoted" | "failover_rejoined"
+        ) {
             push_toast(&app.window, &text_value);
         }
         if let Some(adj) = app
@@ -699,12 +801,20 @@ fn parse_runtime_error(response: &str) -> Option<String> {
     Some(message)
 }
 
-fn dispatch_game_action(core: &TrucoCore, action: &'static str, card_index: Option<usize>) {
-    dispatch_game_action_with_options(core, action, card_index, false);
+fn dispatch_game_action(
+    window: &window::TrucoWindow,
+    core: &TrucoCore,
+    locale: Locale,
+    action: &'static str,
+    card_index: Option<usize>,
+) {
+    dispatch_game_action_with_options(window, core, locale, action, card_index, false);
 }
 
 fn dispatch_game_action_with_options(
+    window: &window::TrucoWindow,
     core: &TrucoCore,
+    locale: Locale,
     action: &'static str,
     card_index: Option<usize>,
     face_down: bool,
@@ -719,20 +829,38 @@ fn dispatch_game_action_with_options(
     );
     if let Some(json) = to_json(&intent) {
         match core.dispatch(&json) {
-            Ok(Some(err_json)) => eprintln!("game action failed: {err_json}"),
-            Ok(None) => {}
-            Err(err) => eprintln!("game action failed: {err}"),
+            Ok(Some(err_json)) => {
+                let message = parse_runtime_error(&err_json)
+                    .unwrap_or_else(|| text(locale, "connection-error").to_string());
+                show_banner(window, &message);
+                set_status(window, &message);
+            }
+            Ok(None) => {
+                hide_banner(window);
+            }
+            Err(err) => {
+                show_banner(window, &err.to_string());
+            }
         }
     }
 }
 
-fn dispatch_new_hand(core: &TrucoCore) {
+fn dispatch_new_hand(window: &window::TrucoWindow, core: &TrucoCore, locale: Locale) {
     let intent = AppIntent::without_payload("new_hand");
     if let Some(json) = to_json(&intent) {
         match core.dispatch(&json) {
-            Ok(Some(err_json)) => eprintln!("new hand failed: {err_json}"),
-            Ok(None) => {}
-            Err(err) => eprintln!("new hand failed: {err}"),
+            Ok(Some(err_json)) => {
+                let message = parse_runtime_error(&err_json)
+                    .unwrap_or_else(|| text(locale, "connection-error").to_string());
+                show_banner(window, &message);
+                set_status(window, &message);
+            }
+            Ok(None) => {
+                hide_banner(window);
+            }
+            Err(err) => {
+                show_banner(window, &err.to_string());
+            }
         }
     }
 }
@@ -781,12 +909,26 @@ fn event_text(ev: &AppEvent, locale: Locale) -> Option<String> {
                 .unwrap_or("");
             Some(format!("[{stamp}] {author}: {msg}"))
         }
-        "system" | "error" => ev
-            .payload
-            .as_ref()
-            .and_then(|p| p.get("text").or_else(|| p.get("message")))
-            .and_then(|t| t.as_str())
-            .map(|value| format!("[{stamp}] {value}")),
+        "system" | "error" => {
+            let code = ev
+                .payload
+                .as_ref()
+                .and_then(|p| p.get("code"))
+                .and_then(|c| c.as_str())
+                .filter(|c| !c.is_empty());
+            let body = ev
+                .payload
+                .as_ref()
+                .and_then(|p| p.get("text").or_else(|| p.get("message")))
+                .and_then(|t| t.as_str());
+            match (code, body) {
+                (Some(c), Some(b)) => Some(format!("[{stamp}] {c}: {b}")),
+                (_, Some(b)) => Some(format!("[{stamp}] {b}")),
+                _ => None,
+            }
+        }
+        "failover_promoted" => Some(format!("[{stamp}] {}", text(locale, "failover-promoted"))),
+        "failover_rejoined" => Some(format!("[{stamp}] {}", text(locale, "failover-rejoined"))),
         "replacement_invite" => ev
             .payload
             .as_ref()
@@ -977,6 +1119,7 @@ fn dispatch_inline_intent<T>(
 
 fn update_ui(
     window: &window::TrucoWindow,
+    match_widgets: &MatchOverlayWidgets,
     bundle: &SnapshotBundle,
     core: &TrucoCore,
     locale: Locale,
@@ -1005,12 +1148,27 @@ fn update_ui(
                 .as_ref()
                 .and_then(|ui| ui.lobby_slots.as_deref())
                 .unwrap_or(&[]);
-            update_game_ui(window, snap, actions, core, locale, mode, slots);
+            update_game_ui(
+                window,
+                match_widgets,
+                snap,
+                actions,
+                core,
+                locale,
+                mode,
+                slots,
+            );
         }
     } else if mode == "host_lobby" || mode == "client_lobby" {
+        window.game_over_overlay().set_visible(false);
+        window.trick_end_overlay().set_visible(false);
         window.main_stack().set_visible_child_name("online_lobby");
         update_lobby_ui(window, bundle, core, locale, mode);
     } else {
+        reset_last_scores();
+        window.game_over_overlay().set_visible(false);
+        window.trick_end_overlay().set_visible(false);
+        match_widgets.chat_panel.set_visible(false);
         window.main_stack().set_visible_child_name("lobby");
     }
 }
@@ -1259,8 +1417,17 @@ fn build_slot_row(seat_index: usize, display: &str, meta: &str) -> gtk::Box {
     row
 }
 
+thread_local! {
+    static LAST_SCORES: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+fn reset_last_scores() {
+    LAST_SCORES.with(|c| c.set((0, 0)));
+}
+
 fn update_game_ui(
     window: &window::TrucoWindow,
+    match_widgets: &MatchOverlayWidgets,
     snapshot: &GameSnapshot,
     actions: Option<&ActionSnapshot>,
     core: &TrucoCore,
@@ -1280,7 +1447,9 @@ fn update_game_ui(
             .map(|pl| pl.team)
             .unwrap_or(0)
     });
-    let n = snapshot.num_players.unwrap_or(2) as usize;
+    let opp_team = if my_team == 0 { 1 } else { 0 };
+    let n = snapshot.num_players.unwrap_or(2).max(2);
+    let is_online = mode == "host_match" || mode == "client_match";
 
     if snapshot.match_finished == Some(true) {
         window.game_over_overlay().set_visible(true);
@@ -1296,11 +1465,10 @@ fn update_game_ui(
     let hud_box = window.hud_box();
     clear_box(&hud_box);
 
-    let log_box = window.log_box();
-    clear_box(&log_box);
+    clear_box(&match_widgets.logs_box);
     if let Some(logs) = &snapshot.logs {
-        let recent = if logs.len() > 8 {
-            &logs[logs.len() - 8..]
+        let recent = if logs.len() > 6 {
+            &logs[logs.len() - 6..]
         } else {
             logs.as_slice()
         };
@@ -1308,19 +1476,55 @@ fn update_game_ui(
             let lbl = gtk::Label::new(Some(entry));
             lbl.add_css_class("log-entry");
             lbl.set_halign(gtk::Align::End);
-            log_box.append(&lbl);
+            lbl.set_wrap(true);
+            match_widgets.logs_box.append(&lbl);
+        }
+    }
+
+    let has_cpu_partner = n == 4
+        && snapshot
+            .players
+            .as_ref()
+            .map(|players| {
+                players
+                    .iter()
+                    .any(|p| p.id != local_idx && p.team == my_team && p.cpu == Some(true))
+            })
+            .unwrap_or(false);
+    match_widgets.chat_panel.set_visible(is_online || has_cpu_partner);
+    clear_box(&match_widgets.quick_replies_box);
+    if has_cpu_partner {
+        let chips: [&str; 4] = if locale == Locale::EnUs {
+            ["Got anything?", "I'm strong", "I'm weak", "Call truco"]
+        } else {
+            ["Tem algo?", "Tô forte", "Tô fraco", "Pede truco"]
+        };
+        for chip_msg in chips {
+            let btn = gtk::Button::with_label(chip_msg);
+            btn.add_css_class("pill-button");
+            let win_c = window.clone();
+            let core_c = core.clone();
+            let msg_owned = chip_msg.to_string();
+            btn.connect_clicked(move |_| {
+                let intent = AppIntent::with_payload(
+                    "send_chat",
+                    SendChatPayload { text: &msg_owned },
+                );
+                dispatch_inline_intent(&win_c, &core_c, locale, &intent, None, None);
+            });
+            match_widgets.quick_replies_box.append(&btn);
         }
     }
 
     let us = snapshot
         .match_points
         .as_ref()
-        .and_then(|p| p.get("0").copied())
+        .and_then(|p| p.get(&my_team.to_string()).copied())
         .unwrap_or(0);
     let them = snapshot
         .match_points
         .as_ref()
-        .and_then(|p| p.get("1").copied())
+        .and_then(|p| p.get(&opp_team.to_string()).copied())
         .unwrap_or(0);
     let stake = snapshot
         .current_hand
@@ -1331,11 +1535,9 @@ fn update_game_ui(
         .current_hand
         .as_ref()
         .and_then(|h| h.round)
-        .unwrap_or(1);
+        .unwrap_or(1)
+        .clamp(1, 3);
 
-    thread_local! {
-        static LAST_SCORES: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
-    }
     let (prev_us, prev_them) = LAST_SCORES.with(|c| {
         let prev = c.get();
         c.set((us, them));
@@ -1350,7 +1552,7 @@ fn update_game_ui(
     let stake_lbl = gtk::Label::new(None);
     stake_lbl.set_markup(&format!(
         "<span size='large'><b>{}</b></span>\n<span size='28000' color='#ffcc00'><b>{}</b></span>",
-        text(locale, "stake"),
+        glib::markup_escape_text(text(locale, "stake")),
         stake
     ));
     stake_lbl.set_justify(gtk::Justification::Center);
@@ -1407,7 +1609,7 @@ fn update_game_ui(
 
     if let Some(players) = &snapshot.players {
         let top_offset = if n == 4 { 2 } else { 1 };
-        let top_id = (local_idx + top_offset) % n as i32;
+        let top_id = (local_idx + top_offset).rem_euclid(n);
         if let Some(top) = players.iter().find(|p| p.id == top_id) {
             let top_piles = trick_piles_for_player(snapshot, top.id);
             render_opponent(
@@ -1423,7 +1625,7 @@ fn update_game_ui(
         }
 
         if n == 4 {
-            let right_id = (local_idx + 1) % 4;
+            let right_id = (local_idx + 1).rem_euclid(4);
             if let Some(right) = players.iter().find(|p| p.id == right_id) {
                 let right_piles = trick_piles_for_player(snapshot, right.id);
                 render_opponent(
@@ -1437,7 +1639,7 @@ fn update_game_ui(
                     locale,
                 );
             }
-            let left_id = (local_idx + 3) % 4;
+            let left_id = (local_idx + 3).rem_euclid(4);
             if let Some(left) = players.iter().find(|p| p.id == left_id) {
                 let left_piles = trick_piles_for_player(snapshot, left.id);
                 render_opponent(
@@ -1460,7 +1662,7 @@ fn update_game_ui(
         let vira_stack = gtk::Box::new(gtk::Orientation::Vertical, 8);
         vira_stack.append(&gtk::Label::new(Some(text(locale, "vira"))));
         if let Some(vira) = &hand.vira {
-            vira_stack.append(&create_card_widget(Some(vira)));
+            vira_stack.append(&create_card_widget(Some(vira), locale));
         }
         center_box.append(&vira_stack);
 
@@ -1478,7 +1680,16 @@ fn update_game_ui(
                     .map(|pl| pl.name.as_str())
                     .unwrap_or("?");
                 col.append(&gtk::Label::new(Some(pname)));
-                col.append(&create_card_widget(Some(&playing.card)));
+                let is_face_down =
+                    playing.face_down == Some(true) || playing.card.rank.is_empty();
+                let card_widget = if is_face_down {
+                    let hidden = create_card_widget(None, locale);
+                    hidden.set_tooltip_text(Some(text(locale, "face-down-card")));
+                    hidden
+                } else {
+                    create_card_widget(Some(&playing.card), locale)
+                };
+                col.append(&card_widget);
                 played_box.append(&col);
             }
         }
@@ -1489,7 +1700,10 @@ fn update_game_ui(
         if let Some(m) = &hand.manilha {
             let m_lbl = gtk::Label::new(None);
             m_lbl.set_size_request(86, 124);
-            m_lbl.set_markup(&format!("<span size='34000'><b>{m}</b></span>"));
+            m_lbl.set_markup(&format!(
+                "<span size='34000'><b>{}</b></span>",
+                glib::markup_escape_text(m)
+            ));
             m_lbl.add_css_class("manilha-area");
             m_lbl.add_css_class("manilha-glow");
             manilha_stack.append(&m_lbl);
@@ -1504,13 +1718,31 @@ fn update_game_ui(
     let can_play = actions.map(|a| a.can_play_card).unwrap_or(
         snapshot.turn_player == Some(local_idx) && snapshot.pending_raise_for.unwrap_or(-1) == -1,
     );
+    let is_mao_de_ferro = snapshot
+        .current_hand
+        .as_ref()
+        .and_then(|h| h.is_mao_de_ferro)
+        .unwrap_or(false);
+    let mao_de_onze_pending = snapshot
+        .current_hand
+        .as_ref()
+        .and_then(|h| h.mao_de_onze_pending)
+        .unwrap_or(false);
+    let mao_de_onze_team = snapshot
+        .current_hand
+        .as_ref()
+        .and_then(|h| h.mao_de_onze_team)
+        .unwrap_or(-1);
+    let can_face_down = actions
+        .map(|a| a.can_play_face_down)
+        .unwrap_or(round >= 2 && !is_mao_de_ferro);
     let can_raise = actions.map(|a| a.can_ask_or_raise).unwrap_or(false);
     let must_respond = actions
         .map(|a| a.must_respond)
         .unwrap_or(snapshot.pending_raise_for.unwrap_or(-1) == my_team);
     let can_accept = actions.map(|a| a.can_accept).unwrap_or(must_respond);
     let can_refuse = actions.map(|a| a.can_refuse).unwrap_or(must_respond);
-    let can_start_new_hand = !match_over && (mode == "offline_match" || mode == "host_match");
+    let can_start_new_hand = !match_over && actions.map(|a| a.can_new_hand).unwrap_or(false);
 
     if !match_over {
         let action_box = gtk::Box::new(gtk::Orientation::Horizontal, 16);
@@ -1519,12 +1751,53 @@ fn update_game_ui(
         if can_start_new_hand {
             let btn_new_hand = gtk::Button::with_label(text(locale, "new-hand"));
             btn_new_hand.add_css_class("pill-button");
+            let win_n = window.clone();
             let core_n = core.clone();
-            btn_new_hand.connect_clicked(move |_| dispatch_new_hand(&core_n));
+            btn_new_hand.connect_clicked(move |_| dispatch_new_hand(&win_n, &core_n, locale));
             action_box.append(&btn_new_hand);
         }
 
-        if must_respond {
+        if mao_de_onze_pending {
+            let mao_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            mao_box.set_halign(gtk::Align::Center);
+            mao_box.add_css_class("dispute-banner");
+            if must_respond && mao_de_onze_team == my_team {
+                let title = gtk::Label::new(Some(text(locale, "mao11-title")));
+                title.add_css_class("dispute-banner-title");
+                let sub = gtk::Label::new(Some(text(locale, "mao11-sub")));
+                sub.set_wrap(true);
+                mao_box.append(&title);
+                mao_box.append(&sub);
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                row.set_halign(gtk::Align::Center);
+                if can_accept {
+                    let btn_a = gtk::Button::with_label(text(locale, "mao11-play"));
+                    btn_a.add_css_class("btn-accept");
+                    let win_a = window.clone();
+                    let core_a = core.clone();
+                    btn_a.connect_clicked(move |_| {
+                        dispatch_game_action(&win_a, &core_a, locale, "accept", None)
+                    });
+                    row.append(&btn_a);
+                }
+                if can_refuse {
+                    let btn_r = gtk::Button::with_label(text(locale, "mao11-fold"));
+                    btn_r.add_css_class("btn-refuse");
+                    let win_r = window.clone();
+                    let core_r = core.clone();
+                    btn_r.connect_clicked(move |_| {
+                        dispatch_game_action(&win_r, &core_r, locale, "refuse", None)
+                    });
+                    row.append(&btn_r);
+                }
+                mao_box.append(&row);
+            } else {
+                let title = gtk::Label::new(Some(text(locale, "mao11-waiting")));
+                title.add_css_class("dispute-banner-title");
+                mao_box.append(&title);
+            }
+            action_box.append(&mao_box);
+        } else if must_respond {
             let current_stake = snapshot
                 .current_hand
                 .as_ref()
@@ -1563,8 +1836,11 @@ fn update_game_ui(
                     pending_to
                 ));
                 btn_accept.add_css_class("btn-accept");
+                let win_a = window.clone();
                 let core_a = core.clone();
-                btn_accept.connect_clicked(move |_| dispatch_game_action(&core_a, "accept", None));
+                btn_accept.connect_clicked(move |_| {
+                    dispatch_game_action(&win_a, &core_a, locale, "accept", None)
+                });
                 dispute_actions.append(&btn_accept);
             }
 
@@ -1577,12 +1853,15 @@ fn update_game_ui(
                 let btn_raise = gtk::Button::with_label(&format!(
                     "[T] {} ({} {})",
                     raise_verb,
-                    raise_label_for(next_to),
+                    raise_label_for(next_to, locale),
                     next_to
                 ));
                 btn_raise.add_css_class("btn-truco");
+                let win_r = window.clone();
                 let core_r = core.clone();
-                btn_raise.connect_clicked(move |_| dispatch_game_action(&core_r, "truco", None));
+                btn_raise.connect_clicked(move |_| {
+                    dispatch_game_action(&win_r, &core_r, locale, "truco", None)
+                });
                 dispute_actions.append(&btn_raise);
             }
 
@@ -1590,27 +1869,49 @@ fn update_game_ui(
                 let btn_refuse =
                     gtk::Button::with_label(&format!("[R] {}", text(locale, "fold")));
                 btn_refuse.add_css_class("btn-refuse");
+                let win_f = window.clone();
                 let core_f = core.clone();
-                btn_refuse.connect_clicked(move |_| dispatch_game_action(&core_f, "refuse", None));
+                btn_refuse.connect_clicked(move |_| {
+                    dispatch_game_action(&win_f, &core_f, locale, "refuse", None)
+                });
                 dispute_actions.append(&btn_refuse);
             }
 
             dispute_box.append(&dispute_actions);
             action_box.append(&dispute_box);
-        } else if can_raise {
-            let current_stake = snapshot
-                .current_hand
-                .as_ref()
-                .and_then(|h| h.stake)
-                .unwrap_or(1);
-            let btn_truco = gtk::Button::with_label(&format!(
-                "[T] {}",
-                raise_label_for(next_stake(current_stake))
-            ));
-            btn_truco.add_css_class("btn-truco");
-            let core_t = core.clone();
-            btn_truco.connect_clicked(move |_| dispatch_game_action(&core_t, "truco", None));
-            action_box.append(&btn_truco);
+        } else {
+            if is_mao_de_ferro {
+                let ferro_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                ferro_box.set_halign(gtk::Align::Center);
+                ferro_box.add_css_class("dispute-banner");
+                let ferro_title = gtk::Label::new(Some(text(locale, "mao-ferro-title")));
+                ferro_title.add_css_class("dispute-banner-title");
+                let ferro_sub = gtk::Label::new(Some(text(locale, "mao-ferro-sub")));
+                ferro_box.append(&ferro_title);
+                ferro_box.append(&ferro_sub);
+                action_box.append(&ferro_box);
+            }
+            if can_raise {
+                let current_stake = snapshot
+                    .current_hand
+                    .as_ref()
+                    .and_then(|h| h.stake)
+                    .unwrap_or(1);
+                let btn_truco = gtk::Button::with_label(&format!(
+                    "[T] {}",
+                    raise_label_for(next_stake(current_stake), locale)
+                ));
+                btn_truco.add_css_class("btn-truco");
+                if us >= 11 {
+                    btn_truco.set_tooltip_text(Some(text(locale, "truco-11-warning")));
+                }
+                let win_t = window.clone();
+                let core_t = core.clone();
+                btn_truco.connect_clicked(move |_| {
+                    dispatch_game_action(&win_t, &core_t, locale, "truco", None)
+                });
+                action_box.append(&btn_truco);
+            }
         }
 
         bottom_box.append(&action_box);
@@ -1619,11 +1920,7 @@ fn update_game_ui(
     append_match_slot_actions(window, &bottom_box, core, locale, mode, slots);
 
     if can_play && !match_over {
-        let lbl = gtk::Label::new(Some(if locale == Locale::EnUs {
-            text(locale, "your-turn")
-        } else {
-            text(locale, "your-turn")
-        }));
+        let lbl = gtk::Label::new(Some(text(locale, "your-turn")));
         lbl.add_css_class("turn-pill");
         bottom_box.append(&lbl);
     }
@@ -1650,7 +1947,7 @@ fn update_game_ui(
             name_row.append(&gtk::Label::new(Some(&me.name.to_uppercase())));
             let team_lbl =
                 gtk::Label::new(Some(&format!("{} {}", text(locale, "team"), me.team + 1)));
-            team_lbl.add_css_class(if me.team == 0 {
+            team_lbl.add_css_class(if me.team == my_team {
                 "team-badge-us"
             } else {
                 "team-badge-them"
@@ -1666,37 +1963,33 @@ fn update_game_ui(
             let my_hand = gtk::Box::new(gtk::Orientation::Horizontal, 16);
             if let Some(cards) = &me.hand {
                 for (idx, c) in cards.iter().enumerate() {
-                    let card_widget = create_card_widget(Some(c));
+                    let hidden_own = is_mao_de_ferro || c.rank.is_empty();
+                    let card_widget = if hidden_own {
+                        let hidden = create_card_widget(None, locale);
+                        hidden.set_tooltip_text(Some(text(locale, "hidden-card")));
+                        hidden
+                    } else {
+                        create_card_widget(Some(c), locale)
+                    };
                     if can_play {
                         card_widget.add_css_class("card-clickable");
                         let gesture = gtk::GestureClick::new();
+                        let win_clone = window.clone();
                         let core_clone = core.clone();
                         gesture.connect_pressed(move |_, _, _, _| {
-                            dispatch_game_action(&core_clone, "play", Some(idx));
+                            dispatch_game_action(&win_clone, &core_clone, locale, "play", Some(idx));
                         });
                         card_widget.add_controller(gesture);
-                        if snapshot
-                            .current_hand
-                            .as_ref()
-                            .and_then(|h| h.round)
-                            .unwrap_or(1)
-                            >= 2
-                            && !snapshot
-                                .current_hand
-                                .as_ref()
-                                .and_then(|h| h.is_mao_de_ferro)
-                                .unwrap_or(false)
-                        {
+                        if can_face_down && !hidden_own {
+                            let win_down = window.clone();
                             let core_down = core.clone();
-                            let face_down = gtk::Button::with_label(if locale == Locale::EnUs {
-                                text(locale, "face-down")
-                            } else {
-                                text(locale, "face-down")
-                            });
+                            let face_down = gtk::Button::with_label(text(locale, "face-down"));
                             face_down.add_css_class("pill-button");
                             face_down.connect_clicked(move |_| {
                                 dispatch_game_action_with_options(
+                                    &win_down,
                                     &core_down,
+                                    locale,
                                     "play",
                                     Some(idx),
                                     true,
@@ -1762,7 +2055,7 @@ fn append_match_slot_actions(
                     text(locale, "offline-tag").to_string()
                 }
             });
-        let row = build_slot_row(slot.seat as usize, display, &meta);
+        let row = build_slot_row(slot.seat.max(0) as usize, display, &meta);
 
         if slot.can_request_replacement {
             let btn_invite = gtk::Button::with_label(text(locale, "replacement-invite"));
@@ -1770,7 +2063,7 @@ fn append_match_slot_actions(
             btn_invite.set_tooltip_text(Some(text(locale, "replacement-tip")));
             let window_clone = window.clone();
             let core_inv = core.clone();
-            let target_seat = slot.seat as usize;
+            let target_seat = slot.seat.max(0) as usize;
             btn_invite.connect_clicked(move |_| {
                 let intent = AppIntent::with_payload(
                     "request_replacement_invite",
@@ -1794,7 +2087,7 @@ fn append_match_slot_actions(
             btn_vote.set_tooltip_text(Some(text(locale, "vote-host-tip")));
             let window_clone = window.clone();
             let core_vote = core.clone();
-            let candidate_seat = slot.seat as usize;
+            let candidate_seat = slot.seat.max(0) as usize;
             btn_vote.connect_clicked(move |_| {
                 let intent =
                     AppIntent::with_payload("vote_host", HostVotePayload { candidate_seat });
@@ -1860,7 +2153,7 @@ fn render_opponent(
         text(locale, "team"),
         player.team + 1
     )));
-    team_lbl.add_css_class(if player.team == 0 {
+    team_lbl.add_css_class(if player.team == my_team {
         "team-badge-us"
     } else {
         "team-badge-them"
@@ -1875,7 +2168,24 @@ fn render_opponent(
     relation_lbl.add_css_class("team-role-pill");
     container.append(&relation_lbl);
 
-    let count = player.hand.as_ref().map(|h| h.len()).unwrap_or(3);
+    let reveal_partner_hand = player.team == my_team
+        && snap.num_players.unwrap_or(2) == 4
+        && snap
+            .current_hand
+            .as_ref()
+            .and_then(|h| h.is_mao_de_onze)
+            .unwrap_or(false)
+        && !snap
+            .current_hand
+            .as_ref()
+            .and_then(|h| h.is_mao_de_ferro)
+            .unwrap_or(false)
+        && snap
+            .current_hand
+            .as_ref()
+            .and_then(|h| h.mao_de_onze_team)
+            == Some(my_team);
+
     let hand_box = gtk::Box::new(
         if vertical_cards {
             gtk::Orientation::Vertical
@@ -1884,8 +2194,18 @@ fn render_opponent(
         },
         if vertical_cards { -30 } else { -20 },
     );
-    for _ in 0..count {
-        hand_box.append(&create_card_widget(None));
+    if let Some(hand) = player.hand.as_ref() {
+        for card in hand {
+            if reveal_partner_hand && !card.rank.is_empty() {
+                hand_box.append(&create_card_widget(Some(card), locale));
+            } else {
+                hand_box.append(&create_card_widget(None, locale));
+            }
+        }
+    } else {
+        for _ in 0..3 {
+            hand_box.append(&create_card_widget(None, locale));
+        }
     }
     container.append(&hand_box);
 
@@ -1921,7 +2241,7 @@ fn monte_piles_widget(piles: &[models::TrickPile], align: gtk::Align, locale: Lo
             .max(1)
             .min(4);
         for _ in 0..shown {
-            let card = create_card_widget(None);
+            let card = create_card_widget(None, locale);
             card.set_size_request(28, 40);
             stack.append(&card);
         }
@@ -1951,15 +2271,15 @@ fn trick_piles_for_player(snapshot: &GameSnapshot, player_id: i32) -> Vec<models
 
 fn role_badge_for(player_id: i32, snap: &GameSnapshot) -> Option<String> {
     let hand = snap.current_hand.as_ref()?;
-    let n = snap.num_players.unwrap_or(2);
+    let n = snap.num_players.unwrap_or(2).max(2);
     let dealer = hand.dealer?;
     if player_id == dealer {
         return Some("🃏".to_string());
     }
-    if player_id == (dealer + 1) % n {
+    if player_id == (dealer + 1).rem_euclid(n) {
         return Some("✋".to_string());
     }
-    if n == 4 && player_id == (dealer + n - 1) % n {
+    if n == 4 && player_id == (dealer + n - 1).rem_euclid(n) {
         return Some("🦶".to_string());
     }
     None
@@ -1975,31 +2295,56 @@ fn next_stake(s: i32) -> i32 {
     }
 }
 
-fn raise_label_for(stake: i32) -> String {
-    match stake {
-        3 => "TRUCO!",
-        6 => "SEIS!",
-        9 => "NOVE!",
-        12 => "DOZE!",
+fn raise_label_for(stake: i32, locale: Locale) -> String {
+    match (locale, stake) {
+        (Locale::EnUs, 3) => "TRUCO!",
+        (Locale::EnUs, 6) => "SIX!",
+        (Locale::EnUs, 9) => "NINE!",
+        (Locale::EnUs, 12) => "TWELVE!",
+        (_, 3) => "TRUCO!",
+        (_, 6) => "SEIS!",
+        (_, 9) => "NOVE!",
+        (_, 12) => "DOZE!",
         _ => "TRUCO!",
     }
     .to_string()
 }
 
-fn create_card_widget(card_opt: Option<&models::Card>) -> gtk::Box {
+fn localized_suit_name<'a>(suit: &'a str, locale: Locale) -> &'a str {
+    let key = match suit {
+        "Ouros" => "suit-Ouros",
+        "Espadas" => "suit-Espadas",
+        "Copas" => "suit-Copas",
+        "Paus" => "suit-Paus",
+        _ => return suit,
+    };
+    let translated = text(locale, key);
+    if translated.is_empty() {
+        suit
+    } else {
+        translated
+    }
+}
+
+fn create_card_widget(card_opt: Option<&models::Card>, locale: Locale) -> gtk::Box {
     let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
     container.set_size_request(86, 124);
 
-    if let Some(card) = card_opt {
+    if let Some(card) = card_opt.filter(|c| !c.rank.is_empty()) {
         container.add_css_class("card");
-        container.set_tooltip_text(Some(&format!("{} de {}", card.rank, card.suit)));
+        container.set_tooltip_text(Some(&format!(
+            "{} {} {}",
+            card.rank,
+            text(locale, "card-of"),
+            localized_suit_name(&card.suit, locale)
+        )));
         if card.is_red() {
             container.add_css_class("card-red");
         }
 
         let top_str = format!(
             "<span size='large'><b>{}</b></span>\n{}",
-            card.rank,
+            glib::markup_escape_text(&card.rank),
             card.suit_symbol()
         );
         let top_lbl = gtk::Label::new(None);
@@ -2068,7 +2413,7 @@ fn build_score_hud_card(team_label: &str, points: i32, prev_points: i32, is_frie
     let team_lbl = gtk::Label::new(None);
     team_lbl.set_markup(&format!(
         "<span size='small' weight='bold'>{}</span>",
-        team_label.to_uppercase()
+        glib::markup_escape_text(&team_label.to_uppercase())
     ));
     team_lbl.set_halign(gtk::Align::Start);
     team_lbl.set_hexpand(true);
@@ -2181,10 +2526,12 @@ mod score_road_tests {
             local_player_id: 0,
             local_team: 0,
             can_play_card: false,
+            can_play_face_down: false,
             can_ask_or_raise: true,
             must_respond: true,
             can_accept: true,
             can_refuse: true,
+            can_new_hand: false,
             can_close_session: true,
         };
         assert_eq!(resolve_truco_hotkey('a', &respond, 3), Some("accept"));

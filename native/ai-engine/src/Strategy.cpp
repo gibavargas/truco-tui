@@ -4,6 +4,19 @@
 
 namespace truco {
 
+namespace {
+// Mirror Go PartnerStrength / PartnerIntent constants
+constexpr int kSigStrengthWeak    = 1;
+constexpr int kSigStrengthMedium  = 2;
+constexpr int kSigStrengthStrong  = 3;
+constexpr int kSigStrengthManilha = 4;
+
+constexpr int kSigIntentTruco    = 1;
+constexpr int kSigIntentFold     = 2;
+constexpr int kSigIntentFaceDown = 3;
+constexpr int kSigIntentCover    = 4;
+} // namespace
+
 // === Shared Utilities ===
 
 int Strategy::weakestCard(const std::vector<Card>& hand, Rank manilha) const {
@@ -46,44 +59,190 @@ int Strategy::lowestWinningCard(const std::vector<Card>& hand, Rank manilha, int
     return idx;
 }
 
-Decision Strategy::defaultPlay(const GameState& state) {
+int Strategy::tyingCard(const std::vector<Card>& hand, Rank manilha, int targetPower) const {
+    for (int i = 0; i < (int)hand.size(); i++) {
+        if (hand[i].power(manilha) == targetPower) return i;
+    }
+    return -1;
+}
+
+HandQuality Strategy::effectiveTeamQuality(const GameState& state, const HandQuality& own) const {
+    HandQuality eff = own;
+    switch (state.partnerSignalStrength) {
+        case kSigStrengthManilha:
+            eff.score += 3.5;
+            eff.manilhas += 1;
+            break;
+        case kSigStrengthStrong:
+            eff.score += 2.2;
+            break;
+        case kSigStrengthMedium:
+            eff.score += 0.8;
+            break;
+        case kSigStrengthWeak:
+            eff.score = std::max(0.0, eff.score - 1.5);
+            break;
+        default:
+            break;
+    }
+    return eff;
+}
+
+Decision Strategy::defaultPlay(const GameState& state, double faceDownAggression) {
     TableLead lead = analyzeTable(state);
     int weak = weakestCard(state.myHand, state.manilha);
+    int strong = strongestCard(state.myHand, state.manilha);
+    int weakPower = state.myHand[weak].power(state.manilha);
+    int strongPower = state.myHand[strong].power(state.manilha);
 
-    // No cards on table — opening a trick
+    bool canFaceDown = (state.round >= 2 && !state.isMaoDeFerro);
+    bool tieWinsHand = (state.round1Status == 0 && state.round >= 2);
+    bool mustWinTrick = (state.round == 3) || (state.round == 2 && (state.round1Status == 1 || state.round1Status == 2));
+
+    // === Single card left ===
+    if (state.myHand.size() == 1) {
+        if (canFaceDown && lead.hasCards) {
+            if (lead.leadingTeam == state.myTeam && state.remainingAfterMe == 0) {
+                return {Decision::PLAY_FACEDOWN, 0};
+            }
+            if (lead.leadingTeam != state.myTeam && lead.bestPower >= 0) {
+                bool canBeat = strongPower > lead.bestPower;
+                bool canTieToWin = tieWinsHand && strongPower == lead.bestPower;
+                if (!canBeat && !canTieToWin && !state.partnerStillToPlay) {
+                    return {Decision::PLAY_FACEDOWN, 0};
+                }
+            }
+        }
+        return {Decision::PLAY, 0};
+    }
+
+    // All cards on table are face-down (power 0): win cheaply face-up with weakest card.
+    if (lead.hasCards && lead.bestPower < 0) {
+        return {Decision::PLAY, weak};
+    }
+
+    // === No cards on table — opening a trick ===
     if (!lead.hasCards) {
+        // Round 2 after winning Round 1 ("fizemos a primeira"):
+        // Classic Truco Paulista spot to lead face-down with a weak card to preserve
+        // our strong card for Round 3 (or let strong partner decide) and bait Truco.
+        if (canFaceDown && state.round == 2 && state.round1Status == 0) {
+            bool partnerFirepower = (state.partnerSignalStrength >= kSigStrengthStrong) ||
+                                    (state.partnerSignalIntent == kSigIntentFaceDown) ||
+                                    (state.partnerSignalIntent == kSigIntentCover);
+            bool hasStrongBackup = (strongPower >= 9 && weakPower <= 6);
+            if (partnerFirepower || (hasStrongBackup && (strongPower >= 100 || random() < faceDownAggression))) {
+                return {Decision::PLAY_FACEDOWN, weak};
+            }
+        }
+
+        // Round 2 after Round 1 tie ("cangou a primeira"): winner of Round 2 wins the hand!
+        if (state.round == 2 && state.round1Status == 2) {
+            return {Decision::PLAY, strong};
+        }
+
+        // Round 2 after losing Round 1: must win this trick
+        if (state.round == 2 && state.round1Status == 1) {
+            if (state.partnerSignalStrength == kSigStrengthManilha && strongPower < 100 && weakPower <= 6) {
+                return {Decision::PLAY, weak};
+            }
+            return {Decision::PLAY, strong};
+        }
+
+        // Round 1 opening
         if (state.round == 1 && state.myHand.size() >= 3) {
+            if (state.partnerSignalStrength == kSigStrengthWeak && strongPower >= 9) {
+                return {Decision::PLAY, middleCard(state.myHand, state.manilha)};
+            }
             double r = random();
-            if (r < 0.10) return {Decision::PLAY, strongestCard(state.myHand, state.manilha)};
+            if (r < 0.12) return {Decision::PLAY, strong};
             if (r < 0.30) return {Decision::PLAY, weak};
             return {Decision::PLAY, middleCard(state.myHand, state.manilha)};
         }
         return {Decision::PLAY, weak};
     }
 
-    // Our team is winning the trick — dump the weakest
+    // === Our team is winning the trick ===
     if (lead.leadingTeam == state.myTeam) {
+        // If partner leads with a low card and opponent still plays after us in a decisive trick, cover it
+        if (state.opponentStillToPlay && lead.bestPower <= 6 && mustWinTrick) {
+            int cover = lowestWinningCard(state.myHand, state.manilha, lead.bestPower);
+            if (cover >= 0 && state.myHand[cover].power(state.manilha) >= 8) {
+                return {Decision::PLAY, cover};
+            }
+        }
+
+        // Smart face-down discard when team already secured the trick
+        if (canFaceDown) {
+            if (state.remainingAfterMe == 0) {
+                return {Decision::PLAY_FACEDOWN, weak};
+            }
+            if (lead.bestPower >= 100 || (lead.bestPower >= 9 && state.round1Status == 0)) {
+                return {Decision::PLAY_FACEDOWN, weak};
+            }
+            if (state.partnerSignalIntent == kSigIntentFaceDown) {
+                return {Decision::PLAY_FACEDOWN, weak};
+            }
+            if (weakPower <= 5 && random() < faceDownAggression) {
+                return {Decision::PLAY_FACEDOWN, weak};
+            }
+        }
         return {Decision::PLAY, weak};
     }
 
-    // Opponent is winning — try to beat with lowest winning card
+    // === Opponent is winning (or tied) ===
     int winner = lowestWinningCard(state.myHand, state.manilha, lead.bestPower);
+    int tying = tieWinsHand ? tyingCard(state.myHand, state.manilha, lead.bestPower) : -1;
+
+    // Last to act ("pé"): take the win/tie immediately or concede face-down
+    if (state.remainingAfterMe == 0) {
+        if (winner >= 0) return {Decision::PLAY, winner};
+        if (tying >= 0) return {Decision::PLAY, tying};
+        if (canFaceDown) return {Decision::PLAY_FACEDOWN, weak};
+        return {Decision::PLAY, weak};
+    }
+
+    // Partner still to play and claimed Manilha / Cover: save our manilha in R1 or safe R2
+    if (state.partnerStillToPlay &&
+        (state.partnerSignalStrength == kSigStrengthManilha || state.partnerSignalIntent == kSigIntentCover)) {
+        if (state.round == 1 || (state.round == 2 && state.round1Status == 0)) {
+            if (winner < 0 || state.myHand[winner].power(state.manilha) >= 100) {
+                if (canFaceDown) return {Decision::PLAY_FACEDOWN, weak};
+                return {Decision::PLAY, weak};
+            }
+        }
+    }
+
+    if (winner < 0 && tying >= 0) {
+        return {Decision::PLAY, tying};
+    }
+
     if (winner >= 0) {
-        // Don't waste a manilha in round 1 unless we have to
         int p = state.myHand[winner].power(state.manilha);
-        if (p >= 100 && state.round == 1 && state.myHand.size() > 1) {
+        if (canFaceDown && state.round == 2 && state.round1Status == 0 && state.opponentStillToPlay && p >= 103 && weakPower <= 6) {
+            if (state.partnerSignalIntent == kSigIntentFaceDown) {
+                return {Decision::PLAY_FACEDOWN, weak};
+            }
+        }
+        // Don't waste a manilha in round 1 unless we have to
+        if (p >= 100 && state.round == 1 && !mustWinTrick && state.myHand.size() > 1) {
             if (random() < 0.30) return {Decision::PLAY, weak};
         }
         return {Decision::PLAY, winner};
     }
 
+    // Cannot win or beneficially tie: concede face-down in Round >= 2 to hide info
+    if (canFaceDown) {
+        return {Decision::PLAY_FACEDOWN, weak};
+    }
     return {Decision::PLAY, weak};
 }
 
 // === Balanced ===
 
 Decision BalancedStrategy::decide(const GameState& state) {
-    HandQuality hq = evaluateHand(state.myHand, state.manilha);
+    HandQuality own = evaluateHand(state.myHand, state.manilha);
+    HandQuality hq = effectiveTeamQuality(state, own);
 
     if (state.pendingRaiseFor == state.myTeam) {
         return respondToRaise(state, hq);
@@ -92,51 +251,57 @@ Decision BalancedStrategy::decide(const GameState& state) {
         return {Decision::ASK_TRUCO, -1};
     }
 
-    // Face-down play decisions
-    TableLead lead = analyzeTable(state);
-    Decision play = defaultPlay(state);
-
-    // If leading and have weak card, hide it 40% of the time
-    if (lead.hasCards && lead.leadingTeam == state.myTeam && state.myHand.size() > 1) {
-        int weak = weakestCard(state.myHand, state.manilha);
-        if (state.myHand[weak].power(state.manilha) < 5 && random() < 0.40) {
-            return {Decision::PLAY_FACEDOWN, weak};
-        }
-    }
-    // Strong hand round 1 — bluff face-down 25%
-    if (!lead.hasCards && state.round == 1 && hq.score >= 6.0 && random() < 0.25) {
-        return {Decision::PLAY_FACEDOWN, play.cardIndex};
-    }
-
-    return play;
+    return defaultPlay(state, 0.55);
 }
 
 Decision BalancedStrategy::respondToRaise(const GameState& state, const HandQuality& hq) {
     int stake = state.stake;
+    HandQuality own = evaluateHand(state.myHand, state.manilha);
+
+    if (state.partnerSignalIntent == kSigIntentFold) {
+        if (own.manilhas >= 2) return {Decision::ACCEPT, -1};
+        if (state.ourTrickWins > state.theirTrickWins && own.manilhas >= 1 && stake <= 6) return {Decision::ACCEPT, -1};
+        return {Decision::REFUSE, -1};
+    }
+
     if (hq.manilhas >= 3 && stake <= 6) return {Decision::RAISE, -1};
     if (hq.manilhas >= 2 && stake <= 3) return {Decision::RAISE, -1};
+    if (state.partnerSignalStrength == kSigStrengthManilha && own.manilhas >= 1 && stake <= 6) return {Decision::RAISE, -1};
+
+    if (state.partnerSignalStrength == kSigStrengthManilha && stake <= 6) return {Decision::ACCEPT, -1};
+    if (state.partnerSignalIntent == kSigIntentTruco && stake <= 6 && hq.score >= 3.0) return {Decision::ACCEPT, -1};
+    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas == 0 && state.ourTrickWins <= state.theirTrickWins) {
+        return {Decision::REFUSE, -1};
+    }
 
     if (hq.manilhas >= 1 && stake <= 6) return {Decision::ACCEPT, -1};
     if (hq.highCards >= 2 && stake <= 3) return {Decision::ACCEPT, -1};
     if (state.ourTrickWins > state.theirTrickWins && stake <= 9) return {Decision::ACCEPT, -1};
-    if (stake <= 3 && state.round <= 2 && (hq.manilhas >= 1 || hq.highCards >= 2)) return {Decision::ACCEPT, -1};
-    if (stake <= 3 && random() < 0.15) return {Decision::ACCEPT, -1}; // bluff
+    if (stake <= 3 && state.round <= 2 && (hq.manilhas >= 1 || hq.highCards >= 2 || hq.score >= 3.2)) return {Decision::ACCEPT, -1};
+    if (stake <= 3 && state.partnerSignalStrength != kSigStrengthWeak && random() < 0.15) return {Decision::ACCEPT, -1};
     return {Decision::REFUSE, -1};
 }
 
 bool BalancedStrategy::shouldAskTruco(const GameState& state, const HandQuality& hq) {
     if (state.stake >= 12) return false;
+    HandQuality own = evaluateHand(state.myHand, state.manilha);
+    if (state.partnerSignalIntent == kSigIntentFold && own.manilhas < 2) return false;
+    if (state.partnerSignalIntent == kSigIntentTruco && state.stake <= 6 && (hq.score >= 3.0 || state.partnerSignalStrength >= kSigStrengthStrong)) return true;
+    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas < 2 && state.ourTrickWins <= state.theirTrickWins) return false;
+
     if (hq.manilhas >= 3) return true;
     if (hq.manilhas >= 2 && state.stake <= 3) return true;
     if (state.ourTrickWins > state.theirTrickWins && hq.score >= 5.0 && state.stake <= 3) return true;
-    if (state.stake == 1 && state.round == 1 && random() < 0.10) return true; // bluff
+    if (state.round1Status == 0 && hq.score >= 5.5 && state.stake == 1) return true;
+    if (state.stake == 1 && state.round == 1 && state.partnerSignalStrength != kSigStrengthWeak && random() < 0.10) return true;
     return false;
 }
 
 // === Aggressive ===
 
 Decision AggressiveStrategy::decide(const GameState& state) {
-    HandQuality hq = evaluateHand(state.myHand, state.manilha);
+    HandQuality own = evaluateHand(state.myHand, state.manilha);
+    HandQuality hq = effectiveTeamQuality(state, own);
 
     if (state.pendingRaiseFor == state.myTeam) {
         return respondToRaise(state, hq);
@@ -145,48 +310,51 @@ Decision AggressiveStrategy::decide(const GameState& state) {
         return {Decision::ASK_TRUCO, -1};
     }
 
-    // Aggressive face-down: hides cards often
-    TableLead lead = analyzeTable(state);
-    Decision play = defaultPlay(state);
-
-    if (lead.hasCards && lead.leadingTeam == state.myTeam && state.myHand.size() > 1) {
-        int weak = weakestCard(state.myHand, state.manilha);
-        if (random() < 0.60) return {Decision::PLAY_FACEDOWN, weak};
-    }
-    if (!lead.hasCards && state.round == 1 && random() < 0.35) {
-        return {Decision::PLAY_FACEDOWN, play.cardIndex};
-    }
-
-    return play;
+    return defaultPlay(state, 0.75);
 }
 
 Decision AggressiveStrategy::respondToRaise(const GameState& state, const HandQuality& hq) {
     int stake = state.stake;
-    if (hq.manilhas >= 2 && stake <= 9) return {Decision::RAISE, -1};
+    HandQuality own = evaluateHand(state.myHand, state.manilha);
+
+    if (state.partnerSignalIntent == kSigIntentFold && own.manilhas < 2) {
+        if (state.ourTrickWins > state.theirTrickWins && stake <= 3) return {Decision::ACCEPT, -1};
+        return {Decision::REFUSE, -1};
+    }
+
+    if (stake <= 6 && hq.manilhas >= 2) return {Decision::RAISE, -1};
     if (hq.manilhas >= 1 && hq.highCards >= 1 && stake <= 6) return {Decision::RAISE, -1};
+    if (state.partnerSignalIntent == kSigIntentTruco && stake <= 6 && hq.score >= 3.5) return {Decision::RAISE, -1};
 
     if (hq.manilhas >= 1) return {Decision::ACCEPT, -1};
     if (hq.highCards >= 2 && stake <= 6) return {Decision::ACCEPT, -1};
     if (state.ourTrickWins > state.theirTrickWins) return {Decision::ACCEPT, -1};
-    if (stake <= 6 && random() < 0.30) return {Decision::ACCEPT, -1}; // frequent bluff
-    if (stake <= 3 && random() < 0.20) return {Decision::RAISE, -1};  // aggressive raise bluff
+    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas == 0) return {Decision::REFUSE, -1};
+    if (stake <= 6 && random() < 0.25) return {Decision::ACCEPT, -1};
+    if (stake <= 3 && random() < 0.15) return {Decision::RAISE, -1};
     return {Decision::REFUSE, -1};
 }
 
 bool AggressiveStrategy::shouldAskTruco(const GameState& state, const HandQuality& hq) {
     if (state.stake >= 12) return false;
+    HandQuality own = evaluateHand(state.myHand, state.manilha);
+    if (state.partnerSignalIntent == kSigIntentFold && own.manilhas < 2) return false;
+    if (state.partnerSignalIntent == kSigIntentTruco && state.stake <= 6) return true;
+    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas < 1 && state.ourTrickWins <= state.theirTrickWins) return false;
+
     if (hq.manilhas >= 2) return true;
     if (hq.manilhas >= 1 && hq.highCards >= 1 && state.stake <= 3) return true;
     if (hq.highCards >= 2 && state.stake <= 3) return true;
     if (state.ourTrickWins > state.theirTrickWins && state.stake <= 6) return true;
-    if (state.stake == 1 && state.round == 1 && random() < 0.20) return true; // frequent bluff
+    if (state.stake == 1 && state.round == 1 && state.partnerSignalStrength != kSigStrengthWeak && random() < 0.18) return true;
     return false;
 }
 
 // === Conservative ===
 
 Decision ConservativeStrategy::decide(const GameState& state) {
-    HandQuality hq = evaluateHand(state.myHand, state.manilha);
+    HandQuality own = evaluateHand(state.myHand, state.manilha);
+    HandQuality hq = effectiveTeamQuality(state, own);
 
     if (state.pendingRaiseFor == state.myTeam) {
         return respondToRaise(state, hq);
@@ -195,12 +363,17 @@ Decision ConservativeStrategy::decide(const GameState& state) {
         return {Decision::ASK_TRUCO, -1};
     }
 
-    // Conservative: rarely plays face-down
-    return defaultPlay(state);
+    return defaultPlay(state, 0.30);
 }
 
 Decision ConservativeStrategy::respondToRaise(const GameState& state, const HandQuality& hq) {
     int stake = state.stake;
+    HandQuality own = evaluateHand(state.myHand, state.manilha);
+    if (state.partnerSignalIntent == kSigIntentFold && own.manilhas < 2) return {Decision::REFUSE, -1};
+    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas == 0 && state.ourTrickWins <= state.theirTrickWins) {
+        return {Decision::REFUSE, -1};
+    }
+
     if (hq.manilhas >= 3 && stake <= 3) return {Decision::RAISE, -1};
 
     if (hq.manilhas >= 2) return {Decision::ACCEPT, -1};
@@ -208,22 +381,26 @@ Decision ConservativeStrategy::respondToRaise(const GameState& state, const Hand
     if (hq.manilhas >= 1 && stake <= 3) return {Decision::ACCEPT, -1};
     if (state.ourTrickWins > state.theirTrickWins && stake <= 6) return {Decision::ACCEPT, -1};
     if (stake <= 3 && hq.highCards >= 2) return {Decision::ACCEPT, -1};
-    // No bluffing — conservative refuses with weak hands
     return {Decision::REFUSE, -1};
 }
 
 bool ConservativeStrategy::shouldAskTruco(const GameState& state, const HandQuality& hq) {
     if (state.stake >= 12) return false;
+    HandQuality own = evaluateHand(state.myHand, state.manilha);
+    if (state.partnerSignalIntent == kSigIntentFold && own.manilhas < 3) return false;
+    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas < 2) return false;
+    if (state.partnerSignalIntent == kSigIntentTruco && hq.manilhas >= 1 && state.stake <= 3) return true;
+
     if (hq.manilhas >= 3) return true;
-    if (hq.manilhas >= 2 && hq.highCards >= 1) return true;
-    // No bluffing
+    if (hq.manilhas >= 2 && (hq.highCards >= 1 || state.partnerSignalStrength >= kSigStrengthStrong)) return true;
     return false;
 }
 
 // === Bluffer ===
 
 Decision BlufferStrategy::decide(const GameState& state) {
-    HandQuality hq = evaluateHand(state.myHand, state.manilha);
+    HandQuality own = evaluateHand(state.myHand, state.manilha);
+    HandQuality hq = effectiveTeamQuality(state, own);
 
     if (state.pendingRaiseFor == state.myTeam) {
         return respondToRaise(state, hq);
@@ -232,52 +409,45 @@ Decision BlufferStrategy::decide(const GameState& state) {
         return {Decision::ASK_TRUCO, -1};
     }
 
-    // Bluffer: heavy face-down usage
-    TableLead lead = analyzeTable(state);
-    Decision play = defaultPlay(state);
-
-    if (lead.hasCards && lead.leadingTeam == state.myTeam && state.myHand.size() > 1) {
-        if (random() < 0.50) {
-            int weak = weakestCard(state.myHand, state.manilha);
-            return {Decision::PLAY_FACEDOWN, weak};
-        }
-    }
-    if (!lead.hasCards && random() < 0.45) {
-        return {Decision::PLAY_FACEDOWN, play.cardIndex};
-    }
-
-    return play;
+    return defaultPlay(state, 0.85);
 }
 
 Decision BlufferStrategy::respondToRaise(const GameState& state, const HandQuality& hq) {
     int stake = state.stake;
-    // Bluffer raises aggressively even with mediocre hands
-    if (stake <= 6 && random() < 0.35) return {Decision::RAISE, -1};
+    HandQuality own = evaluateHand(state.myHand, state.manilha);
+    if (state.partnerSignalIntent == kSigIntentFold && own.manilhas < 2) {
+        return {Decision::REFUSE, -1};
+    }
+    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas == 0 && stake >= 6) {
+        return {Decision::REFUSE, -1};
+    }
+
+    if (stake <= 6 && state.partnerSignalStrength != kSigStrengthWeak && random() < 0.30) return {Decision::RAISE, -1};
     if (hq.manilhas >= 1 && stake <= 6) return {Decision::RAISE, -1};
 
-    // Accepts almost anything with occasional refusal for mind games
-    if (stake <= 6) return {Decision::ACCEPT, -1};
+    if (stake <= 6 && state.partnerSignalStrength != kSigStrengthWeak) return {Decision::ACCEPT, -1};
     if (hq.manilhas >= 1) return {Decision::ACCEPT, -1};
-    if (random() < 0.40) return {Decision::ACCEPT, -1};
+    if (random() < 0.35) return {Decision::ACCEPT, -1};
     return {Decision::REFUSE, -1};
 }
 
 bool BlufferStrategy::shouldAskTruco(const GameState& state, const HandQuality& hq) {
     if (state.stake >= 12) return false;
-    // Bluffer asks truco very frequently
-    if (state.stake == 1 && state.round == 1) {
-        if (random() < 0.30) return true;
-    }
+    HandQuality own = evaluateHand(state.myHand, state.manilha);
+    if (state.partnerSignalIntent == kSigIntentFold && own.manilhas < 2) return false;
+    if (state.partnerSignalIntent == kSigIntentTruco && state.stake <= 6) return true;
+    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas == 0 && state.ourTrickWins <= state.theirTrickWins) return false;
+
+    if (state.stake == 1 && state.round == 1 && random() < 0.25) return true;
     if (hq.manilhas >= 1) return true;
     if (hq.score >= 3.0 && state.stake <= 3) return true;
-    if (random() < 0.20) return true; // pure bluff
+    if (random() < 0.15) return true;
     return false;
 }
 
 // === Hybrid ===
 
 HybridStrategy::HybridStrategy(double wB, double wA, double wC, double wBl) {
-    // Normalize so weights sum to 1.0
     double total = wB + wA + wC + wBl;
     if (total <= 0.0) total = 4.0;
     weights_[0] = wB / total;
@@ -293,7 +463,7 @@ int HybridStrategy::rollStrategy() {
         cumulative += weights_[i];
         if (r < cumulative) return i;
     }
-    return 3; // fallback
+    return 3;
 }
 
 std::unique_ptr<Strategy> HybridStrategy::getStrategy(int idx) {
@@ -307,15 +477,11 @@ std::unique_ptr<Strategy> HybridStrategy::getStrategy(int idx) {
 }
 
 Decision HybridStrategy::decide(const GameState& state) {
-    // Roll once per turn — use the same strategy for the whole decision
     int idx = rollStrategy();
     auto strat = getStrategy(idx);
     return strat->decide(state);
 }
 
-// respondToRaise and shouldAskTruco are never called directly on Hybrid —
-// decide() delegates everything to the rolled strategy.
-// Keep minimal stubs to satisfy the abstract base contract.
 Decision HybridStrategy::respondToRaise(const GameState&, const HandQuality&) {
     return {Decision::REFUSE, -1};
 }

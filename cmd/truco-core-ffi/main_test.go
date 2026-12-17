@@ -43,10 +43,10 @@ func TestDispatchIntentJSONErrors(t *testing.T) {
 			want:    "invalid_handle",
 		},
 		{
-			name:    "dispatch failed",
+			name:    "unknown intent forwards runtime error code",
 			handle:  handle,
 			payload: `{"kind": "invalid_intent"}`,
-			want:    "dispatch_failed",
+			want:    "unknown_intent",
 		},
 	}
 
@@ -171,5 +171,27 @@ func TestFFISnapshotJSONIncludesTrickPilesField(t *testing.T) {
 	}
 	if _, ok := match["TrickPiles"]; !ok {
 		t.Fatal("expected TrickPiles field in FFI snapshot JSON")
+	}
+}
+
+func TestFFINilAndInvalidConfigBoundaries(t *testing.T) {
+	// Exporting nil C strings to TrucoCoreDispatchIntentJSON must return invalid_json without panicking.
+	raw := consumeCString(TrucoCoreDispatchIntentJSON(0, nil))
+	var out map[string]string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("unmarshal nil-payload error: %v", err)
+	}
+	if out["code"] != "invalid_json" {
+		t.Fatalf("code = %q, want invalid_json", out["code"])
+	}
+
+	// Destroying handle 0 must be a safe no-op.
+	TrucoCoreDestroy(0)
+
+	// Invalid config JSON in create handle should fail cleanly (handle 0).
+	if h := TrucoCoreCreateWithConfigJSON(nil); h == 0 {
+		t.Fatal("expected nil config JSON to create a valid default runtime handle")
+	} else {
+		TrucoCoreDestroy(h)
 	}
 }

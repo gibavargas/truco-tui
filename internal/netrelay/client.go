@@ -387,7 +387,9 @@ func (a *HostAcceptor) acceptLoopQUIC() {
 // acceptLoopTCP mantém a conexão de sinal e disca uma conexão de dados para
 // cada tunnel_open anunciado pelo relay.
 func (a *HostAcceptor) acceptLoopTCP() {
+	sem := make(chan struct{}, 16)
 	for {
+		_ = a.signal.SetReadDeadline(time.Now().Add(45 * time.Second))
 		line, err := a.signalIn.ReadBytes('\n')
 		if err != nil {
 			select {
@@ -404,25 +406,33 @@ func (a *HostAcceptor) acceptLoopTCP() {
 		if json.Unmarshal(bytes.TrimSpace(line), &msg) != nil || msg.Type != "tunnel_open" {
 			continue
 		}
-		hello := tunnelHello{
-			Type:       "tunnel_accept",
-			SessionID:  a.sessionID,
-			PeerID:     a.peerID,
-			Credential: a.credential,
-			TunnelID:   msg.TunnelID,
-		}
-		dctx, dcancel := context.WithTimeout(context.Background(), tcpDialTimeout)
-		conn, _, derr := dialRelayTCPConn(dctx, a.sec, a.tcpAddr, hello)
-		dcancel()
-		if derr != nil {
-			continue
-		}
+		tunnelID := msg.TunnelID
 		select {
+		case sem <- struct{}{}:
 		case <-a.closed:
-			_ = conn.Close()
 			return
-		case a.accept <- conn:
 		}
+		go func(tid string) {
+			defer func() { <-sem }()
+			hello := tunnelHello{
+				Type:       "tunnel_accept",
+				SessionID:  a.sessionID,
+				PeerID:     a.peerID,
+				Credential: a.credential,
+				TunnelID:   tid,
+			}
+			dctx, dcancel := context.WithTimeout(context.Background(), tcpDialTimeout)
+			conn, _, derr := dialRelayTCPConn(dctx, a.sec, a.tcpAddr, hello)
+			dcancel()
+			if derr != nil {
+				return
+			}
+			select {
+			case <-a.closed:
+				_ = conn.Close()
+			case a.accept <- conn:
+			}
+		}(tunnelID)
 	}
 }
 
@@ -540,12 +550,14 @@ func postJSON(relayURL string, sec ClientSecurity, path string, req any, out any
 	if strings.TrimSpace(sec.RelaySPKIPin) != "" {
 		tlsCfg.VerifyConnection = verifySPKIPin(strings.TrimSpace(sec.RelaySPKIPin))
 	}
+	transport := &http.Transport{
+		Proxy:           http.ProxyFromEnvironment,
+		TLSClientConfig: tlsCfg,
+	}
+	defer transport.CloseIdleConnections()
 	httpClient := &http.Client{
-		Timeout: httpTimeout,
-		Transport: &http.Transport{
-			Proxy:           http.ProxyFromEnvironment,
-			TLSClientConfig: tlsCfg,
-		},
+		Timeout:   httpTimeout,
+		Transport: transport,
 	}
 	reqHTTP, err := http.NewRequest(http.MethodPost, base.String(), bytes.NewReader(payload))
 	if err != nil {

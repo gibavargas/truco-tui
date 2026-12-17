@@ -12,8 +12,8 @@ AIEngine& AIEngine::instance() {
 // Each CPU player gets a different blend so they all play differently.
 // Uses simple hash-based generation.
 static HybridStrategy makeHybridForPlayer(int playerID) {
-    // Hash the playerID to produce 4 distinct weights
-    unsigned int seed = static_cast<unsigned int>(playerID) * 2654435761u;
+    // Hash the playerID (avoid xorshift32 zero fixed point for playerID == 0)
+    unsigned int seed = (static_cast<unsigned int>(playerID) + 1u) * 2654435761u;
     auto hash = [&seed]() {
         // xorshift32
         seed ^= seed << 13;

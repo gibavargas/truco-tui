@@ -158,10 +158,10 @@ func (t *TUI) hostLobbyFlow() error {
 	}
 	nRaw := strings.TrimSpace(t.ask(tr("host_players_prompt")))
 	n, err := strconv.Atoi(nRaw)
-	if err != nil {
-		return err
+	if err != nil || (n != 2 && n != 4) {
+		return errors.New(tr("error_invalid_player_count"))
 	}
-	relayURL := strings.TrimSpace(t.ask("Relay URL (opcional, Enter para P2P direto): "))
+	relayURL := strings.TrimSpace(t.ask(tr("host_relay_url_prompt")))
 	transportMode := parseHostTransportChoice(t.ask(tr("host_transport_prompt")))
 
 	hostCfg := netp2p.HostConfig{TransportMode: transportMode}
@@ -291,25 +291,45 @@ func maskedSnapshotForSeat(s truco.Snapshot, seat int) truco.Snapshot {
 			out.Players[i].Hand = append([]truco.Card(nil), s.Players[i].Hand...)
 			continue
 		}
-		out.Players[i].Hand = nil
+		out.Players[i].Hand = make([]truco.Card, len(s.Players[i].Hand))
 	}
 	return out
 }
 
 func (t *TUI) runClientMatch(cli *netp2p.ClientSession) error {
 	var initial *truco.Snapshot
+	timer := time.NewTimer(15 * time.Second)
+	defer timer.Stop()
 	for initial == nil {
 		select {
 		case st := <-cli.StateUpdates():
 			s := st
 			initial = &s
-		case <-time.After(2 * time.Second):
+		case ev := <-cli.Events():
+			if ev == netp2p.ClientEventHostShutdown {
+				return errors.New(tr("online_host_shutdown"))
+			}
+			if ev == netp2p.ClientEventHostLostFailover {
+				return errors.New(tr("online_host_lost_failover"))
+			}
+		case <-cli.Done():
+			return errors.New(tr("online_host_shutdown"))
+		case <-timer.C:
 			return fmt.Errorf("%s", tr("timeout_initial_state"))
 		}
 	}
 	model := newOnlineClientModel(cli, *initial)
 	p := tea.NewProgram(model, tea.WithAltScreen())
-	if _, err := p.Run(); err != nil {
+	fm, err := p.Run()
+	if final, ok := fm.(onlineMatchModel); ok {
+		if final.host != nil {
+			_ = final.host.Close()
+		}
+		if final.cli != nil && final.cli != cli {
+			_ = final.cli.Close()
+		}
+	}
+	if err != nil {
 		return err
 	}
 	return nil

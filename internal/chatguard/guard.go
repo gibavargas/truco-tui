@@ -277,6 +277,9 @@ func hasExcessiveRepetition(s string, maxRepeat int) bool {
 			streak = 0
 			continue
 		}
+		if isCombiningMark(r) {
+			continue
+		}
 		lr := unicode.ToLower(r)
 		if lr == last {
 			streak++
@@ -445,7 +448,11 @@ func (l *Limiter) CheckAndRecord(senderID, rawText string) (string, error) {
 				dupCount++
 			}
 		}
-		if dupCount >= l.policy.DuplicateLimit-1 {
+		threshold := l.policy.DuplicateLimit - 1
+		if threshold < 1 {
+			threshold = 1
+		}
+		if dupCount >= threshold {
 			l.recordViolationLocked(st, now)
 			return "", &GuardError{
 				Code:    CodeDuplicateSpam,
@@ -491,6 +498,17 @@ func (l *Limiter) CheckAndRecord(senderID, rawText string) (string, error) {
 	}
 
 	st.messages = append(st.messages, messageRecord{at: now, norm: norm})
+	if len(l.senders) > 64 {
+		for id, other := range l.senders {
+			if id == senderID {
+				continue
+			}
+			l.pruneStateLocked(other, now)
+			if len(other.messages) == 0 && len(other.violations) == 0 && other.mutedUntil.IsZero() {
+				delete(l.senders, id)
+			}
+		}
+	}
 	return sanitized, nil
 }
 

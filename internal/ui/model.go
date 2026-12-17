@@ -40,6 +40,10 @@ type UIModel struct {
 	isOnline       bool
 	isHost         bool
 	faceDownMode   bool
+	hostSeat       int
+	cpuScheduleID  int
+	cpuPending     bool
+	replacementKey string
 
 	visualState
 }
@@ -47,6 +51,8 @@ type UIModel struct {
 type syncMsg struct {
 	snapshot truco.Snapshot
 	err      error
+	cpuDone  bool
+	schedID  int
 }
 
 type clearTrickOverlayMsg struct {
@@ -65,22 +71,44 @@ type uiTickMsg struct{}
 
 func InitialModel(g *truco.Game) UIModel {
 	snap := g.Snapshot(0)
+	chatLog := []string{tr("chat_welcome")}
+	if author, question, ok := truco.GenerateCPUQuestion(g, 0, localeCode()); ok {
+		chatLog = appendChatLine(chatLog, author, question)
+	}
+	isCPU := !snap.MatchFinished
+	if isCPU {
+		isCPU, _ = g.IsCPUTurn()
+	}
+	schedID := 0
+	if isCPU {
+		schedID = 1
+	}
 	return UIModel{
 		game:           g,
 		snapshot:       snap,
 		activeTab:      "mesa",
-		chatLog:        []string{tr("chat_welcome")},
+		chatLog:        chatLog,
 		chatGuard:      chatguard.NewDefaultLimiter(),
 		localPlayerIdx: 0,
 		isOnline:       false,
 		isHost:         false,
+		cpuPending:     isCPU,
+		cpuScheduleID:  schedID,
 		visualState:    newVisualState(snap),
 	}
 }
 
 func (m UIModel) Init() tea.Cmd {
+	var cpuCmd tea.Cmd
+	if m.cpuPending && m.game != nil && !m.snapshot.MatchFinished {
+		cpuCmd = cpuStepCmd(m.game, m.localPlayerIdx, m.cpuScheduleID)
+	} else if !m.cpuPending && m.game != nil && !m.snapshot.MatchFinished {
+		if isCPU, _ := m.game.IsCPUTurn(); isCPU {
+			cpuCmd = cpuStepCmd(m.game, m.localPlayerIdx, m.cpuScheduleID)
+		}
+	}
 	return tea.Batch(
-		maybeScheduleCPUCmd(m.game, m.snapshot, m.localPlayerIdx),
+		cpuCmd,
 		uiTickCmd(),
 	)
 }
@@ -91,33 +119,38 @@ func snapshotCmd(g *truco.Game, localPlayerIdx int) tea.Cmd {
 	}
 }
 
-func cpuStepCmd(g *truco.Game, localPlayerIdx int) tea.Cmd {
+func cpuStepCmd(g *truco.Game, localPlayerIdx, schedID int) tea.Cmd {
 	return tea.Tick(cpuTurnDelay, func(time.Time) tea.Msg {
 		snap := g.Snapshot(localPlayerIdx)
 		if snap.MatchFinished {
-			return syncMsg{snapshot: snap}
+			return syncMsg{snapshot: snap, cpuDone: true, schedID: schedID}
 		}
 		isCPU, pid := g.IsCPUTurn()
 		if !isCPU {
-			return syncMsg{snapshot: snap}
+			return syncMsg{snapshot: snap, cpuDone: true, schedID: schedID}
 		}
 		act := truco.DecideCPUActionCpp(g, pid)
 		if err := applyCPUActionToGame(g, pid, act); err != nil {
-			return syncMsg{snapshot: g.Snapshot(localPlayerIdx), err: err}
+			return syncMsg{snapshot: g.Snapshot(localPlayerIdx), err: err, cpuDone: true, schedID: schedID}
 		}
-		return syncMsg{snapshot: g.Snapshot(localPlayerIdx)}
+		return syncMsg{snapshot: g.Snapshot(localPlayerIdx), cpuDone: true, schedID: schedID}
 	})
 }
 
-func maybeScheduleCPUCmd(g *truco.Game, snap truco.Snapshot, localPlayerIdx int) tea.Cmd {
-	if snap.MatchFinished {
+func (m *UIModel) maybeScheduleCPUCmd() tea.Cmd {
+	if m.game == nil || m.snapshot.MatchFinished {
 		return nil
 	}
-	isCPU, _ := g.IsCPUTurn()
+	if m.cpuPending {
+		return nil
+	}
+	isCPU, _ := m.game.IsCPUTurn()
 	if !isCPU {
 		return nil
 	}
-	return cpuStepCmd(g, localPlayerIdx)
+	m.cpuPending = true
+	m.cpuScheduleID++
+	return cpuStepCmd(m.game, m.localPlayerIdx, m.cpuScheduleID)
 }
 
 func clearTrickOverlayCmd(id int) tea.Cmd {
@@ -153,16 +186,22 @@ func (m UIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 
 	case syncMsg:
+		if msg.cpuDone && msg.schedID == m.cpuScheduleID {
+			m.cpuPending = false
+		}
 		prev := m.snapshot
 		m.snapshot = msg.snapshot
 		if !m.canFaceDownNow() {
 			m.faceDownMode = false
 		}
 		m.visualState.applySnapshotVisualTransitions(prev, m.snapshot)
+		if author, question, ok := truco.GenerateCPUQuestion(m.game, m.localPlayerIdx, localeCode()); ok {
+			m.chatLog = appendChatLine(m.chatLog, author, question)
+		}
 		cmds := []tea.Cmd{
 			m.visualState.updateTrickOverlay(m.snapshot, m.localPlayerIdx),
 			m.visualState.updatePlayAnimation(m.snapshot),
-			maybeScheduleCPUCmd(m.game, m.snapshot, m.localPlayerIdx),
+			(&m).maybeScheduleCPUCmd(),
 		}
 		if msg.err != nil {
 			if errCmd := m.setTransientError(msg.err); errCmd != nil {
@@ -188,7 +227,7 @@ func (m UIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		switch msg.String() {
-		case "ctrl+c", "q":
+		case "ctrl+c":
 			return m, tea.Quit
 		case "tab":
 			if m.activeTab == "mesa" {
@@ -202,7 +241,7 @@ func (m UIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.chatCursor = len([]rune(m.chatInput))
 			}
 			m.snapshot = m.game.Snapshot(m.localPlayerIdx)
-			return m, maybeScheduleCPUCmd(m.game, m.snapshot, m.localPlayerIdx)
+			return m, (&m).maybeScheduleCPUCmd()
 		}
 		if submitted, handled := m.handleChatInputKey(msg); handled {
 			if submitted != "" {
@@ -215,13 +254,18 @@ func (m UIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				actor := safePlayerName(m.snapshot.Players, m.localPlayerIdx)
 				m.chatLog = appendChatLine(m.chatLog, actor, clean)
+				if author, reply, ok := truco.HandlePartnerChat(m.game, m.localPlayerIdx, clean, localeCode()); ok {
+					m.chatLog = appendChatLine(m.chatLog, author, reply)
+				}
 			}
 			return m, nil
 		}
 		switch strings.ToLower(msg.String()) {
+		case "q":
+			return m, tea.Quit
 		case "v":
 			if !m.canFaceDownNow() {
-				return m, m.setTransientError(errors.New("carta virada indisponível agora"))
+				return m, m.setTransientError(errors.New(tr("facedown_unavailable")))
 			}
 			m.faceDownMode = !m.faceDownMode
 			return m, nil

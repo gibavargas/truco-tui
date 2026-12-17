@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -43,37 +44,54 @@ type onlineLobbyModel struct {
 
 	startMatch bool
 	back       bool
+	done       chan struct{}
+	closeOnce  *sync.Once
 
-	input  string
-	cursor int
-	events []string
-	err    error
-	frame  int
+	input      string
+	cursor     int
+	events     []string
+	lastInvite string
+	err        error
+	frame      int
+	width      int
+	height     int
 }
 
 func newOnlineLobbyHostModel(host *netp2p.HostSession, key string) onlineLobbyModel {
 	return onlineLobbyModel{
-		mode:   lobbyModeHost,
-		host:   host,
-		key:    key,
-		events: []string{},
+		mode:      lobbyModeHost,
+		host:      host,
+		key:       key,
+		done:      make(chan struct{}),
+		closeOnce: &sync.Once{},
+		events:    []string{},
 	}
 }
 
 func newOnlineLobbyClientModel(cli *netp2p.ClientSession) onlineLobbyModel {
 	return onlineLobbyModel{
-		mode:   lobbyModeClient,
-		cli:    cli,
-		events: []string{},
+		mode:      lobbyModeClient,
+		cli:       cli,
+		done:      make(chan struct{}),
+		closeOnce: &sync.Once{},
+		events:    []string{},
+	}
+}
+
+func (m *onlineLobbyModel) stopListeners() {
+	if m.closeOnce != nil && m.done != nil {
+		m.closeOnce.Do(func() {
+			close(m.done)
+		})
 	}
 }
 
 func (m onlineLobbyModel) Init() tea.Cmd {
 	cmds := []tea.Cmd{onlineLobbyTickCmd()}
 	if m.mode == lobbyModeHost {
-		cmds = append(cmds, waitHostLobbyEventCmd(m.host))
+		cmds = append(cmds, waitHostLobbyEventCmd(m.host, m.done))
 	} else {
-		cmds = append(cmds, waitClientLobbyEventCmd(m.cli))
+		cmds = append(cmds, waitClientLobbyEventCmd(m.cli, m.done))
 	}
 	return tea.Batch(cmds...)
 }
@@ -84,26 +102,44 @@ func onlineLobbyTickCmd() tea.Cmd {
 	})
 }
 
-func waitHostLobbyEventCmd(host *netp2p.HostSession) tea.Cmd {
+func waitHostLobbyEventCmd(host *netp2p.HostSession, done <-chan struct{}) tea.Cmd {
 	return func() tea.Msg {
-		ev, ok := <-host.Events()
-		return onlineLobbyHostEventMsg{text: ev, ok: ok}
+		select {
+		case <-done:
+			return onlineLobbyHostEventMsg{ok: false}
+		case <-host.Done():
+			return onlineLobbyHostEventMsg{ok: false}
+		case ev, ok := <-host.Events():
+			return onlineLobbyHostEventMsg{text: ev, ok: ok}
+		}
 	}
 }
 
-func waitClientLobbyEventCmd(cli *netp2p.ClientSession) tea.Cmd {
+func waitClientLobbyEventCmd(cli *netp2p.ClientSession, done <-chan struct{}) tea.Cmd {
 	return func() tea.Msg {
-		ev, ok := <-cli.Events()
-		return onlineLobbyClientEventMsg{text: ev, ok: ok}
+		select {
+		case <-done:
+			return onlineLobbyClientEventMsg{ok: false}
+		case <-cli.Done():
+			return onlineLobbyClientEventMsg{ok: false}
+		case ev, ok := <-cli.Events():
+			return onlineLobbyClientEventMsg{text: ev, ok: ok}
+		}
 	}
 }
 
 func (m onlineLobbyModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		return m, nil
+
 	case onlineLobbyTickMsg:
 		m.frame++
 		if m.mode == lobbyModeClient && m.cli != nil && m.cli.GameStarted() {
 			m.startMatch = true
+			(&m).stopListeners()
 			return m, tea.Quit
 		}
 		return m, onlineLobbyTickCmd()
@@ -115,26 +151,55 @@ func (m onlineLobbyModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if strings.TrimSpace(msg.text) != "" {
 			m.events = append(m.events, msg.text)
 		}
-		return m, waitHostLobbyEventCmd(m.host)
+		return m, waitHostLobbyEventCmd(m.host, m.done)
 
 	case onlineLobbyClientEventMsg:
 		if !msg.ok {
 			return m, nil
 		}
-		if strings.TrimSpace(msg.text) != "" {
+		if msg.text == netp2p.ClientEventHostLostFailover {
+			m.err = errors.New(tr("online_host_lost_failover"))
+			(&m).stopListeners()
+			return m, nil
+		}
+		if msg.text == netp2p.ClientEventHostShutdown {
+			m.err = errors.New(tr("online_host_shutdown"))
+			(&m).stopListeners()
+			return m, nil
+		}
+		if strings.HasPrefix(msg.text, "[replacement_invite] ") {
+			rest := strings.TrimSpace(strings.TrimPrefix(msg.text, "[replacement_invite] "))
+			if seatStr, keyStr, ok := strings.Cut(rest, " "); ok {
+				if seatIdx, err := strconv.Atoi(strings.TrimSpace(seatStr)); err == nil {
+					m.lastInvite = strings.TrimSpace(keyStr)
+					m.events = append(m.events, fmt.Sprintf(tr("online_replacement_invite_format"), seatIdx+1, m.lastInvite))
+				}
+			}
+		} else if strings.TrimSpace(msg.text) != "" {
 			m.events = append(m.events, msg.text)
 		}
 		if m.cli != nil && m.cli.GameStarted() {
 			m.startMatch = true
+			(&m).stopListeners()
 			return m, tea.Quit
 		}
-		return m, waitClientLobbyEventCmd(m.cli)
+		return m, waitClientLobbyEventCmd(m.cli, m.done)
 
 	case tea.KeyMsg:
 		switch msg.String() {
-		case "ctrl+c", "q":
+		case "ctrl+c":
 			m.back = true
+			(&m).stopListeners()
 			return m, tea.Quit
+		case "esc":
+			if strings.TrimSpace(m.input) == "" {
+				m.back = true
+				(&m).stopListeners()
+				return m, tea.Quit
+			}
+			m.input = ""
+			m.cursor = 0
+			return m, nil
 		case "enter":
 			line := strings.TrimSpace(m.input)
 			m.input = ""
@@ -194,6 +259,7 @@ func (m *onlineLobbyModel) handleSubmit(line string) tea.Cmd {
 	}
 	if lower == "back" {
 		m.back = true
+		m.stopListeners()
 		return tea.Quit
 	}
 	m.err = nil
@@ -205,6 +271,7 @@ func (m *onlineLobbyModel) handleSubmit(line string) tea.Cmd {
 				return nil
 			}
 			m.startMatch = true
+			m.stopListeners()
 			return tea.Quit
 		}
 		if strings.HasPrefix(lower, "chat ") {
@@ -214,19 +281,28 @@ func (m *onlineLobbyModel) handleSubmit(line string) tea.Cmd {
 			return nil
 		}
 		if strings.HasPrefix(lower, "vote ") {
-			if seat, err := strconv.Atoi(strings.TrimSpace(line[len("vote "):])); err == nil && seat > 0 {
-				m.host.CastHostVote(0, seat-1)
+			seat, err := strconv.Atoi(strings.TrimSpace(line[len("vote "):]))
+			if err != nil || seat <= 0 {
+				m.err = errors.New(tr("online_cmd_invalid_slot"))
+				return nil
+			}
+			if verr := m.host.CastHostVote(0, seat-1); verr != nil {
+				m.err = verr
 			}
 			return nil
 		}
 		if strings.HasPrefix(lower, "invite ") {
-			if seat, err := strconv.Atoi(strings.TrimSpace(line[len("invite "):])); err == nil && seat > 0 {
-				key, errReq := m.host.RequestReplacementInvite(0, seat-1)
-				if errReq != nil {
-					m.err = errReq
-				} else {
-					m.events = append(m.events, fmt.Sprintf("[system] Invite key for slot %d: %s", seat, key))
-				}
+			seat, err := strconv.Atoi(strings.TrimSpace(line[len("invite "):]))
+			if err != nil || seat <= 0 {
+				m.err = errors.New(tr("online_cmd_invalid_slot"))
+				return nil
+			}
+			key, errReq := m.host.RequestReplacementInvite(0, seat-1)
+			if errReq != nil {
+				m.err = errReq
+			} else {
+				m.lastInvite = key
+				m.events = append(m.events, fmt.Sprintf(tr("online_replacement_invite_format"), seat, key))
 			}
 			return nil
 		}
@@ -238,8 +314,24 @@ func (m *onlineLobbyModel) handleSubmit(line string) tea.Cmd {
 			return nil
 		}
 		if strings.HasPrefix(lower, "vote ") {
-			if seat, err := strconv.Atoi(strings.TrimSpace(line[len("vote "):])); err == nil && seat > 0 {
-				m.cli.SendHostVote(seat - 1)
+			seat, err := strconv.Atoi(strings.TrimSpace(line[len("vote "):]))
+			if err != nil || seat <= 0 {
+				m.err = errors.New(tr("online_cmd_invalid_slot"))
+				return nil
+			}
+			if verr := m.cli.SendHostVote(seat - 1); verr != nil {
+				m.err = verr
+			}
+			return nil
+		}
+		if strings.HasPrefix(lower, "invite ") {
+			seat, err := strconv.Atoi(strings.TrimSpace(line[len("invite "):]))
+			if err != nil || seat <= 0 {
+				m.err = errors.New(tr("online_cmd_invalid_slot"))
+				return nil
+			}
+			if verr := m.cli.RequestReplacementInvite(seat - 1); verr != nil {
+				m.err = verr
 			}
 			return nil
 		}
@@ -276,13 +368,20 @@ func (m onlineLobbyModel) View() string {
 		prompt = tr("host_prompt")
 	}
 
+	contentW := 72
+	if m.width > 0 {
+		contentW = maxInt(28, m.width-10)
+	}
 	lines = append(lines, headerStyle.AlignHorizontal(0.5).Render(tr("online_title")))
 	lines = append(lines, lobbyHelpStyle.Render(tr("lobby_help")))
 	lines = append(lines, "")
 	lines = append(lines, titleKey)
 	if m.mode == lobbyModeHost {
 		lines = append(lines, tr("host_share_key"))
-		lines = append(lines, m.key)
+		lines = append(lines, lipgloss.NewStyle().Width(contentW).Render(m.key))
+	}
+	if m.lastInvite != "" {
+		lines = append(lines, lipgloss.NewStyle().Width(contentW).Render(m.lastInvite))
 	}
 	lines = append(lines, tr("line_sep"))
 
@@ -304,7 +403,7 @@ func (m onlineLobbyModel) View() string {
 	lines = append(lines, "")
 	lines = append(lines, cmdKey)
 	for _, line := range tail(m.events, 6) {
-		lines = append(lines, "  "+clip(line, 96))
+		lines = append(lines, "  "+clip(line, contentW-2))
 	}
 	if m.err != nil {
 		lines = append(lines, "")

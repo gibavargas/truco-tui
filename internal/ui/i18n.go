@@ -184,6 +184,23 @@ var translations = map[locale]map[string]string{
 		"log_match_ended_prefix":               "Partida encerrada:",
 		"terminal_too_small_title":             "MESA MUITO PEQUENA",
 		"terminal_too_small_desc":              "Por favor, redimensione o terminal para pelo menos %dx%d.\nDimensões atuais: %dx%d.",
+		"host_relay_url_prompt":                "Relay URL (opcional, Enter para P2P direto): ",
+		"facedown_unavailable":                 "carta virada indisponível agora",
+		"online_failover_missing_session":      "sessão cliente ausente para failover",
+		"online_failover_missing_state":        "estado insuficiente para failover automático",
+		"online_failover_no_candidate":         "não foi possível eleger novo host",
+		"online_failover_no_addr":              "endereço do host eleito indisponível",
+		"online_failover_rejoin_failed":        "failover não concluiu reconexão: %w",
+		"online_replacement_invite_format":     "[system] Convite de reposição (slot %d): %s",
+		"online_host_lost_failover":            "Host desconectou; failover não disponível no lobby.",
+		"online_host_shutdown":                 "Host encerrou a sessão.",
+		"status_mao_de_onze_respond_format":    "⚠  MÃO DE 11 (VALE 3)! Responder: [a]ceitar  [r]ecusar",
+		"status_mao_de_onze_wait_format":       "⚠  MÃO DE 11 (VALE 3) · Time %d decidindo...",
+		"status_mao_de_ferro":                  "🔥 MÃO DE FERRO (11x11) · Cartas no escuro!",
+		"center_mao_de_onze_format":            "⚠ MÃO DE 11 (VALE 3) · TIME %d",
+		"center_mao_de_ferro":                  "🔥 MÃO DE FERRO (11x11) · CARTAS NO ESCURO",
+		"trick_pile_label":                     "MONTE:",
+		"trick_pile_short_format":              "MONTE×%d",
 	},
 	localeENUS: {
 		"app_title":                            "TRUCO PAULISTA - GO TUI",
@@ -353,6 +370,23 @@ var translations = map[locale]map[string]string{
 		"log_match_ended_prefix":               "Match ended:",
 		"terminal_too_small_title":             "TERMINAL TOO SMALL",
 		"terminal_too_small_desc":              "Please resize your terminal to at least %dx%d.\nCurrent dimensions: %dx%d.",
+		"host_relay_url_prompt":                "Relay URL (optional, Enter for direct P2P): ",
+		"facedown_unavailable":                 "face-down card unavailable right now",
+		"online_failover_missing_session":      "client session missing for failover",
+		"online_failover_missing_state":        "insufficient state for automatic failover",
+		"online_failover_no_candidate":         "could not elect a new host",
+		"online_failover_no_addr":              "elected host address unavailable",
+		"online_failover_rejoin_failed":        "failover failed to reconnect: %w",
+		"online_replacement_invite_format":     "[system] Replacement invite (slot %d): %s",
+		"online_host_lost_failover":            "Host disconnected; failover is not available in lobby.",
+		"online_host_shutdown":                 "Host closed the session.",
+		"status_mao_de_onze_respond_format":    "⚠  HAND OF 11 (WORTH 3)! Respond: [a]ccept  [r]efuse",
+		"status_mao_de_onze_wait_format":       "⚠  HAND OF 11 (WORTH 3) · Team %d deciding...",
+		"status_mao_de_ferro":                  "🔥 IRON HAND (11x11) · Blind cards!",
+		"center_mao_de_onze_format":            "⚠ HAND OF 11 (WORTH 3) · TEAM %d",
+		"center_mao_de_ferro":                  "🔥 IRON HAND (11x11) · BLIND CARDS",
+		"trick_pile_label":                     "PILES:",
+		"trick_pile_short_format":              "PILES×%d",
 	},
 }
 
@@ -417,6 +451,27 @@ func currentLocale() locale {
 
 func Translate(key string) string {
 	return tr(key)
+}
+
+func NormalizeLocale(code string) (string, bool) {
+	l := normalizeLocaleCode(code)
+	if l == "" {
+		return "", false
+	}
+	return string(l), true
+}
+
+func TranslateForLocale(code, key string) string {
+	l := normalizeLocaleCode(code)
+	if l == "" {
+		l = currentLocale()
+	}
+	if m, ok := translations[l]; ok {
+		if v, ok := m[key]; ok {
+			return v
+		}
+	}
+	return key
 }
 
 func SetLocale(code string) bool {

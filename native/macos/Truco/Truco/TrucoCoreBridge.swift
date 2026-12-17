@@ -18,6 +18,10 @@ final class TrucoAppStore: ObservableObject {
         bundle?.ui?.actions?.can_close_session == true
     }
 
+    init() {
+        refreshSnapshot()
+    }
+
     // MARK: - Offline
 
     func startOffline(names: [String], cpuFlags: [Bool]) {
@@ -68,8 +72,13 @@ final class TrucoAppStore: ObservableObject {
             payload["card_index"] = cardIndex
             payload["face_down"] = faceDown
         }
+        let intentJSON = makeIntentJSON(kind: "game_action", payload: payload)
+        let bridge = self.bridge
         Task {
-            if let result = bridge.dispatch(intentJSON: makeIntentJSON(kind: "game_action", payload: payload)) {
+            let result = await Task.detached(priority: .userInitiated) {
+                bridge.dispatch(intentJSON: intentJSON)
+            }.value
+            if let result {
                 self.status = self.runtimeErrorSummary(from: result) ?? "Erro: \(result)"
             }
             refreshSnapshot()
@@ -94,12 +103,25 @@ final class TrucoAppStore: ObservableObject {
     
     func closeSession() {
         guard canCloseSession else { return }
-        dispatchIntent(json: makeIntentJSON(kind: "close_session"))
-        events.removeAll()
+        let json = makeIntentJSON(kind: "close_session")
+        let bridge = self.bridge
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                bridge.dispatch(intentJSON: json)
+            }.value
+            if let result {
+                status = runtimeErrorSummary(from: result) ?? "Erro: \(result)"
+            }
+            refreshSnapshot()
+            if mode == "idle" {
+                isPolling = false
+                events.removeAll()
+            }
+        }
     }
 
     func newHand() {
-        guard let mode = bundle?.mode, mode == "offline_match" || mode == "host_match" else { return }
+        guard bundle?.ui?.actions?.can_new_hand == true else { return }
         dispatchIntent(json: makeIntentJSON(kind: "new_hand"))
     }
 
@@ -108,8 +130,12 @@ final class TrucoAppStore: ObservableObject {
     }
 
     func dispatchIntent(json: String) {
+        let bridge = self.bridge
         Task {
-            if let result = bridge.dispatch(intentJSON: json) {
+            let result = await Task.detached(priority: .userInitiated) {
+                bridge.dispatch(intentJSON: json)
+            }.value
+            if let result {
                 status = runtimeErrorSummary(from: result) ?? "Erro: \(result)"
             }
             refreshSnapshot()
@@ -124,8 +150,11 @@ final class TrucoAppStore: ObservableObject {
     // MARK: - Internal
 
     private func dispatchAndPoll(intent: String, successStatus: String) {
+        let bridge = self.bridge
         Task {
-            let result = bridge.dispatch(intentJSON: intent)
+            let result = await Task.detached(priority: .userInitiated) {
+                bridge.dispatch(intentJSON: intent)
+            }.value
             refreshSnapshot()
 
             if let result {
@@ -171,14 +200,29 @@ final class TrucoAppStore: ObservableObject {
     private func startPollingLoop() {
         let bridge = self.bridge
         Task.detached { [weak self, bridge] in
-            guard let self else { return }
-            while await self.isPolling {
-                if let eventJsonStr = bridge.pollEventJSON() {
-                    await self.consumePolledEvent(eventJsonStr)
+            while true {
+                guard let store = self else { break }
+                let stillPolling = await store.isPolling
+                if !stillPolling {
+                    break
                 }
-                await self.refreshSnapshot(using: bridge)
+                var drained: [String] = []
+                for _ in 0..<64 {
+                    guard let eventJsonStr = bridge.pollEventJSON() else { break }
+                    drained.append(eventJsonStr)
+                }
+                if !drained.isEmpty {
+                    await store.consumePolledEvents(drained)
+                }
+                await store.refreshSnapshot(using: bridge)
                 try? await Task.sleep(nanoseconds: 50_000_000) // 50ms
             }
+        }
+    }
+
+    private func consumePolledEvents(_ batch: [String]) {
+        for eventJSON in batch {
+            consumePolledEvent(eventJSON)
         }
     }
 
@@ -208,11 +252,27 @@ final class TrucoAppStore: ObservableObject {
 
 final class TrucoCoreBridge: @unchecked Sendable {
     private static let requiredCoreAPIVersion = 1
+    private static let requiredProtocolVersion = 2
     private static let requiredSnapshotSchemaVersion = 2
     private let handle: UInt
 
     init() {
-        self.handle = UInt(TrucoCoreCreate())
+        let appDataDir = FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("Truco", isDirectory: true)
+            .path ?? ""
+        let configObject: [String: String] = ["app_data_dir": appDataDir]
+        let configJSON: String
+        if let data = try? JSONSerialization.data(withJSONObject: configObject),
+           let str = String(data: data, encoding: .utf8) {
+            configJSON = str
+        } else {
+            configJSON = "{}"
+        }
+        self.handle = configJSON.withCString { cStr in
+            UInt(TrucoCoreCreateWithConfigJSON(UnsafeMutablePointer(mutating: cStr)))
+        }
         guard self.handle != 0 else {
             fatalError("Failed to initialize the shared Truco runtime.")
         }
@@ -229,10 +289,11 @@ final class TrucoCoreBridge: @unchecked Sendable {
         }
 
         guard versions.core_api_version == Self.requiredCoreAPIVersion,
+              versions.protocol_version == Self.requiredProtocolVersion,
               versions.snapshot_schema_version == Self.requiredSnapshotSchemaVersion else {
             fatalError(
-                "Incompatible Truco runtime. Expected core_api=\(Self.requiredCoreAPIVersion), snapshot_schema=\(Self.requiredSnapshotSchemaVersion); " +
-                "found core_api=\(versions.core_api_version ?? -1), snapshot_schema=\(versions.snapshot_schema_version ?? -1)."
+                "Incompatible Truco runtime. Expected core_api=\(Self.requiredCoreAPIVersion), protocol=\(Self.requiredProtocolVersion), snapshot_schema=\(Self.requiredSnapshotSchemaVersion); " +
+                "found core_api=\(versions.core_api_version ?? -1), protocol=\(versions.protocol_version ?? -1), snapshot_schema=\(versions.snapshot_schema_version ?? -1)."
             )
         }
     }

@@ -57,6 +57,16 @@ struct GameState {
 
     // Can I ask truco right now?
     bool canAskTruco;
+    bool isMaoDeFerro = false;
+
+    // Refined tactical context & partner signaling
+    int numPlayers = 2;             // 2 or 4
+    int round1Status = -1;          // -1=not played, 0=our team won, 1=they won, 2=tied
+    int remainingAfterMe = 0;       // players remaining in trick after me
+    bool partnerStillToPlay = false;
+    bool opponentStillToPlay = false;
+    int partnerSignalStrength = 0;  // 0=unknown, 1=weak, 2=medium, 3=strong, 4=manilha
+    int partnerSignalIntent = 0;    // 0=none, 1=truco, 2=fold, 3=facedown, 4=cover
 };
 
 // Analyze who is leading the current trick
