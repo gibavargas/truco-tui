@@ -115,6 +115,9 @@ func DecideCPUActionCpp(g *Game, playerID int) CPUAction {
 	if len(cards) == 0 {
 		return CPUAction{Kind: "refuse"}
 	}
+	if snap.CurrentHand.MaoDeOnzePending || snap.CurrentHand.IsMaoDeFerro {
+		return DecideCPUAction(g, playerID)
+	}
 
 	// Build hand arrays
 	handSuits := make([]C.int, len(cards))
@@ -124,17 +127,20 @@ func DecideCPUActionCpp(g *Game, playerID int) CPUAction {
 		handRanks[i] = C.int(rankToC(c.Rank))
 	}
 
-	// Build table card arrays
+	// Build table card arrays (skip face-down cards, which have zero power and are masked).
 	tableCards := snap.CurrentHand.RoundCards
-	tblSuits := make([]C.int, len(tableCards))
-	tblRanks := make([]C.int, len(tableCards))
-	tblPids := make([]C.int, len(tableCards))
-	tblTeams := make([]C.int, len(tableCards))
-	for i, pc := range tableCards {
-		tblSuits[i] = C.int(suitToC(pc.Card.Suit))
-		tblRanks[i] = C.int(rankToC(pc.Card.Rank))
-		tblPids[i] = C.int(pc.PlayerID)
-		tblTeams[i] = C.int(teamForPlayer(snap.Players, pc.PlayerID))
+	tblSuits := make([]C.int, 0, len(tableCards))
+	tblRanks := make([]C.int, 0, len(tableCards))
+	tblPids := make([]C.int, 0, len(tableCards))
+	tblTeams := make([]C.int, 0, len(tableCards))
+	for _, pc := range tableCards {
+		if pc.FaceDown || pc.Card.Rank == "" {
+			continue
+		}
+		tblSuits = append(tblSuits, C.int(suitToC(pc.Card.Suit)))
+		tblRanks = append(tblRanks, C.int(rankToC(pc.Card.Rank)))
+		tblPids = append(tblPids, C.int(pc.PlayerID))
+		tblTeams = append(tblTeams, C.int(teamForPlayer(snap.Players, pc.PlayerID)))
 	}
 
 	// cgo requires valid pointers; &slice[0] panics on empty slices, which is
@@ -198,7 +204,7 @@ func DecideCPUActionCpp(g *Game, playerID int) CPUAction {
 		tblRanksPtr,
 		tblPidsPtr,
 		tblTeamsPtr,
-		C.int(len(tableCards)),
+		C.int(len(tblSuits)),
 	)
 	cs.can_ask_truco = 0
 	if g.CanAskTrucoByPlayer(playerID) {

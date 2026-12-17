@@ -75,13 +75,17 @@ export function renderGameScreen(params: GameScreenParams): string {
   const tableTitle = isOnlineMode ? t("game_title_online") : t("game_title_offline");
   const signal = match.MatchFinished
     ? t("status_match_end")
-    : pendingFor === localTeamID
-      ? t("status_pending_you", raiseLabel(pendingTo))
-      : pendingFor >= 0
-        ? t("status_pending_other", playerName(match, match.TurnPlayer), raiseLabel(pendingTo))
-        : isYourTurn
-          ? t("status_your_turn")
-          : t("status_wait_turn", playerName(match, match.TurnPlayer));
+    : match.CurrentHand.MaoDeOnzePending
+      ? (match.CurrentHand.MaoDeOnzeTeam === localTeamID ? "Mão de 11! Jogar valendo 3 pontos ou correr?" : "Mão de 11 do adversário — aguardando decisão...")
+      : match.CurrentHand.IsMaoDeFerro
+        ? "Mão de Ferro (11×11) — cartas no escuro!"
+        : pendingFor === localTeamID
+          ? t("status_pending_you", raiseLabel(pendingTo))
+          : pendingFor >= 0
+            ? t("status_pending_other", playerName(match, match.TurnPlayer), raiseLabel(pendingTo))
+            : isYourTurn
+              ? t("status_your_turn")
+              : t("status_wait_turn", playerName(match, match.TurnPlayer));
 
   const opponentTeamID = localTeamID === 0 ? 1 : 0;
   const usScore = teamScore(match, localTeamID);
@@ -343,18 +347,21 @@ function renderPlayableCard(
   renderCard: (card: Card, size?: "tiny" | "small" | "regular") => string,
   cardLabel: (card: Card) => string,
 ): string {
+  const isHiddenOwnCard = !card.Rank;
+  const renderedCard = isHiddenOwnCard ? `<span class="card-back regular"></span>` : renderCard(card);
+  const displayLabel = isHiddenOwnCard ? `Carta #${index + 1}` : cardLabel(card);
   if (!canPlay) {
-    return `<div class="game10-hand-card game10-hand-card-locked" role="listitem">${renderCard(card)}<span class="card-caption">${escapeHtml(cardLabel(card))}</span></div>`;
+    return `<div class="game10-hand-card game10-hand-card-locked" role="listitem">${renderedCard}<span class="card-caption">${escapeHtml(displayLabel)}</span></div>`;
   }
 
   return `
     <div class="game10-hand-card" role="listitem">
       <form data-api-action="play" data-form-id="play-${index}">
         <input type="hidden" name="cardIndex" value="${index}">
-        <button class="card-button game10-card-button" type="submit" aria-label="${escapeHtml(`${t("game_play")} ${cardLabel(card)}`)}"${busyAttr(`play-${index}`)}>${renderCard(card)}</button>
+        <button class="card-button game10-card-button" type="submit" aria-label="${escapeHtml(`${t("game_play")} ${displayLabel}`)}"${busyAttr(`play-${index}`)}>${renderedCard}</button>
       </form>
-      <span class="card-caption">${escapeHtml(cardLabel(card))}</span>
-      ${canFaceDown ? `<form data-api-action="play" data-form-id="play-down-${index}"><input type="hidden" name="cardIndex" value="${index}"><input type="hidden" name="faceDown" value="true"><button class="ghost-button game10-face-down" type="submit" aria-label="${escapeHtml(`${t("game_face_down")} ${cardLabel(card)}`)}"${busyAttr(`play-down-${index}`)}>${buttonLabel(`play-down-${index}`, t("game_face_down"))}</button></form>` : ""}
+      <span class="card-caption">${escapeHtml(displayLabel)}</span>
+      ${canFaceDown && !isHiddenOwnCard ? `<form data-api-action="play" data-form-id="play-down-${index}"><input type="hidden" name="cardIndex" value="${index}"><input type="hidden" name="faceDown" value="true"><button class="ghost-button game10-face-down" type="submit" aria-label="${escapeHtml(`${t("game_face_down")} ${displayLabel}`)}"${busyAttr(`play-down-${index}`)}>${buttonLabel(`play-down-${index}`, t("game_face_down"))}</button></form>` : ""}
     </div>
   `;
 }

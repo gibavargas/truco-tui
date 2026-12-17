@@ -1010,31 +1010,44 @@ public partial class AppShellViewModel : ObservableObject, IDisposable
         CanSendChat = HasActiveSession && !string.IsNullOrWhiteSpace(ChatInput);
         CanForceTick = hasMatch;
         CanStartNewHand = hasMatch && (bundle.Mode == "offline_match" || bundle.Mode == "host_match");
+        bool isMaoDeOnzePending = match?.CurrentHand?.MaoDeOnzePending == true;
+        bool isMaoDeFerro = match?.CurrentHand?.IsMaoDeFerro == true;
         int currentStake = match?.CurrentHand?.Stake ?? 1;
-        int pendingTo = (match?.PendingRaiseTo ?? 0) > 0
-            ? match!.PendingRaiseTo
-            : currentStake switch { 1 => 3, 3 => 6, 6 => 9, _ => 12 };
-        bool canEscalate = !actions.MustRespond || pendingTo < MatchTargetPoints;
+        int pendingTo = isMaoDeOnzePending
+            ? 3
+            : (match?.PendingRaiseTo ?? 0) > 0
+                ? match!.PendingRaiseTo
+                : currentStake switch { 1 => 3, 3 => 6, 6 => 9, _ => 12 };
+        bool canEscalate = !isMaoDeOnzePending && (!actions.MustRespond || pendingTo < MatchTargetPoints);
 
         CanRequestTruco = hasMatch && actions.CanAskOrRaise && canEscalate;
         CanAcceptTruco = hasMatch && actions.CanAccept;
         CanRefuseTruco = hasMatch && actions.CanRefuse;
         CanAnswerRaise = hasMatch && actions.MustRespond;
         CanPlayCards = hasMatch && actions.CanPlayCard && BottomSeat.HandCount > 0;
-        CanPlayFaceDown = CanPlayCards && (match?.CurrentHand?.Round ?? 0) >= 2;
+        CanPlayFaceDown = CanPlayCards && (match?.CurrentHand?.Round ?? 0) >= 2 && !isMaoDeFerro;
         if (hasMatch && actions.MustRespond)
         {
-            AcceptTrucoLabel = $"[A] Aceitar ({pendingTo})";
-            RefuseTrucoLabel = "[R] Correr";
-            if (pendingTo < MatchTargetPoints)
+            if (isMaoDeOnzePending)
             {
-                string nextCall = GameStateHelper.GetAskTrucoLabel(pendingTo);
-                int nextTo = pendingTo switch { 3 => 6, 6 => 9, _ => 12 };
-                RequestTrucoLabel = $"[T] Subir ({nextCall} {nextTo})";
+                AcceptTrucoLabel = "[A] Jogar Mão de 11 (3)";
+                RefuseTrucoLabel = "[R] Correr (+1)";
+                RequestTrucoLabel = "[T] Subir";
             }
             else
             {
-                RequestTrucoLabel = "[T] Subir";
+                AcceptTrucoLabel = $"[A] Aceitar ({pendingTo})";
+                RefuseTrucoLabel = "[R] Correr";
+                if (pendingTo < MatchTargetPoints)
+                {
+                    string nextCall = GameStateHelper.GetAskTrucoLabel(pendingTo);
+                    int nextTo = pendingTo switch { 3 => 6, 6 => 9, _ => 12 };
+                    RequestTrucoLabel = $"[T] Subir ({nextCall} {nextTo})";
+                }
+                else
+                {
+                    RequestTrucoLabel = "[T] Subir";
+                }
             }
         }
         else

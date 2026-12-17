@@ -1766,7 +1766,8 @@ func (h *HostSession) SendGameStateToSeat(seat int, state Message) {
 			state.SeatSessionIDs[k] = v
 		}
 		if state.State != nil {
-			snap := trimSnapshotForWire(*state.State, scannerMaxBuffer)
+			// Reserva folga para os metadados de failover/envelopamento adicionados ao Message.
+			snap := trimSnapshotForWire(*state.State, scannerMaxBuffer-2048)
 			h.lastState[seat] = snap
 			state.State = &snap
 		}

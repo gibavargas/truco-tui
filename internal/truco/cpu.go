@@ -24,6 +24,33 @@ func DecideCPUAction(g *Game, playerID int) CPUAction {
 	strong, medium := countStrongCards(cards, snap.CurrentHand.Manilha)
 	handQuality := evaluateHand(cards, snap.CurrentHand.Manilha)
 
+	// === Decisão de Mão de 11 ===
+	if snap.CurrentHand.MaoDeOnzePending && snap.CurrentHand.MaoDeOnzeTeam == team {
+		totalStrong := strong
+		totalQuality := handQuality
+		threshold := 3.5
+		if snap.NumPlayers == 4 {
+			threshold = 6.5
+			for _, p := range snap.Players {
+				if p.ID != playerID && p.Team == team {
+					partnerCards := g.HandCards(p.ID)
+					ps, _ := countStrongCards(partnerCards, snap.CurrentHand.Manilha)
+					totalStrong += ps
+					totalQuality += evaluateHand(partnerCards, snap.CurrentHand.Manilha)
+				}
+			}
+		}
+		if totalStrong >= 1 || totalQuality >= threshold {
+			return CPUAction{Kind: "accept"}
+		}
+		return CPUAction{Kind: "refuse"}
+	}
+
+	// === Mão de Ferro (11 x 11): cartas no escuro ===
+	if snap.CurrentHand.IsMaoDeFerro {
+		return CPUAction{Kind: "play", CardIndex: rand.Intn(len(cards))}
+	}
+
 	// === Responder a pedido de truco ===
 	if snap.PendingRaiseFor == team {
 		if shouldRaiseOnResponse(snap, team, handQuality, strong) {
@@ -177,15 +204,10 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, g *Game, playerID int,
 	strongest := strongestCardIndex(cards, manilha)
 
 	// === Jogo coberto (face-down) ===
-	// 1. Se está vencendo a vaza com folga e tem carta fraca, joga coberta pra esconder
-	if hasTable && leadingTeam == team && len(cards) > 1 {
+	// Carta virada só é permitida a partir da 2ª vaza e nunca na Mão de Ferro.
+	// Se está vencendo a vaza com folga e tem carta fraca, joga coberta pra esconder.
+	if s.CurrentHand.Round >= 2 && !s.CurrentHand.IsMaoDeFerro && hasTable && leadingTeam == team && len(cards) > 1 {
 		if CardPower(cards[weakest], manilha) < 5 && rand.Float64() < 0.40 {
-			return weakest, true
-		}
-	}
-	// 2. Primeira vaza, mão forte: joga coberta pra confundir
-	if !hasTable && s.CurrentHand.Round == 1 && len(cards) >= 3 && handQuality >= 6 {
-		if rand.Float64() < 0.25 {
 			return weakest, true
 		}
 	}
@@ -237,6 +259,9 @@ func tableLeadState(s Snapshot) (bestPower int, leadingTeam int, hasCards bool) 
 	bestPower = -1
 	teamCounts := map[int]int{}
 	for _, pc := range s.CurrentHand.RoundCards {
+		if pc.FaceDown || pc.Card.Rank == "" {
+			continue
+		}
 		p := CardPower(pc.Card, s.CurrentHand.Manilha)
 		if p > bestPower {
 			bestPower = p

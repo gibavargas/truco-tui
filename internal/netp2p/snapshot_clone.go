@@ -199,6 +199,7 @@ func RotateFailoverSnapshot(in truco.Snapshot, pivot int) (truco.Snapshot, error
 	out.CurrentHand.Turn = remapPlayer(in.CurrentHand.Turn)
 	out.CurrentHand.RoundStart = remapPlayer(in.CurrentHand.RoundStart)
 	out.CurrentHand.RaiseRequester = remapPlayer(in.CurrentHand.RaiseRequester)
+	out.CurrentHand.TurnBeforeRaise = remapPlayer(in.CurrentHand.TurnBeforeRaise)
 	out.TurnPlayer = remapPlayer(in.TurnPlayer)
 
 	out.CurrentHand.RoundCards = make([]truco.PlayedCard, len(in.CurrentHand.RoundCards))
