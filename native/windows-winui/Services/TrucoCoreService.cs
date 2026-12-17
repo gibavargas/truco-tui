@@ -100,6 +100,16 @@ public sealed class TrucoCoreService : IDisposable
     {
         string json = ReadAndFreeString(NativeMethods.TrucoCoreVersionsJSON())
             ?? throw new InvalidOperationException("Core returned no version payload.");
+        using JsonDocument doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+            !doc.RootElement.TryGetProperty("protocol_version", out _) &&
+            doc.RootElement.TryGetProperty("message", out JsonElement msgEl))
+        {
+            string code = doc.RootElement.TryGetProperty("code", out JsonElement codeEl)
+                ? codeEl.GetString() ?? "versions_failed"
+                : "versions_failed";
+            throw new InvalidOperationException($"{code}: {msgEl.GetString()}");
+        }
         return JsonSerializer.Deserialize<CoreVersions>(json, JsonOptions)
             ?? new CoreVersions();
     }
@@ -187,10 +197,14 @@ public sealed class TrucoCoreService : IDisposable
         => string.Equals(libraryName, "truco-core-ffi", StringComparison.OrdinalIgnoreCase)
            || string.Equals(libraryName, "truco-core-ffi.dll", StringComparison.OrdinalIgnoreCase);
 
-    private static void EnsureCompatibleVersions(CoreVersions versions)
+    public static void EnsureCompatibleVersions(CoreVersions versions)
     {
+        if (versions.ProtocolVersion != RuntimeContract.ProtocolVersion)
+        {
+            throw new InvalidOperationException(
+                $"Incompatible Truco protocol version: expected {RuntimeContract.ProtocolVersion}, got {versions.ProtocolVersion}.");
+        }
         if (versions.CoreApiVersion != RuntimeContract.CoreApiVersion ||
-            versions.ProtocolVersion != RuntimeContract.ProtocolVersion ||
             versions.SnapshotSchemaVersion != RuntimeContract.SnapshotSchemaVersion)
         {
             throw new InvalidOperationException(

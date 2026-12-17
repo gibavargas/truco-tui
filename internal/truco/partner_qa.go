@@ -182,15 +182,6 @@ func normalizePartnerText(raw string) string {
 	return b.String()
 }
 
-func containsAny(s string, patterns ...string) bool {
-	for _, p := range patterns {
-		if strings.Contains(s, p) {
-			return true
-		}
-	}
-	return false
-}
-
 func containsPhrase(s string, patterns ...string) bool {
 	fields := strings.FieldsFunc(s, func(r rune) bool {
 		return (r < 'a' || r > 'z') && (r < '0' || r > '9')

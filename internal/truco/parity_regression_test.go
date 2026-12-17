@@ -200,3 +200,39 @@ func TestPartnerQAIronHandAndCppBehavior(t *testing.T) {
 		t.Fatalf("DecideCPUActionCpp in Mão de Ferro should play face-up, got %+v", act)
 	}
 }
+
+func TestNewGameFromSnapshotPreservesLegitimateThirdTrickEmptyHand(t *testing.T) {
+	orig, err := NewGameWithSeed([]string{"A", "B"}, []bool{false, false}, 77, 88)
+	if err != nil {
+		t.Fatalf("NewGameWithSeed: %v", err)
+	}
+	// Construct a legitimate 3rd-trick mid-round state where player 0 already played their 3rd card
+	// (0 cards left in hand) and player 1 still holds 1 card to respond.
+	orig.mu.Lock()
+	orig.hand.Round = 3
+	orig.hand.TrickResults = []int{0, 1}
+	orig.hand.TrickWins = map[int]int{0: 1, 1: 1}
+	orig.hand.Turn = 1
+	orig.hand.RoundCards = []PlayedCard{
+		{PlayerID: 0, Card: Card{Rank: R3, Suit: Clubs}},
+	}
+	orig.players[0].Hand = nil
+	orig.players[1].Hand = []Card{{Rank: R2, Suit: Hearts}}
+	orig.mu.Unlock()
+
+	authSnap := orig.AuthoritativeSnapshot()
+	restored, err := NewGameFromSnapshot(authSnap)
+	if err != nil {
+		t.Fatalf("NewGameFromSnapshot: %v", err)
+	}
+	got := restored.AuthoritativeSnapshot()
+	if got.CurrentHand.Round != 3 {
+		t.Fatalf("expected round 3 preserved without redeal, got round=%d", got.CurrentHand.Round)
+	}
+	if len(got.Players[0].Hand) != 0 || len(got.Players[1].Hand) != 1 || got.Players[1].Hand[0] != (Card{Rank: R2, Suit: Hearts}) {
+		t.Fatalf("expected 3rd-trick hands preserved, got P0=%v P1=%v", got.Players[0].Hand, got.Players[1].Hand)
+	}
+	if len(got.CurrentHand.RoundCards) != 1 || got.CurrentHand.RoundCards[0].PlayerID != 0 {
+		t.Fatalf("expected RoundCards preserved, got %+v", got.CurrentHand.RoundCards)
+	}
+}
