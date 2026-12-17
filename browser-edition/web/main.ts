@@ -303,9 +303,10 @@ window.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();
   let formId = "";
   if (actions.must_respond) {
+    const pendingTo = state.bundle.match.PendingRaiseTo || nextStake(state.bundle.match.CurrentHand.Stake);
     if (key === "a" && actions.can_accept) {
       formId = "accept";
-    } else if ((key === "t" || key === "s") && actions.can_ask_or_raise) {
+    } else if ((key === "t" || key === "s") && actions.can_ask_or_raise && !state.bundle.match.CurrentHand.MaoDeOnzePending && pendingTo < MATCH_TARGET_POINTS) {
       formId = "raise";
     } else if ((key === "r" || key === "c") && actions.can_refuse) {
       formId = "refuse";
@@ -629,6 +630,10 @@ function normalizeHandState(raw: unknown): MatchSnapshot["CurrentHand"] {
     WinnerTeam: numberValue(source, "WinnerTeam", -1),
     Finished: source.Finished === true,
     PendingRaiseFor: numberValue(source, "PendingRaiseFor", -1),
+    IsMaoDeOnze: source.IsMaoDeOnze === true,
+    IsMaoDeFerro: source.IsMaoDeFerro === true,
+    MaoDeOnzeTeam: numberValue(source, "MaoDeOnzeTeam", -1),
+    MaoDeOnzePending: source.MaoDeOnzePending === true,
   };
 }
 
@@ -1505,13 +1510,15 @@ function renderGame(): string {
     ? formatTrickRevealHeadline(match, state.uiFx.trickReveal)
     : match.MatchFinished
       ? t("status_match_end")
-      : pendingFor === localTeamId
-        ? t("status_pending_you", raiseLabel(pendingTo))
-        : pendingFor >= 0
-          ? t("status_pending_other", playerName(match, match.TurnPlayer), raiseLabel(pendingTo))
-          : match.TurnPlayer === match.CurrentPlayerIdx
-            ? t("status_your_turn")
-            : t("status_wait_turn", playerName(match, match.TurnPlayer));
+      : match.CurrentHand.MaoDeOnzePending
+        ? (match.CurrentHand.MaoDeOnzeTeam === localTeamId ? t("mao11_banner_title") : t("mao11_waiting_title"))
+        : pendingFor === localTeamId
+          ? t("status_pending_you", raiseLabel(pendingTo))
+          : pendingFor >= 0
+            ? t("status_pending_other", playerName(match, match.TurnPlayer), raiseLabel(pendingTo))
+            : match.TurnPlayer === match.CurrentPlayerIdx
+              ? t("status_your_turn")
+              : t("status_wait_turn", playerName(match, match.TurnPlayer));
 
   const usScore = teamScore(match, localTeamId);
   const themScore = teamScore(match, opponentTeamId);
@@ -1620,13 +1627,13 @@ function renderGame(): string {
                 </div>
               </div>
               <div class="hand-row">
-                ${(localPlayer?.Hand || []).map((card, index, hand) => renderPlayableCard(match, card, index, hand.length, canPlay, match.CurrentHand.Round >= 2, match.CurrentHand.Manilha)).join("")}
+                ${(localPlayer?.Hand || []).map((card, index, hand) => renderPlayableCard(match, card, index, hand.length, canPlay, match.CurrentHand.Round >= 2 && !match.CurrentHand.IsMaoDeFerro, match.CurrentHand.Manilha)).join("")}
               </div>
             </div>
             ${!canRespond && (canRaise || match.MatchFinished) ? `
               <div class="dock-controls">
                 <div class="control-stack">
-                  ${renderTurnControls(canRaise, match.MatchFinished && !trickHoldActive, currentStake)}
+                  ${renderTurnControls(canRaise, match.MatchFinished && !trickHoldActive, currentStake, usScore === 11)}
                 </div>
               </div>
             ` : ""}
@@ -1650,7 +1657,44 @@ function renderCallResponseBanner(
   pendingFor: number,
   pendingTo: number,
 ): string {
-  if (pendingFor < 0 || match.MatchFinished) {
+  if (match.MatchFinished) {
+    return "";
+  }
+  if (match.CurrentHand.MaoDeOnzePending) {
+    if (canRespond && match.CurrentHand.MaoDeOnzeTeam === localTeamId) {
+      return `
+        <div class="call-banner call-banner-urgent" role="region" aria-live="assertive">
+          <div class="call-banner-copy">
+            <strong>⚡ ${escapeHtml(t("mao11_banner_title"))}</strong>
+            <span>${escapeHtml(t("mao11_banner_sub"))}</span>
+          </div>
+          <div class="call-banner-actions">
+            ${canAccept ? `<form data-api-action="accept" data-form-id="accept"><button class="secondary-button call-btn-accept" type="submit" aria-keyshortcuts="a"${busyAttr("accept")}><kbd class="keycap">A</kbd> ${buttonLabel("accept", t("mao11_play_btn"))}</button></form>` : ""}
+            ${canRefuse ? `<form data-api-action="refuse" data-form-id="refuse"><button class="ghost-button danger call-btn-refuse" type="submit" aria-keyshortcuts="r c"${busyAttr("refuse")}><kbd class="keycap">R</kbd> ${buttonLabel("refuse", t("mao11_fold_btn"))}</button></form>` : ""}
+          </div>
+        </div>
+      `;
+    }
+    return `
+      <div class="call-banner call-banner-waiting" role="status" aria-live="polite">
+        <div class="call-banner-copy">
+          <strong>⏳ ${escapeHtml(t("mao11_waiting_title"))}</strong>
+          <span>${escapeHtml(t("mao11_waiting_sub"))}</span>
+        </div>
+      </div>
+    `;
+  }
+  if (match.CurrentHand.IsMaoDeFerro && pendingFor < 0) {
+    return `
+      <div class="call-banner call-banner-waiting" role="status" aria-live="polite">
+        <div class="call-banner-copy">
+          <strong>🔥 ${escapeHtml(t("mao_ferro_banner_title"))}</strong>
+          <span>${escapeHtml(t("mao_ferro_banner_sub"))}</span>
+        </div>
+      </div>
+    `;
+  }
+  if (pendingFor < 0) {
     return "";
   }
   const requesterName = match.CurrentHand.RaiseRequester >= 0
@@ -1747,6 +1791,12 @@ function renderPlayers(match: MatchSnapshot, trickHoldActive: boolean): string {
       const teamBadge = isAlly ? "🛡" : "⚔";
       const isTurn = !trickHoldActive && !match.MatchFinished && player.ID === match.TurnPlayer;
 
+      const revealPartnerHand = isAlly &&
+        match.NumPlayers === 4 &&
+        match.CurrentHand.IsMaoDeOnze &&
+        !match.CurrentHand.IsMaoDeFerro &&
+        match.CurrentHand.MaoDeOnzeTeam === localTeamId;
+
       return `
         <div class="player-seat seat-${position} ${teamClass}${isTurn ? " seat-turn" : ""}">
           <div class="player-head">
@@ -1757,7 +1807,9 @@ function renderPlayers(match: MatchSnapshot, trickHoldActive: boolean): string {
             <span class="team-label team-label-${isAlly ? "ally" : "foe"}">${escapeHtml(relation)}${player.CPU ? ` · ${escapeHtml(t("game_cpu"))}` : ""}</span>
           </div>
           <div class="player-cards" aria-label="${player.Hand.length} cartas">
-            ${player.Hand.map(() => `<span class="card-back tiny" aria-hidden="true"></span>`).join("")}
+            ${player.Hand.map((card) => (revealPartnerHand && card.Rank
+              ? renderCard(card, "small", card.Rank === match.CurrentHand.Manilha)
+              : `<span class="card-back tiny" aria-hidden="true"></span>`)).join("")}
           </div>
         </div>
       `;
@@ -1825,7 +1877,7 @@ function renderCenterTableArena(match: MatchSnapshot): string {
     `;
   }
 
-  const leadInfo = evaluateLeadingPlayedCard(roundCards, match.CurrentHand.Manilha);
+  const leadInfo = evaluateLeadingPlayedCard(roundCards, match.CurrentHand.Manilha, match.Players);
 
   const cardsHtml = roundCards.map((played, index) => {
     const seatPos = positions.get(played.PlayerID) || "top";
@@ -1868,9 +1920,11 @@ function renderCenterTableArena(match: MatchSnapshot): string {
 function evaluateLeadingPlayedCard(
   roundCards: PlayedCard[],
   manilha: string,
+  players: MatchSnapshot["Players"],
 ): { winnerIndex: number; isTie: boolean; tiedIndices: Set<number> } {
   let bestPower = -1;
   let winnerIndex = -1;
+  let winnerTeam = -1;
   let isTie = false;
   const tiedIndices = new Set<number>();
 
@@ -1879,13 +1933,15 @@ function evaluateLeadingPlayedCard(
       return;
     }
     const power = cardPower(played.Card, manilha);
+    const team = players.find((p) => p.ID === played.PlayerID)?.Team ?? -1;
     if (power > bestPower) {
       bestPower = power;
       winnerIndex = idx;
+      winnerTeam = team;
       isTie = false;
       tiedIndices.clear();
       tiedIndices.add(idx);
-    } else if (power === bestPower && bestPower > 0) {
+    } else if (power === bestPower && bestPower > 0 && team !== winnerTeam) {
       isTie = true;
       tiedIndices.add(idx);
     }
@@ -2025,21 +2081,25 @@ function renderPlayableCard(
 ): string {
   const key = handCardKey(match, card);
   const shouldDealIn = consumeCardAnimationKey(key);
-  const isManilha = manilhaRank !== "" && card.Rank === manilhaRank;
+  const isHiddenOwnCard = !card.Rank || match.CurrentHand.IsMaoDeFerro === true;
+  const isManilha = !isHiddenOwnCard && manilhaRank !== "" && card.Rank === manilhaRank;
   const classes = [
     "play-card",
     canPlay ? "play-card-playable" : "play-card-locked",
     shouldDealIn ? "deal-in" : "",
   ].filter(Boolean).join(" ");
   const style = `style="--card-index:${index}; --card-total:${total};"`;
-  const cardFace = renderCard(card, "regular", isManilha);
+  const cardFace = isHiddenOwnCard
+    ? `<span class="card-back regular" aria-hidden="true"></span>`
+    : renderCard(card, "regular", isManilha);
+  const displayLabel = isHiddenOwnCard ? `${t("mao_ferro_hidden_card")} #${index + 1}` : cardLabel(card);
 
   if (!canPlay) {
     return `
       <div class="${classes}" ${style}>
         <div class="lock-card">${cardFace}</div>
         <div class="play-card-actions">
-          <span class="card-caption">${escapeHtml(cardLabel(card))}</span>
+          <span class="card-caption">${escapeHtml(displayLabel)}</span>
         </div>
       </div>
     `;
@@ -2049,18 +2109,18 @@ function renderPlayableCard(
     <div class="${classes}" ${style}>
       <form data-api-action="play" data-form-id="play-${index}">
         <input type="hidden" name="cardIndex" value="${index}">
-        <button class="card-button" type="submit" aria-label="${escapeHtml(`${t("game_play")} ${cardLabel(card)}`)}"${busyAttr(`play-${index}`)}>${cardFace}</button>
+        <button class="card-button" type="submit" aria-label="${escapeHtml(`${t("game_play")} ${displayLabel}`)}"${busyAttr(`play-${index}`)}>${cardFace}</button>
       </form>
       <div class="play-card-actions">
         ${canFaceDown
-          ? `<form data-api-action="play" data-form-id="play-down-${index}"><input type="hidden" name="cardIndex" value="${index}"><input type="hidden" name="faceDown" value="true"><button class="face-down-pill-btn" type="submit" aria-label="${escapeHtml(`${t("game_face_down")} ${cardLabel(card)}`)}"${busyAttr(`play-down-${index}`)}>${buttonLabel(`play-down-${index}`, t("game_face_down"))}</button></form>`
-          : `<span class="card-caption">${escapeHtml(cardLabel(card))}</span>`}
+          ? `<form data-api-action="play" data-form-id="play-down-${index}"><input type="hidden" name="cardIndex" value="${index}"><input type="hidden" name="faceDown" value="true"><button class="face-down-pill-btn" type="submit" aria-label="${escapeHtml(`${t("game_face_down")} ${displayLabel}`)}"${busyAttr(`play-down-${index}`)}>${buttonLabel(`play-down-${index}`, t("game_face_down"))}</button></form>`
+          : `<span class="card-caption">${escapeHtml(displayLabel)}</span>`}
       </div>
     </div>
   `;
 }
 
-function renderTurnControls(canRaise: boolean, matchFinished: boolean, currentStake: number): string {
+function renderTurnControls(canRaise: boolean, matchFinished: boolean, currentStake: number, isAtEleven = false): string {
   if (matchFinished) {
     return `<form data-api-action="reset" data-form-id="reset"><button class="primary-button" type="submit"${busyAttr("reset")}>${buttonLabel("reset", t("game_play_again"))}</button></form>`;
   }
@@ -2071,10 +2131,11 @@ function renderTurnControls(canRaise: boolean, matchFinished: boolean, currentSt
 
   const targetStake = nextStake(currentStake);
   const label = t("game_ask_raise_btn", raiseLabel(targetStake), targetStake);
+  const titleAttr = isAtEleven ? ` title="${escapeHtml(t("truco_at_11_warning"))}"` : "";
   return `
     <div class="control-group">
       <form data-api-action="truco" data-form-id="truco">
-        <button class="primary-button truco-call-button" type="submit" aria-keyshortcuts="t"${busyAttr("truco")}>🔥 <kbd class="keycap">T</kbd> ${buttonLabel("truco", label)}</button>
+        <button class="primary-button truco-call-button" type="submit" aria-keyshortcuts="t"${titleAttr}${busyAttr("truco")}>🔥 <kbd class="keycap">T</kbd> ${buttonLabel("truco", label)}</button>
       </form>
     </div>
   `;
@@ -2399,6 +2460,9 @@ function computeViewSignature(): string {
       match.CurrentHand.TrickResults.join(","),
       match.PendingRaiseFor,
       match.PendingRaiseTo,
+      match.CurrentHand.IsMaoDeOnze ? 1 : 0,
+      match.CurrentHand.IsMaoDeFerro ? 1 : 0,
+      match.CurrentHand.MaoDeOnzePending ? 1 : 0,
       match.MatchPoints["0"] || 0,
       match.MatchPoints["1"] || 0,
       match.MatchFinished ? 1 : 0,

@@ -12,3 +12,11 @@ func requestOrRaiseTruco(g *truco.Game, playerID int) error {
 	}
 	return g.AskTruco(playerID)
 }
+
+// respondPendingAction responde a decisão pendente de Mão de 11 ou pedido de Truco.
+func respondPendingAction(g *truco.Game, playerID int, accept bool) error {
+	if pending, _ := g.IsMaoDeOnzePending(); pending {
+		return g.RespondMaoDeOnze(playerID, accept)
+	}
+	return g.RespondTruco(playerID, accept)
+}

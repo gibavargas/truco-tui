@@ -371,6 +371,18 @@ public sealed class HandState
 
     [JsonPropertyName("PendingRaiseFor")]
     public int PendingRaiseFor { get; set; } = -1;
+
+    [JsonPropertyName("IsMaoDeOnze")]
+    public bool IsMaoDeOnze { get; set; }
+
+    [JsonPropertyName("IsMaoDeFerro")]
+    public bool IsMaoDeFerro { get; set; }
+
+    [JsonPropertyName("MaoDeOnzeTeam")]
+    public int MaoDeOnzeTeam { get; set; } = -1;
+
+    [JsonPropertyName("MaoDeOnzePending")]
+    public bool MaoDeOnzePending { get; set; }
 }
 
 public sealed class PlayerState

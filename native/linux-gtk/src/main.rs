@@ -1681,6 +1681,11 @@ fn update_game_ui(
                             .and_then(|h| h.round)
                             .unwrap_or(1)
                             >= 2
+                            && !snapshot
+                                .current_hand
+                                .as_ref()
+                                .and_then(|h| h.is_mao_de_ferro)
+                                .unwrap_or(false)
                         {
                             let core_down = core.clone();
                             let face_down = gtk::Button::with_label(if locale == Locale::EnUs {

@@ -364,6 +364,10 @@ struct HandState: Codable {
     let WinnerTeam: Int?
     let Finished: Bool?
     let PendingRaiseFor: Int?
+    let IsMaoDeOnze: Bool?
+    let IsMaoDeFerro: Bool?
+    let MaoDeOnzeTeam: Int?
+    let MaoDeOnzePending: Bool?
     
     // Derived property to calculate the highest card played so far
     var winningCardId: String? {

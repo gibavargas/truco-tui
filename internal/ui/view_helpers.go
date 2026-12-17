@@ -192,18 +192,23 @@ func (m UIModel) canPlayCardNow() bool {
 	return ok &&
 		!m.snapshot.MatchFinished &&
 		m.snapshot.PendingRaiseFor == -1 &&
+		!m.snapshot.CurrentHand.MaoDeOnzePending &&
 		m.snapshot.TurnPlayer == localID
 }
 
 func (m UIModel) canFaceDownNow() bool {
-	return m.canPlayCardNow() && m.snapshot.CurrentHand.Round >= 2
+	return m.canPlayCardNow() && m.snapshot.CurrentHand.Round >= 2 && !m.snapshot.CurrentHand.IsMaoDeFerro
 }
 
 func (m UIModel) mustRespondNow() bool {
 	_, localTeam, ok := m.localActionContext()
-	return ok &&
-		!m.snapshot.MatchFinished &&
-		m.snapshot.PendingRaiseFor == localTeam
+	if !ok || m.snapshot.MatchFinished {
+		return false
+	}
+	if m.snapshot.CurrentHand.MaoDeOnzePending && m.snapshot.CurrentHand.MaoDeOnzeTeam == localTeam {
+		return true
+	}
+	return m.snapshot.PendingRaiseFor == localTeam
 }
 
 func (m UIModel) pendingRaiseTarget() int {
@@ -214,6 +219,9 @@ func (m UIModel) pendingRaiseTarget() int {
 }
 
 func (m UIModel) canRaisePendingNow() bool {
+	if m.snapshot.CurrentHand.MaoDeOnzePending {
+		return false
+	}
 	return m.mustRespondNow() && m.pendingRaiseTarget() < matchTargetPoints
 }
 
@@ -221,6 +229,7 @@ func (m UIModel) canAskOrRaiseNow() bool {
 	localID, _, ok := m.localActionContext()
 	return ok &&
 		!m.snapshot.MatchFinished &&
+		!m.snapshot.CurrentHand.MaoDeOnzePending &&
 		((m.snapshot.PendingRaiseFor == -1 && m.snapshot.TurnPlayer == localID && m.snapshot.CanAskTruco) || m.canRaisePendingNow())
 }
 

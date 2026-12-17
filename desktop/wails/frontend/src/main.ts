@@ -157,9 +157,10 @@ window.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();
   let formId = "";
   if (actions.must_respond) {
+    const pendingTo = state.bundle.match.PendingRaiseTo || nextStake(state.bundle.match.CurrentHand.Stake);
     if (key === "a" && actions.can_accept) {
       formId = "accept";
-    } else if ((key === "t" || key === "s") && actions.can_ask_or_raise) {
+    } else if ((key === "t" || key === "s") && actions.can_ask_or_raise && !state.bundle.match.CurrentHand.MaoDeOnzePending && pendingTo < 12) {
       formId = "raise";
     } else if ((key === "r" || key === "c") && actions.can_refuse) {
       formId = "refuse";
