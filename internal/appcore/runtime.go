@@ -572,6 +572,8 @@ func (r *Runtime) scheduleNextCPUPaceLocked(prev, next *truco.Snapshot) {
 		r.nextCPUActionAfter = now.Add(1650 * time.Millisecond)
 	case next.PendingRaiseFor >= 0 && (next.PendingRaiseFor != prev.PendingRaiseFor || next.PendingRaiseTo != prev.PendingRaiseTo):
 		r.nextCPUActionAfter = now.Add(1150 * time.Millisecond)
+	case next.CurrentHand.MaoDeOnzePending && !prev.CurrentHand.MaoDeOnzePending:
+		r.nextCPUActionAfter = now.Add(1150 * time.Millisecond)
 	default:
 		r.nextCPUActionAfter = now.Add(900 * time.Millisecond)
 	}
@@ -1059,12 +1061,16 @@ func (r *Runtime) uiStateLocked(match *truco.Snapshot, lobby *LobbySnapshot) UIS
 				break
 			}
 		}
-		mustRespond := !match.MatchFinished && match.PendingRaiseFor == localTeam && localTeam >= 0
+		maoDeOnzeRespond := !match.MatchFinished && match.CurrentHand.MaoDeOnzePending && match.CurrentHand.MaoDeOnzeTeam == localTeam && localTeam >= 0
+		trucoRespond := !match.MatchFinished && match.PendingRaiseFor == localTeam && localTeam >= 0
+		mustRespond := maoDeOnzeRespond || trucoRespond
+		canEscalate := trucoRespond && match.PendingRaiseTo < truco.TargetPoints
+		canAskNew := match.TurnPlayer == localID && match.PendingRaiseFor == -1 && !match.CurrentHand.MaoDeOnzePending && match.CanAskTruco
 		state.Actions = ActionSnapshot{
 			LocalPlayerID:   localID,
 			LocalTeam:       localTeam,
-			CanPlayCard:     !match.MatchFinished && match.TurnPlayer == localID && match.PendingRaiseFor == -1,
-			CanAskOrRaise:   !match.MatchFinished && ((match.TurnPlayer == localID && match.PendingRaiseFor == -1 && match.CanAskTruco) || mustRespond),
+			CanPlayCard:     !match.MatchFinished && match.TurnPlayer == localID && match.PendingRaiseFor == -1 && !match.CurrentHand.MaoDeOnzePending,
+			CanAskOrRaise:   !match.MatchFinished && (canAskNew || canEscalate),
 			MustRespond:     mustRespond,
 			CanAccept:       mustRespond,
 			CanRefuse:       mustRespond,
@@ -1137,12 +1143,19 @@ func applyGameActionHost(game *truco.Game, playerID int, payload GameActionPaylo
 	case "truco":
 		return requestOrRaiseTruco(game, playerID)
 	case "accept":
-		return game.RespondTruco(playerID, true)
+		return respondPendingAction(game, playerID, true)
 	case "refuse":
-		return game.RespondTruco(playerID, false)
+		return respondPendingAction(game, playerID, false)
 	default:
 		return fmt.Errorf("ação desconhecida: %s", payload.Action)
 	}
+}
+
+func respondPendingAction(g *truco.Game, playerID int, accept bool) error {
+	if pending, _ := g.IsMaoDeOnzePending(); pending {
+		return g.RespondMaoDeOnze(playerID, accept)
+	}
+	return g.RespondTruco(playerID, accept)
 }
 
 func requestOrRaiseTruco(g *truco.Game, playerID int) error {
@@ -1160,9 +1173,9 @@ func applyCPUActionToGame(g *truco.Game, pid int, a truco.CPUAction) error {
 	case "raise":
 		return g.RaiseTruco(pid)
 	case "accept":
-		return g.RespondTruco(pid, true)
+		return respondPendingAction(g, pid, true)
 	case "refuse":
-		return g.RespondTruco(pid, false)
+		return respondPendingAction(g, pid, false)
 	case "play":
 		return g.PlayCard(pid, a.CardIndex)
 	case "play_facedown":
@@ -1181,9 +1194,9 @@ func applyRemoteAction(game *truco.Game, a netp2p.ClientAction) error {
 	case "truco":
 		return requestOrRaiseTruco(game, a.Seat)
 	case "accept":
-		return game.RespondTruco(a.Seat, true)
+		return respondPendingAction(game, a.Seat, true)
 	case "refuse":
-		return game.RespondTruco(a.Seat, false)
+		return respondPendingAction(game, a.Seat, false)
 	default:
 		return fmt.Errorf("ação desconhecida: %s", a.Action)
 	}
@@ -1203,12 +1216,21 @@ func pushSnapshotsToClients(host *netp2p.HostSession, game *truco.Game) {
 func maskedSnapshotForSeat(s truco.Snapshot, seat int) truco.Snapshot {
 	out := s
 	out.Players = append([]truco.Player(nil), s.Players...)
+	seatTeam := -1
+	if seat >= 0 && seat < len(s.Players) {
+		seatTeam = s.Players[seat].Team
+	}
+	revealPartnerMaoDeOnze := s.NumPlayers == 4 &&
+		s.CurrentHand.IsMaoDeOnze &&
+		!s.CurrentHand.IsMaoDeFerro &&
+		seatTeam >= 0 &&
+		seatTeam == s.CurrentHand.MaoDeOnzeTeam
 	for i := range out.Players {
-		if i != seat {
-			out.Players[i].Hand = nil
+		if i == seat || (revealPartnerMaoDeOnze && out.Players[i].Team == seatTeam) {
+			out.Players[i].Hand = append([]truco.Card(nil), s.Players[i].Hand...)
 			continue
 		}
-		out.Players[i].Hand = append([]truco.Card(nil), s.Players[i].Hand...)
+		out.Players[i].Hand = nil
 	}
 	return out
 }

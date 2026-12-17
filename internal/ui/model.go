@@ -98,7 +98,7 @@ func cpuStepCmd(g *truco.Game, localPlayerIdx int) tea.Cmd {
 		if !isCPU {
 			return syncMsg{snapshot: snap}
 		}
-		act := truco.DecideCPUAction(g, pid)
+		act := truco.DecideCPUActionCpp(g, pid)
 		if err := applyCPUActionToGame(g, pid, act); err != nil {
 			return syncMsg{snapshot: g.Snapshot(localPlayerIdx), err: err}
 		}
@@ -247,7 +247,7 @@ func (m UIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.trickOverlayMsg != "" {
 				return m, nil
 			}
-			if err := m.game.RespondTruco(m.localPlayerIdx, true); err != nil {
+			if err := respondPendingAction(m.game, m.localPlayerIdx, true); err != nil {
 				return m, tea.Batch(snapshotCmd(m.game, m.localPlayerIdx), m.setTransientError(err))
 			}
 			return m, snapshotCmd(m.game, m.localPlayerIdx)
@@ -258,7 +258,7 @@ func (m UIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.trickOverlayMsg != "" {
 				return m, nil
 			}
-			if err := m.game.RespondTruco(m.localPlayerIdx, false); err != nil {
+			if err := respondPendingAction(m.game, m.localPlayerIdx, false); err != nil {
 				return m, tea.Batch(snapshotCmd(m.game, m.localPlayerIdx), m.setTransientError(err))
 			}
 			return m, snapshotCmd(m.game, m.localPlayerIdx)
@@ -274,11 +274,13 @@ func applyCPUActionToGame(g *truco.Game, pid int, a truco.CPUAction) error {
 	case "raise":
 		return g.RaiseTruco(pid)
 	case "accept":
-		return g.RespondTruco(pid, true)
+		return respondPendingAction(g, pid, true)
 	case "refuse":
-		return g.RespondTruco(pid, false)
+		return respondPendingAction(g, pid, false)
 	case "play":
 		return g.PlayCard(pid, a.CardIndex)
+	case "play_facedown":
+		return g.PlayCardFaceDown(pid, a.CardIndex)
 	}
 	return nil
 }
