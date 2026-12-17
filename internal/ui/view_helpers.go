@@ -321,10 +321,6 @@ func renderMatchProgressBarAnimated(points int, fillColor lipgloss.Color, groupe
 	return b.String()
 }
 
-func renderMatchProgressChip(teamLabel string, points int, teamColor lipgloss.Color, grouped bool) string {
-	return renderMatchProgressChipAnimated(teamLabel, points, teamColor, grouped, -1, -1, 0)
-}
-
 func renderMatchProgressChipAnimated(teamLabel string, points int, teamColor lipgloss.Color, grouped bool, animFrom, animTo, uiFrame int) string {
 	clamped := clampInt(points, 0, matchTargetPoints)
 	labelColor := teamColor
