@@ -376,3 +376,71 @@ func TestPlayCardFaceDownStillResolvesUsingRealCard(t *testing.T) {
 		t.Fatalf("last trick seq = %d, want 1", snap.LastTrickSeq)
 	}
 }
+
+func TestAskTrucoPrefersHumanResponderOverCPUPartner(t *testing.T) {
+	names := []string{"Jogador", "CPU-adv1", "CPU-amiga", "CPU-adv2"}
+	cpus := []bool{false, true, true, true}
+	g, err := NewGame(names, cpus)
+	if err != nil {
+		t.Fatalf("NewGame error: %v", err)
+	}
+
+	g.mu.Lock()
+	g.hand.Turn = 1 // CPU-adv1
+	g.mu.Unlock()
+
+	if err := g.AskTruco(1); err != nil {
+		t.Fatalf("AskTruco(1): %v", err)
+	}
+
+	snap := g.Snapshot(0)
+	if snap.PendingRaiseFor != 0 {
+		t.Fatalf("PendingRaiseFor = %d, want 0", snap.PendingRaiseFor)
+	}
+	if snap.TurnPlayer != 0 {
+		t.Fatalf("TurnPlayer after CPU-adv1 ask = %d, want 0 (human)", snap.TurnPlayer)
+	}
+	if isCPU, pid := g.IsCPUTurn(); isCPU {
+		t.Fatalf("IsCPUTurn() = (true, %d), want (false, -1) while human team must respond", pid)
+	}
+
+	if err := g.RespondTruco(0, false); err != nil {
+		t.Fatalf("RespondTruco(0, false): %v", err)
+	}
+}
+
+func TestIsCPUTurnWaitsForHumanTeammateWhenTurnHolderBecomesProvisionalCPU(t *testing.T) {
+	names := []string{"Host", "CPU-adv1", "Partner", "CPU-adv2"}
+	cpus := []bool{false, true, false, true}
+	g, err := NewGame(names, cpus)
+	if err != nil {
+		t.Fatalf("NewGame error: %v", err)
+	}
+
+	g.mu.Lock()
+	g.hand.Turn = 1 // CPU-adv1
+	g.mu.Unlock()
+
+	if err := g.AskTruco(1); err != nil {
+		t.Fatalf("AskTruco(1): %v", err)
+	}
+	if got := g.Snapshot(0).TurnPlayer; got != 2 {
+		t.Fatalf("TurnPlayer = %d, want 2 (next clockwise human on team 0)", got)
+	}
+
+	// Simulate Partner (seat 2) disconnecting and becoming a provisional CPU mid-truco.
+	if !g.SetPlayerCPU(2, true, true) {
+		t.Fatal("expected SetPlayerCPU(2, true, true) to succeed")
+	}
+	if isCPU, pid := g.IsCPUTurn(); isCPU {
+		t.Fatalf("IsCPUTurn() = (true, %d), want (false, -1) while Host (seat 0) is still human", pid)
+	}
+
+	// If all players on the responding team are CPUs, IsCPUTurn should allow the CPU to respond.
+	if !g.SetPlayerCPU(0, true, true) {
+		t.Fatal("expected SetPlayerCPU(0, true, true) to succeed")
+	}
+	if isCPU, pid := g.IsCPUTurn(); !isCPU || pid != 2 {
+		t.Fatalf("IsCPUTurn() = (%v, %d), want (true, 2) when entire responding team is CPU", isCPU, pid)
+	}
+}
