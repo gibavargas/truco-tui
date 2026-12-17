@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"truco-tui/internal/chatguard"
 	"truco-tui/internal/netp2p"
 	"truco-tui/internal/truco"
 	"truco-tui/internal/ui"
@@ -41,6 +42,7 @@ type Runtime struct {
 	lobby              *LobbySnapshot
 	network            *NetworkSnapshot
 	nextCPUActionAfter time.Time
+	chatGuard          *chatguard.Limiter
 }
 
 func NewRuntime() *Runtime {
@@ -52,6 +54,7 @@ func NewRuntimeWithConfig(config RuntimeConfig) *Runtime {
 		config:    config,
 		mode:      ModeIdle,
 		localSeat: -1,
+		chatGuard: chatguard.NewDefaultLimiter(),
 	}
 }
 
@@ -494,10 +497,16 @@ func (r *Runtime) sendChatLocked(text string) error {
 	r.clearErrorLocked()
 	switch r.mode {
 	case ModeOfflineMatch:
-		r.queueEventLocked(EventChat, map[string]any{"author": "local", "text": text})
+		clean, err := r.chatGuard.CheckAndRecord("local", text)
+		if err != nil {
+			return r.failLocked("send_chat_failed", err)
+		}
+		r.queueEventLocked(EventChat, map[string]any{"author": "local", "text": clean})
 		return nil
 	case ModeHostLobby, ModeHostMatch:
-		r.host.SendHostChat(text)
+		if err := r.host.SendHostChat(text); err != nil {
+			return r.failLocked("send_chat_failed", err)
+		}
 		return nil
 	case ModeClientLobby, ModeClientMatch:
 		if err := r.client.SendChat(text); err != nil {

@@ -857,3 +857,40 @@ func TestTrucoDisputeAliasKeysRaiseAndFold(t *testing.T) {
 		t.Fatalf("expected 'c' alias to fold and award 1 point to team 2, got MatchPoints=%v (err=%v)", g2.Snapshot(0).MatchPoints, m2.err)
 	}
 }
+
+func TestOfflineChatGuardrailsAndInputLimits(t *testing.T) {
+	m := newUIModelForTest(t)
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = updated.(UIModel)
+
+	// Control characters are ignored during chat input.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'o', '\x1b', '\x07', 'i'}})
+	m = updated.(UIModel)
+	if m.chatInput != "oi" {
+		t.Fatalf("chatInput after control runes = %q, want %q", m.chatInput, "oi")
+	}
+
+	// Input caps at MaxMessageLen (256) runes.
+	longRunes := make([]rune, 300)
+	for i := range longRunes {
+		longRunes[i] = 'a'
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: longRunes})
+	m = updated.(UIModel)
+	if len([]rune(m.chatInput)) != 256 {
+		t.Fatalf("chatInput rune len = %d, want 256", len([]rune(m.chatInput)))
+	}
+
+	// Reset input and submit a blocked URL; should set transient error and not log to chatLog.
+	m.chatInput = "https://evil.example"
+	m.chatCursor = len([]rune(m.chatInput))
+	beforeLen := len(m.chatLog)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(UIModel)
+	if m.err == nil {
+		t.Fatal("expected transient error for blocked link in offline chat")
+	}
+	if len(m.chatLog) != beforeLen {
+		t.Fatalf("blocked chat message should not be appended to chatLog; got %v", m.chatLog)
+	}
+}

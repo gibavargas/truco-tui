@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"truco-tui/internal/chatguard"
 	"truco-tui/internal/truco"
 )
 
@@ -752,7 +753,12 @@ func (c *ClientSession) readLoop() {
 
 		switch msg.Type {
 		case "chat":
-			c.safeEvent(fmt.Sprintf("[chat] %s: %s", msg.Name, msg.Text))
+			name := chatguard.SanitizeName(msg.Name)
+			text := chatguard.SanitizeDisplay(msg.Text)
+			if text == "" {
+				continue
+			}
+			c.safeEvent(fmt.Sprintf("[chat] %s: %s", name, text))
 		case "lobby_update":
 			c.mu.Lock()
 			c.slots = append([]string{}, msg.Slots...)

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"truco-tui/internal/chatguard"
 	"truco-tui/internal/truco"
 )
 
@@ -29,7 +30,7 @@ const (
 	scannerMaxBuffer     = 16 * 1024
 
 	maxPlayerNameLen = 32
-	maxChatTextLen   = 256
+	maxChatTextLen   = chatguard.MaxMessageLen
 )
 
 const ProtocolVersion = protocolVersion
@@ -316,7 +317,7 @@ func readMessage(conn net.Conn, reader *bufio.Reader) (Message, error) {
 }
 
 func normalizeName(name string) (string, error) {
-	name = strings.TrimSpace(name)
+	name = chatguard.SanitizeName(name)
 	if name == "" {
 		return "", errors.New("nome vazio")
 	}
@@ -327,14 +328,7 @@ func normalizeName(name string) (string, error) {
 }
 
 func normalizeChatText(text string) (string, error) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return "", errors.New("mensagem vazia")
-	}
-	if len([]rune(text)) > maxChatTextLen {
-		return "", fmt.Errorf("mensagem muito longa (máx %d)", maxChatTextLen)
-	}
-	return text, nil
+	return chatguard.ValidateText(text)
 }
 
 func normalizeDesiredRole(role string) string {

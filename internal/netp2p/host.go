@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"truco-tui/internal/chatguard"
 	"truco-tui/internal/netrelay"
 	"truco-tui/internal/truco"
 )
@@ -56,6 +57,7 @@ type HostSession struct {
 	replaceInvites       map[string]int
 	acceptRate           map[string]acceptRateState
 	seatRate             map[int]seatRateState
+	chatGuard            *chatguard.Limiter
 	lastPong             map[int]time.Time
 	lastState            map[int]truco.Snapshot
 	events               chan string
@@ -424,6 +426,7 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 		replaceInvites:       map[string]int{},
 		acceptRate:           map[string]acceptRateState{},
 		seatRate:             map[int]seatRateState{},
+		chatGuard:            chatguard.NewDefaultLimiter(),
 		lastPong:             map[int]time.Time{},
 		lastState:            map[int]truco.Snapshot{},
 		events:               make(chan string, 128),
@@ -1580,20 +1583,13 @@ func (h *HostSession) handleConn(conn net.Conn) {
 		}
 		switch msg.Type {
 		case "chat":
-			h.mu.Lock()
-			allowed := h.allowSeatMessageLocked(slot, "chat")
-			h.mu.Unlock()
-			if !allowed {
-				h.SendSystemToSeat(slot, "Rate limit de chat excedido.")
-				continue
-			}
-			text, err := normalizeChatText(msg.Text)
+			text, err := h.chatGuard.CheckAndRecord(fmt.Sprintf("seat:%d", slot), msg.Text)
 			if err != nil {
-				h.SendSystemToSeat(slot, "Mensagem inválida.")
+				h.SendSystemToSeat(slot, err.Error())
 				continue
 			}
 			h.mu.Lock()
-			from := h.slots[slot]
+			from := chatguard.SanitizeName(h.slots[slot])
 			h.broadcastLocked(Message{Type: "chat", Name: from, Text: text})
 			h.sendEventLocked(fmt.Sprintf("[chat] %s: %s", from, text))
 			h.mu.Unlock()
@@ -1702,18 +1698,20 @@ func (h *HostSession) handleConn(conn net.Conn) {
 	h.mu.Unlock()
 }
 
-func (h *HostSession) SendHostChat(text string) {
-	text, err := normalizeChatText(text)
+func (h *HostSession) SendHostChat(text string) error {
+	clean, err := h.chatGuard.CheckAndRecord("seat:0", text)
 	if err != nil {
-		return
+		return err
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
-		return
+		return errors.New("sessão encerrada")
 	}
-	h.broadcastLocked(Message{Type: "chat", Name: h.hostName, Text: text})
-	h.sendEventLocked(fmt.Sprintf("[chat] %s: %s", h.hostName, text))
+	from := chatguard.SanitizeName(h.hostName)
+	h.broadcastLocked(Message{Type: "chat", Name: from, Text: clean})
+	h.sendEventLocked(fmt.Sprintf("[chat] %s: %s", from, clean))
+	return nil
 }
 
 func (h *HostSession) SendSystem(text string) {

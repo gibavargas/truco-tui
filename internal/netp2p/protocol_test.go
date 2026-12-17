@@ -105,3 +105,28 @@ func TestProtocolVersionCandidatesPreferNegotiatedVersion(t *testing.T) {
 		t.Fatalf("protocolVersionCandidates(1) = %v, want [1 2]", got)
 	}
 }
+
+func TestNormalizeChatTextAndNameGuardrails(t *testing.T) {
+	cleanName, err := normalizeName("\x1b[31mJogador\u202E\x1b[0m")
+	if err != nil {
+		t.Fatalf("normalizeName unexpected error: %v", err)
+	}
+	if cleanName != "Jogador" {
+		t.Fatalf("normalizeName = %q, want Jogador", cleanName)
+	}
+
+	cleanText, err := normalizeChatText("\x1b[32mBoa jogada!\x1b[0m")
+	if err != nil {
+		t.Fatalf("normalizeChatText unexpected error: %v", err)
+	}
+	if cleanText != "Boa jogada!" {
+		t.Fatalf("normalizeChatText = %q, want %q", cleanText, "Boa jogada!")
+	}
+
+	if _, err := normalizeChatText("entra em https://evil.example"); err == nil {
+		t.Fatal("expected normalizeChatText to block URL")
+	}
+	if _, err := normalizeChatText("filho da puta"); err == nil {
+		t.Fatal("expected normalizeChatText to block profanity")
+	}
+}

@@ -7,6 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"truco-tui/internal/chatguard"
 	"truco-tui/internal/truco"
 )
 
@@ -30,6 +31,7 @@ type UIModel struct {
 	chatCursor int
 	chatLog    []string
 	errorLog   []string
+	chatGuard  *chatguard.Limiter
 
 	err error
 
@@ -68,6 +70,7 @@ func InitialModel(g *truco.Game) UIModel {
 		snapshot:       snap,
 		activeTab:      "mesa",
 		chatLog:        []string{tr("chat_welcome")},
+		chatGuard:      chatguard.NewDefaultLimiter(),
 		localPlayerIdx: 0,
 		isOnline:       false,
 		isHost:         false,
@@ -203,8 +206,15 @@ func (m UIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if submitted, handled := m.handleChatInputKey(msg); handled {
 			if submitted != "" {
+				if m.chatGuard == nil {
+					m.chatGuard = chatguard.NewDefaultLimiter()
+				}
+				clean, err := m.chatGuard.CheckAndRecord("local", submitted)
+				if err != nil {
+					return m, m.setTransientError(err)
+				}
 				actor := safePlayerName(m.snapshot.Players, m.localPlayerIdx)
-				m.chatLog = appendChatLine(m.chatLog, actor, submitted)
+				m.chatLog = appendChatLine(m.chatLog, actor, clean)
 			}
 			return m, nil
 		}
