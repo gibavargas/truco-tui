@@ -308,16 +308,23 @@ func (g *Game) nextSeatLocked(current int) int {
 	return (current + 1) % g.numPlayers
 }
 
-func (g *Game) nextSeatByTeamLocked(fromPlayerID, team int) int {
+func (g *Game) nextResponderByTeamLocked(fromPlayerID, team int) int {
+	firstOnTeam := fromPlayerID
 	seat := fromPlayerID
 	for i := 0; i < g.numPlayers; i++ {
 		seat = g.nextSeatLocked(seat)
 		pi := g.playerIndexByIDLocked(seat)
-		if pi >= 0 && g.players[pi].Team == team {
+		if pi < 0 || g.players[pi].Team != team {
+			continue
+		}
+		if firstOnTeam == fromPlayerID {
+			firstOnTeam = seat
+		}
+		if !g.players[pi].CPU {
 			return seat
 		}
 	}
-	return fromPlayerID
+	return firstOnTeam
 }
 
 func (g *Game) playerIndexByIDLocked(id int) int {
@@ -565,7 +572,7 @@ func (g *Game) AskTruco(playerID int) error {
 	g.hand.PendingRaiseFor = opponentTeam
 	g.hand.TrucoByTeam = team
 	g.hand.RaiseRequester = playerID
-	g.hand.Turn = g.nextSeatByTeamLocked(playerID, opponentTeam)
+	g.hand.Turn = g.nextResponderByTeamLocked(playerID, opponentTeam)
 	g.addLogLocked(fmt.Sprintf("%s pediu %s!", g.players[pi].Name, raiseLabel(nextStake(g.hand.Stake))))
 	return nil
 }
@@ -673,7 +680,7 @@ func (g *Game) RaiseTruco(playerID int) error {
 	g.hand.PendingRaiseFor = opponentTeam
 	g.hand.TrucoByTeam = team
 	g.hand.RaiseRequester = playerID
-	g.hand.Turn = g.nextSeatByTeamLocked(playerID, opponentTeam)
+	g.hand.Turn = g.nextResponderByTeamLocked(playerID, opponentTeam)
 	g.addLogLocked(fmt.Sprintf("%s aumentou para %s!", g.players[pi].Name, raiseLabel(raisedStake)))
 	return nil
 }
@@ -784,6 +791,13 @@ func (g *Game) AuthoritativeSnapshot() Snapshot {
 func (g *Game) IsCPUTurn() (bool, int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.hand.PendingRaiseFor != -1 {
+		for _, p := range g.players {
+			if p.Team == g.hand.PendingRaiseFor && !p.CPU {
+				return false, -1
+			}
+		}
+	}
 	pi := g.playerIndexByIDLocked(g.hand.Turn)
 	if pi < 0 {
 		return false, -1

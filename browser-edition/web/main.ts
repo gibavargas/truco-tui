@@ -420,6 +420,9 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
     const result = await sendRequest(action, payload);
 
     if (!result.ok) {
+      if (result.bundle) {
+        updateStateFromResult(result);
+      }
       throw new Error(result.error || action);
     }
 
@@ -2294,6 +2297,10 @@ function needsOfflinePolling(): boolean {
   const match = state.bundle?.match;
   if (!match || match.MatchFinished) {
     return false;
+  }
+  const turnPlayer = match.Players.find((player) => player.ID === match.TurnPlayer);
+  if (turnPlayer?.CPU) {
+    return true;
   }
   const actions = state.bundle?.ui?.actions;
   // When waiting on local human input (play card or respond to Truco), no background CPU work is pending.

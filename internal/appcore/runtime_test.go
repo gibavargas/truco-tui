@@ -322,3 +322,56 @@ func TestRunTickLoopFlushesPendingChangesBeforeError(t *testing.T) {
 func ptrMatch(s truco.Snapshot) *truco.Snapshot {
 	return &s
 }
+
+func TestRuntimeTickDoesNotLetCPUPartnerStealPendingTrucoFromHuman(t *testing.T) {
+	game, err := truco.NewGameWithSeed(
+		[]string{"Jogador", "CPU-adv1", "CPU-amiga", "CPU-adv2"},
+		[]bool{false, true, true, true},
+		1, 2,
+	)
+	if err != nil {
+		t.Fatalf("NewGameWithSeed: %v", err)
+	}
+
+	// Advance until it is CPU-adv1's turn (seat 1) or play cards until seat 1 has the turn.
+	for i := 0; i < 4; i++ {
+		turn := game.Snapshot(0).TurnPlayer
+		if turn == 1 {
+			break
+		}
+		if err := game.PlayCard(turn, 0); err != nil {
+			t.Fatalf("PlayCard(%d, 0): %v", turn, err)
+		}
+	}
+	if err := game.AskTruco(1); err != nil {
+		t.Fatalf("AskTruco(1): %v", err)
+	}
+
+	rt := NewRuntime()
+	defer func() { _ = rt.Close() }()
+	rt.mode = ModeOfflineMatch
+	rt.game = game
+	rt.localSeat = 0
+	rt.match = ptrMatch(game.Snapshot(0))
+
+	tickPayload, _ := json.Marshal(TickPayload{MaxSteps: 12})
+	if err := rt.DispatchIntent(AppIntent{Kind: IntentTick, Payload: tickPayload}); err != nil {
+		t.Fatalf("IntentTick: %v", err)
+	}
+
+	state := rt.SnapshotBundle()
+	if state.Match == nil {
+		t.Fatal("match snapshot is nil")
+	}
+	if state.Match.PendingRaiseFor != 0 {
+		t.Fatalf("PendingRaiseFor = %d, want 0 (CPU-amiga must not auto-respond)", state.Match.PendingRaiseFor)
+	}
+	if !state.UI.Actions.CanRefuse {
+		t.Fatal("expected CanRefuse=true for local human player")
+	}
+
+	refusePayload, _ := json.Marshal(GameActionPayload{Action: "refuse"})
+	if err := rt.DispatchIntent(AppIntent{Kind: IntentGameAction, Payload: refusePayload}); err != nil {
+		t.Fatalf("refuse after tick failed: %v", err)
+	}
+}
