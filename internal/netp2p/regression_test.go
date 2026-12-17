@@ -3,6 +3,8 @@ package netp2p
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net"
 	"strings"
@@ -287,5 +289,45 @@ func TestExpiredReplacementInviteIsRejectedAndPurged(t *testing.T) {
 	host.mu.Unlock()
 	if stillPresent {
 		t.Fatal("expected expired replacement invite to be deleted on attempted use")
+	}
+}
+
+func TestTLSClientConfigDualAcceptsDERAndSPKI(t *testing.T) {
+	srvCfg, spkiFP, _, err := buildTLSConfig("dual-accept-seed")
+	if err != nil {
+		t.Fatalf("buildTLSConfig: %v", err)
+	}
+	rawDER := srvCfg.Certificates[0].Certificate[0]
+	derSum := sha256.Sum256(rawDER)
+	derFP := hex.EncodeToString(derSum[:])
+	if derFP == spkiFP {
+		t.Fatal("expected DER and SPKI fingerprints to differ")
+	}
+
+	// New host SPKI fingerprint must be accepted.
+	spkiCfg, err := tlsClientConfig(InviteKey{Fingerprint: spkiFP})
+	if err != nil {
+		t.Fatalf("tlsClientConfig(SPKI): %v", err)
+	}
+	if err := spkiCfg.VerifyPeerCertificate([][]byte{rawDER}, nil); err != nil {
+		t.Fatalf("expected SPKI fingerprint to be accepted, got %v", err)
+	}
+
+	// Legacy host DER fingerprint must also be accepted for backwards compatibility.
+	derCfg, err := tlsClientConfig(InviteKey{Fingerprint: derFP})
+	if err != nil {
+		t.Fatalf("tlsClientConfig(DER): %v", err)
+	}
+	if err := derCfg.VerifyPeerCertificate([][]byte{rawDER}, nil); err != nil {
+		t.Fatalf("expected legacy DER fingerprint to be accepted, got %v", err)
+	}
+
+	// Mismatched fingerprint must still be rejected.
+	badCfg, err := tlsClientConfig(InviteKey{Fingerprint: strings.Repeat("0", 64)})
+	if err != nil {
+		t.Fatalf("tlsClientConfig(bad): %v", err)
+	}
+	if err := badCfg.VerifyPeerCertificate([][]byte{rawDER}, nil); err == nil {
+		t.Fatal("expected mismatched fingerprint to be rejected")
 	}
 }

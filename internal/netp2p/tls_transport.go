@@ -159,8 +159,9 @@ func tlsClientConfig(inv InviteKey) (*tls.Config, error) {
 			if err != nil {
 				return errors.New("certificado TLS inválido")
 			}
-			got := sha256.Sum256(parsed.RawSubjectPublicKeyInfo)
-			if hex.EncodeToString(got[:]) != want {
+			gotSPKI := sha256.Sum256(parsed.RawSubjectPublicKeyInfo)
+			gotDER := sha256.Sum256(rawCerts[0])
+			if hex.EncodeToString(gotSPKI[:]) != want && hex.EncodeToString(gotDER[:]) != want {
 				return errors.New("fingerprint TLS inválido")
 			}
 			return nil

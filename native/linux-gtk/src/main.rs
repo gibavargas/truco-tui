@@ -1417,15 +1417,6 @@ fn build_slot_row(seat_index: usize, display: &str, meta: &str) -> gtk::Box {
     row
 }
 
-fn update_game_ui(
-    window: &window::TrucoWindow,
-    snapshot: &GameSnapshot,
-    actions: Option<&ActionSnapshot>,
-    core: &TrucoCore,
-    locale: Locale,
-    mode: &str,
-    slots: &[models::LobbySlotState],
-) {
 thread_local! {
     static LAST_SCORES: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
 }

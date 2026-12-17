@@ -792,3 +792,31 @@ func TestOversizedPayloadReturns413AndMissingSlotReturns400(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserSessionsIsolateAndCleanUpAppDataDirs(t *testing.T) {
+	srv := newAPIServer()
+	defer srv.store.closeAll()
+
+	s1 := srv.store.create()
+	s2 := srv.store.create()
+	if s1 == "" || s2 == "" || s1 == s2 {
+		t.Fatalf("expected two distinct session IDs, got %q and %q", s1, s2)
+	}
+
+	dir1 := srv.store.get(s1).dataDir
+	dir2 := srv.store.get(s2).dataDir
+	if dir1 == "" || dir2 == "" || dir1 == dir2 {
+		t.Fatalf("expected distinct non-empty session dataDirs, got %q and %q", dir1, dir2)
+	}
+	if _, err := os.Stat(dir1); err != nil {
+		t.Fatalf("expected session 1 dataDir to exist: %v", err)
+	}
+
+	srv.store.delete(s1)
+	if _, err := os.Stat(dir1); !os.IsNotExist(err) {
+		t.Fatalf("expected session 1 dataDir to be removed after delete, stat err=%v", err)
+	}
+	if _, err := os.Stat(dir2); err != nil {
+		t.Fatalf("expected session 2 dataDir to remain intact, stat err=%v", err)
+	}
+}

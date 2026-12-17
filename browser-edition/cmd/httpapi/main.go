@@ -28,7 +28,20 @@ const maxBrowserSessions = 256
 
 type browserSession struct {
 	rt       *appcore.Runtime
+	dataDir  string
 	lastSeen time.Time
+}
+
+func (bs *browserSession) close() {
+	if bs == nil {
+		return
+	}
+	if bs.rt != nil {
+		_ = bs.rt.Close()
+	}
+	if strings.TrimSpace(bs.dataDir) != "" {
+		_ = os.RemoveAll(bs.dataDir)
+	}
 }
 
 type sessionStore struct {
@@ -57,14 +70,29 @@ func resolveAppDataDir() string {
 	return filepath.Join(dir, "Truco")
 }
 
+func resolveSessionDataDir(sessionID string) string {
+	base := resolveAppDataDir()
+	if base != "" {
+		dir := filepath.Join(base, "browser-sessions", sessionID)
+		if err := os.MkdirAll(dir, 0o700); err == nil {
+			return dir
+		}
+	}
+	dir, err := os.MkdirTemp("", "truco-browser-"+sessionID+"-")
+	if err != nil {
+		return ""
+	}
+	return dir
+}
+
 func (s *sessionStore) create() string {
 	s.mu.Lock()
-	var expired []*appcore.Runtime
+	var expired []*browserSession
 	if len(s.sessions) >= maxBrowserSessions {
 		for id, bs := range s.sessions {
 			if bs == nil || time.Since(bs.lastSeen) > 30*time.Minute {
-				if bs != nil && bs.rt != nil {
-					expired = append(expired, bs.rt)
+				if bs != nil {
+					expired = append(expired, bs)
 				}
 				delete(s.sessions, id)
 			}
@@ -72,35 +100,37 @@ func (s *sessionStore) create() string {
 	}
 	if len(s.sessions) >= maxBrowserSessions {
 		s.mu.Unlock()
-		for _, rt := range expired {
-			_ = rt.Close()
+		for _, bs := range expired {
+			bs.close()
 		}
 		return ""
 	}
 	id := randomKey()
+	dataDir := resolveSessionDataDir(id)
 	s.sessions[id] = &browserSession{
-		rt:       appcore.NewRuntimeWithConfig(appcore.RuntimeConfig{AppDataDir: resolveAppDataDir()}),
+		rt:       appcore.NewRuntimeWithConfig(appcore.RuntimeConfig{AppDataDir: dataDir}),
+		dataDir:  dataDir,
 		lastSeen: time.Now(),
 	}
 	s.mu.Unlock()
-	for _, rt := range expired {
-		_ = rt.Close()
+	for _, bs := range expired {
+		bs.close()
 	}
 	return id
 }
 
 func (s *sessionStore) closeAll() {
 	s.mu.Lock()
-	var all []*appcore.Runtime
+	var all []*browserSession
 	for id, bs := range s.sessions {
-		if bs != nil && bs.rt != nil {
-			all = append(all, bs.rt)
+		if bs != nil {
+			all = append(all, bs)
 		}
 		delete(s.sessions, id)
 	}
 	s.mu.Unlock()
-	for _, rt := range all {
-		_ = rt.Close()
+	for _, bs := range all {
+		bs.close()
 	}
 }
 
@@ -108,19 +138,17 @@ func (s *sessionStore) closeAll() {
 // closes their runtimes so background tickers and network loops stop.
 func (s *sessionStore) sweep(maxIdle time.Duration) int {
 	s.mu.Lock()
-	var expired []*appcore.Runtime
+	var expired []*browserSession
 	for id, bs := range s.sessions {
 		if bs == nil || time.Since(bs.lastSeen) <= maxIdle {
 			continue
 		}
-		if bs.rt != nil {
-			expired = append(expired, bs.rt)
-		}
+		expired = append(expired, bs)
 		delete(s.sessions, id)
 	}
 	s.mu.Unlock()
-	for _, rt := range expired {
-		_ = rt.Close()
+	for _, bs := range expired {
+		bs.close()
 	}
 	return len(expired)
 }
@@ -132,8 +160,8 @@ func (s *sessionStore) delete(id string) bool {
 		delete(s.sessions, id)
 	}
 	s.mu.Unlock()
-	if ok && bs != nil && bs.rt != nil {
-		_ = bs.rt.Close()
+	if ok {
+		bs.close()
 	}
 	return ok
 }
@@ -694,16 +722,23 @@ func main() {
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       30 * time.Second,
 	}
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = httpSrv.Shutdown(shutdownCtx)
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("graceful shutdown error: %v", err)
+		}
 		srv.store.closeAll()
 	}()
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		stop()
+		<-shutdownDone
 		log.Fatalf("server error: %v", err)
 	}
+	<-shutdownDone
 }
 
 func resolveStaticRoot() string {

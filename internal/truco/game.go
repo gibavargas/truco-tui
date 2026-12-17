@@ -198,12 +198,22 @@ func NewGameFromSnapshot(s Snapshot) (*Game, error) {
 		trickPiles:      append([]TrickPile(nil), s.TrickPiles...),
 	}
 	copy(g.players, s.Players)
+	playedThisRound := make(map[int]bool, len(s.CurrentHand.RoundCards))
+	for _, rc := range s.CurrentHand.RoundCards {
+		playedThisRound[rc.PlayerID] = true
+	}
 	allValidHands := len(g.players) > 0
+	totalCards := 0
 	for i := range g.players {
 		g.players[i].ID = i
 		g.players[i].Hand = append([]Card(nil), s.Players[i].Hand...)
+		totalCards += len(g.players[i].Hand)
 		if len(g.players[i].Hand) == 0 {
-			allValidHands = false
+			// Na 3ª vaza (2 vazas já concluídas), quem já jogou sua última carta
+			// na mesa tem legitimamente 0 cartas na mão.
+			if !(len(s.CurrentHand.TrickResults) >= 2 && playedThisRound[i]) {
+				allValidHands = false
+			}
 			continue
 		}
 		for _, c := range g.players[i].Hand {
@@ -212,6 +222,9 @@ func NewGameFromSnapshot(s Snapshot) (*Game, error) {
 				break
 			}
 		}
+	}
+	if totalCards == 0 && len(s.CurrentHand.RoundCards) == 0 {
+		allValidHands = false
 	}
 	g.hand = s.CurrentHand
 	g.hand.RoundCards = append([]PlayedCard(nil), s.CurrentHand.RoundCards...)
