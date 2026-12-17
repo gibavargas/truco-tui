@@ -385,10 +385,12 @@ struct HostSetupSheet: View {
                     .buttonStyle(.bordered)
                 
                 Button("Criar") {
+                    let trimmedHost = hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedRelay = relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
                     store.createHost(
-                        name: hostName.isEmpty ? "Host" : hostName,
+                        name: trimmedHost.isEmpty ? "Host" : trimmedHost,
                         numPlayers: numPlayers,
-                        relayURL: relayURL.isEmpty ? nil : relayURL,
+                        relayURL: trimmedRelay.isEmpty ? nil : trimmedRelay,
                         transportMode: transportMode
                     )
                     dismiss()
@@ -435,16 +437,18 @@ struct JoinSetupSheet: View {
                     .buttonStyle(.bordered)
                 
                 Button("Entrar") {
+                    let trimmedName = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedKey = inviteKey.trimmingCharacters(in: .whitespacesAndNewlines)
                     store.joinSession(
-                        name: playerName.isEmpty ? "Jogador" : playerName,
-                        key: inviteKey,
+                        name: trimmedName.isEmpty ? "Jogador" : trimmedName,
+                        key: trimmedKey,
                         desiredRole: desiredRole
                     )
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.green)
-                .disabled(inviteKey.isEmpty)
+                .disabled(inviteKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding()
@@ -837,9 +841,15 @@ struct OnlineLobbyView: View {
                 .foregroundColor(.yellow)
                 .textSelection(.enabled)
         case "error":
-            Text(ev.payload?.message ?? ev.payload?.text ?? copy.text("Erro", "Error"))
+            let base = ev.payload?.message ?? ev.payload?.text ?? copy.text("Erro", "Error")
+            let textVal = (ev.payload?.code.map { !$0.isEmpty } == true) ? "\(ev.payload!.code!): \(base)" : base
+            Text(textVal)
                 .font(.footnote)
                 .foregroundColor(.red.opacity(0.9))
+        case "failover_promoted", "failover_rejoined":
+            Text(copy.eventSummary(ev))
+                .font(.footnote.italic())
+                .foregroundColor(.orange)
         case "lobby_updated":
             Text(copy.text("Lobby atualizado", "Lobby updated"))
                 .font(.footnote)

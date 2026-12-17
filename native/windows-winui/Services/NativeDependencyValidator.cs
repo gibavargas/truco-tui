@@ -24,7 +24,7 @@ public static class NativeDependencyValidator
             : Path.GetDirectoryName(Path.GetFullPath(coreLibraryPath)) ?? AppContext.BaseDirectory;
 
         List<string> missing = RequiredFiles
-            .Where(file => !File.Exists(Path.Combine(baseDir, file)))
+            .Where(file => !FileExistsInDirs(file, baseDir))
             .ToList();
 
         if (missing.Count == 0)
@@ -36,5 +36,28 @@ public static class NativeDependencyValidator
             $"Windows native dependencies are missing from {baseDir}: " +
             string.Join(", ", missing) +
             ". Build the portable bundle so the Go FFI DLL and MinGW runtime DLLs are copied together.");
+    }
+
+    private static bool FileExistsInDirs(string file, string primaryDir)
+    {
+        if (File.Exists(Path.Combine(primaryDir, file)) ||
+            File.Exists(Path.Combine(AppContext.BaseDirectory, file)) ||
+            File.Exists(Path.Combine(primaryDir, "bin", file)))
+        {
+            return true;
+        }
+        if (file == CoreLibrary)
+        {
+            return false;
+        }
+        string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (File.Exists(Path.Combine(dir, file)))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 }

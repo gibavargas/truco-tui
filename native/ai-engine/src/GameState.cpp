@@ -9,8 +9,13 @@ TableLead analyzeTable(const GameState& state) {
     lead.hasCards = true;
     int bestPower = -1;
     std::map<int, int> teamCounts;
+    bool hasFaceUp = false;
 
     for (const auto& pc : state.tableCards) {
+        if (pc.faceDown) {
+            continue;
+        }
+        hasFaceUp = true;
         int p = pc.card.power(state.manilha);
         if (p > bestPower) {
             bestPower = p;
@@ -19,6 +24,12 @@ TableLead analyzeTable(const GameState& state) {
         if (p == bestPower) {
             teamCounts[pc.team]++;
         }
+    }
+
+    if (!hasFaceUp) {
+        lead.bestPower = -1;
+        lead.leadingTeam = -1;
+        return lead;
     }
 
     lead.bestPower = bestPower;

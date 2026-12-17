@@ -5,14 +5,20 @@
 
 // Convert C API types to C++ enums
 static truco::Suit toSuit(int s) {
-    return static_cast<truco::Suit>(s & 3);
+    return static_cast<truco::Suit>(((s % 4) + 4) % 4);
 }
 
 static truco::Rank toRank(int r) {
-    return static_cast<truco::Rank>(r % 10);
+    return static_cast<truco::Rank>(((r % 10) + 10) % 10);
 }
 
 extern "C" TrucoDecision truco_ai_decide(int personality, const TrucoAIState* s) {
+    if (s == nullptr || s->hand_len <= 0 || s->hand_suits == nullptr || s->hand_ranks == nullptr || s->table_len < 0) {
+        return {0, 0};
+    }
+    if (s->table_len > 0 && (s->table_suits == nullptr || s->table_ranks == nullptr || s->table_player_ids == nullptr || s->table_teams == nullptr)) {
+        return {0, 0};
+    }
     truco::GameState state;
 
     // Hand state
@@ -37,6 +43,7 @@ extern "C" TrucoDecision truco_ai_decide(int personality, const TrucoAIState* s)
     state.myTeam = s->my_team;
     state.turnPlayer = s->turn_player;
     state.canAskTruco = s->can_ask_truco != 0;
+    state.isMaoDeFerro = s->is_mao_de_ferro != 0;
 
     // Refined tactical context & partner signaling
     state.numPlayers = s->num_players > 0 ? s->num_players : 2;
@@ -60,7 +67,7 @@ extern "C" TrucoDecision truco_ai_decide(int personality, const TrucoAIState* s)
         pci.card = {toSuit(s->table_suits[i]), toRank(s->table_ranks[i])};
         pci.playerId = s->table_player_ids[i];
         pci.team = s->table_teams[i];
-        pci.faceDown = false;
+        pci.faceDown = (s->table_face_down != nullptr && s->table_face_down[i] != 0);
         state.tableCards.push_back(pci);
     }
 

@@ -88,6 +88,7 @@ interface AppState {
   lastMatchSig: string;
   lastMatchChangeAt: number;
   drawerOpen: boolean;
+  hasUnreadDrawer: boolean;
   uiFx: UIFxState;
 }
 
@@ -144,6 +145,8 @@ let fxTimer = 0;
 let shakeTimeout = 0;
 let pulseTimeout = 0;
 let apiCallCount = 0;
+let sessionEpoch = 0;
+let pollAbortController: AbortController | null = null;
 let perfHudEl: HTMLElement | null = null;
 if (PERF_HUD_ENABLED) {
   perfHudEl = document.createElement("div");
@@ -185,6 +188,7 @@ const state: AppState = {
   lastMatchSig: "",
   lastMatchChangeAt: 0,
   drawerOpen: false,
+  hasUnreadDrawer: false,
   uiFx: {
     animatedCardKeys: new Set<string>(),
     animatedViraKey: "",
@@ -256,6 +260,9 @@ root.addEventListener("click", (event) => {
   const drawerToggle = target.closest<HTMLElement>("[data-toggle-drawer]");
   if (drawerToggle) {
     state.drawerOpen = !state.drawerOpen;
+    if (state.drawerOpen) {
+      state.hasUnreadDrawer = false;
+    }
     render();
     return;
   }
@@ -494,6 +501,10 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
   // If the user explicitly interacts during a visual trick hold, flush it immediately
   flushPendingVisualHold();
 
+  pollAbortController?.abort();
+  pollAbortController = null;
+  const epochBeforeSubmit = sessionEpoch;
+
   const viewBeforeSubmit = currentView();
   let viewChanged = false;
   const payload = formPayload(form);
@@ -505,6 +516,9 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
     persistInputs(payload);
     await ensureSession();
     const result = await sendRequest(action, payload);
+    if (sessionEpoch !== epochBeforeSubmit && action !== "closeSession") {
+      return;
+    }
 
     if (!result.ok) {
       if (result.bundle) {
@@ -519,6 +533,9 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
       state.events = [];
       await syncSnapshot({ withEvents: true });
     } else {
+      if (action === "reset" || action === "startGame") {
+        resetClientMatchState(true);
+      }
       updateStateFromResult(result);
       await syncAfterAction(action);
     }
@@ -555,10 +572,10 @@ async function syncAfterAction(action: string): Promise<void> {
   }
 }
 
-async function syncSnapshot(options: { withEvents: boolean }): Promise<void> {
+async function syncSnapshot(options: { withEvents: boolean; signal?: AbortSignal }): Promise<void> {
   await ensureSession();
   const action = options.withEvents ? "pollEvents" : "snapshot";
-  const result = await sendRequest(action, undefined);
+  const result = await sendRequest(action, undefined, { signal: options.signal });
   if (!result.ok) {
     throw new Error(result.error || "snapshot failed");
   }
@@ -568,7 +585,7 @@ async function syncSnapshot(options: { withEvents: boolean }): Promise<void> {
 async function sendRequest(
   action: string,
   body?: Record<string, unknown>,
-  options?: { withSession?: boolean; retryOnSessionMiss?: boolean },
+  options?: { withSession?: boolean; retryOnSessionMiss?: boolean; signal?: AbortSignal },
 ): Promise<ApiResult> {
   const withSession = options?.withSession ?? true;
   const retryOnSessionMiss = options?.retryOnSessionMiss ?? true;
@@ -585,12 +602,27 @@ async function sendRequest(
       headers,
       body: body ? JSON.stringify(body) : undefined,
       credentials: "same-origin",
+      signal: options?.signal,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error;
+    }
     throw new Error(t("error_fetch"));
   }
 
-  const result = normalizeApiResult(await response.json());
+  const rawText = await response.text();
+  let parsed: unknown = {};
+  try {
+    parsed = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    if (!response.ok) {
+      throw new Error(t("error_fetch"));
+    }
+    throw new Error(t("error_fetch"));
+  }
+
+  const result = normalizeApiResult(parsed);
   if (response.ok) {
     return result;
   }
@@ -602,7 +634,7 @@ async function sendRequest(
   ) {
     clearSession();
     await ensureSession(true);
-    return sendRequest(action, body, { withSession, retryOnSessionMiss: false });
+    return sendRequest(action, body, { withSession, retryOnSessionMiss: false, signal: options?.signal });
   }
 
   return result;
@@ -764,10 +796,12 @@ function normalizeUIState(raw: unknown): SnapshotBundle["ui"] {
       local_player_id: numberValue(actions, "local_player_id", -1),
       local_team: numberValue(actions, "local_team", -1),
       can_play_card: boolValue(actions, "can_play_card", false),
+      can_play_face_down: boolValue(actions, "can_play_face_down", false),
       can_ask_or_raise: boolValue(actions, "can_ask_or_raise", false),
       must_respond: boolValue(actions, "must_respond", false),
       can_accept: boolValue(actions, "can_accept", false),
       can_refuse: boolValue(actions, "can_refuse", false),
+      can_new_hand: boolValue(actions, "can_new_hand", false),
       can_close_session: boolValue(actions, "can_close_session", false),
     },
   };
@@ -939,6 +973,19 @@ function mergeEvents(incoming: RuntimeEvent[]): void {
   if (fresh.length === 0) {
     return;
   }
+  if (
+    currentView() === "game" &&
+    !state.drawerOpen &&
+    fresh.some((event) =>
+      event.kind === "chat" ||
+      event.kind === "replacement_invite" ||
+      event.kind === "failover_promoted" ||
+      event.kind === "failover_rejoined" ||
+      event.kind === "error"
+    )
+  ) {
+    state.hasUnreadDrawer = true;
+  }
   state.events = [...state.events, ...fresh]
     .sort((a, b) => a.sequence - b.sequence)
     .slice(-EVENT_LIMIT);
@@ -972,21 +1019,28 @@ function trackMatchChange(nextMatch: MatchSnapshot | undefined): void {
   }
 }
 
-function clearSession(): void {
-  state.sessionId = "";
-  sessionStorage.removeItem(SESSION_KEY);
-  state.bundle = null;
-  state.events = [];
+function resetClientMatchState(fullReset: boolean): void {
+  pollAbortController?.abort();
+  pollAbortController = null;
+  window.clearTimeout(refreshTimer);
+  refreshTimer = 0;
+  window.clearTimeout(fxTimer);
+  fxTimer = 0;
+  window.clearTimeout(shakeTimeout);
+  shakeTimeout = 0;
+  window.clearTimeout(pulseTimeout);
+  pulseTimeout = 0;
   state.lastMatchSig = "";
   state.lastMatchChangeAt = 0;
-  state.drawerOpen = false;
-  state.openAgentPanel = false;
+  state.hasUnreadDrawer = false;
   state.uiFx.trickReveal = null;
   state.uiFx.pendingHandBanner = null;
   state.uiFx.scoreAnim = null;
   state.uiFx.stakeAnim = null;
   state.uiFx.callTransition = null;
   state.uiFx.turnHandoffUntil = 0;
+  state.uiFx.animatedViraKey = "";
+  state.uiFx.lastRaiseSignal = "";
   state.uiFx.lastMao11Key = "";
   state.uiFx.lastMaoFerroKey = "";
   state.uiFx.prevTrickResults = [];
@@ -994,6 +1048,19 @@ function clearSession(): void {
   state.uiFx.trucoCall = null;
   state.uiFx.confetti = null;
   state.uiFx.animatedCardKeys.clear();
+  if (fullReset) {
+    state.events = [];
+    state.drawerOpen = false;
+    state.openAgentPanel = false;
+  }
+}
+
+function clearSession(): void {
+  sessionEpoch += 1;
+  state.sessionId = "";
+  sessionStorage.removeItem(SESSION_KEY);
+  state.bundle = null;
+  resetClientMatchState(true);
 }
 
 function flushPendingVisualHold(): void {
@@ -1230,7 +1297,7 @@ function renderAppContent(): string {
   const banner = state.error
     ? `<section class="runtime-banner" role="alert" aria-live="assertive">
         <span>${escapeHtml(state.error)}</span>
-        <button type="button" class="banner-dismiss" data-dismiss-error="true" aria-label="Fechar">×</button>
+        <button type="button" class="banner-dismiss" data-dismiss-error="true" aria-label="${escapeHtml(t("banner_close"))}">×</button>
       </section>`
     : "";
   const chrome = view === "game" ? "" : `
@@ -1707,7 +1774,7 @@ function renderGame(): string {
 
         <div class="topbar-right">
           <button type="button" class="ghost-button topbar-drawer-btn${state.drawerOpen ? " is-active" : ""}" data-toggle-drawer="true" aria-expanded="${state.drawerOpen ? "true" : "false"}">
-            ${escapeHtml(t("game_drawer_toggle"))}
+            ${escapeHtml(t("game_drawer_toggle"))}${state.hasUnreadDrawer && !state.drawerOpen ? `<span class="drawer-unread-dot" aria-hidden="true"></span>` : ""}
           </button>
           <form data-api-action="closeSession" data-form-id="closeSession">
             <button class="ghost-button danger topbar-leave-btn" type="submit"${busyAttr("closeSession")}>${buttonLabel("closeSession", isOnlineMode() ? t("lobby_leave") : t("game_leave"))}</button>
@@ -1749,7 +1816,7 @@ function renderGame(): string {
                 </div>
               </div>
               <div class="hand-row">
-                ${(localPlayer?.Hand || []).map((card, index, hand) => renderPlayableCard(match, card, index, hand.length, canPlay, match.CurrentHand.Round >= 2 && !match.CurrentHand.IsMaoDeFerro, match.CurrentHand.Manilha)).join("")}
+                ${(localPlayer?.Hand || []).map((card, index, hand) => renderPlayableCard(match, card, index, hand.length, canPlay, bundle.ui.actions.can_play_face_down ?? (match.CurrentHand.Round >= 2 && !match.CurrentHand.IsMaoDeFerro), match.CurrentHand.Manilha)).join("")}
               </div>
             </div>
             ${!canRespond && (canRaise || match.MatchFinished) ? `
@@ -1876,9 +1943,24 @@ function renderGameSideDrawer(bundle: SnapshotBundle, match: MatchSnapshot): str
   const replacementInvite = isOnlineMode() ? latestReplacementInviteKey() : "";
   const localTeamId = localTeam(match);
   const hasCPUPartner = match.NumPlayers === 4 && match.Players.some((p) => p.ID !== match.CurrentPlayerIdx && p.Team === localTeamId && p.CPU);
-  const quickReplies = appState.bundle.locale.toLowerCase().startsWith("en")
+  const quickReplies = (bundle.locale || state.locale).toLowerCase().startsWith("en")
     ? ["Got anything?", "I have manilha", "I'm strong", "I'm weak", "Play face-down", "Call truco"]
     : ["Tem algo?", "Tenho manilha", "Tô forte", "Tô fraco", "Joga virada", "Pede truco"];
+  const drawerError = state.error
+    ? `<div class="runtime-banner drawer-error-banner" role="alert" aria-live="assertive">
+        <span>${escapeHtml(state.error)}</span>
+        <button type="button" class="banner-dismiss" data-dismiss-error="true" aria-label="${escapeHtml(t("banner_close"))}">×</button>
+      </div>`
+    : "";
+  const actionableSlots = isOnlineMode()
+    ? (bundle.ui.lobby_slots || []).filter((slot) => slot.can_vote_host || slot.can_request_replacement)
+    : [];
+  const drawerSeats = actionableSlots.length > 0
+    ? `<div class="drawer-seats-box">
+        <h4>${escapeHtml(t("drawer_table_seats"))}</h4>
+        <div class="drawer-seats-list">${actionableSlots.map((slot) => renderSeat(slot)).join("")}</div>
+      </div>`
+    : "";
   return `
     <aside class="game-drawer-backdrop" data-toggle-drawer="true">
       <article class="surface-card game-drawer" onclick="event.stopPropagation()">
@@ -1886,7 +1968,9 @@ function renderGameSideDrawer(bundle: SnapshotBundle, match: MatchSnapshot): str
           <h3>${escapeHtml(t("game_activity"))}</h3>
           <button type="button" class="ghost-button" data-toggle-drawer="true">×</button>
         </div>
+        ${drawerError}
         ${replacementInvite ? renderInviteShareBox(replacementInvite, t("invite_replacement_banner")) : ""}
+        ${drawerSeats}
         <div class="telemetry-grid table-note-grid">
           ${renderMetric(t("game_vira"), cardLabel(match.CurrentHand.Vira))}
           ${renderMetric(t("game_manilha"), `${manilhaRank} (♣ > ♥ > ♠ > ♦)`)}
@@ -1943,7 +2027,7 @@ function renderPlayers(match: MatchSnapshot, trickHoldActive: boolean): string {
             </div>
             <span class="team-label team-label-${isAlly ? "ally" : "foe"}">${escapeHtml(relation)}${player.CPU ? ` · ${escapeHtml(t("game_cpu"))}` : ""}</span>
           </div>
-          <div class="player-cards" aria-label="${player.Hand.length} cartas">
+          <div class="player-cards" aria-label="${escapeHtml(t("game_cards_count", player.Hand.length))}">
             ${player.Hand.map((card) => (revealPartnerHand && card.Rank
               ? renderCard(card, "small", card.Rank === match.CurrentHand.Manilha)
               : `<span class="card-back tiny" aria-hidden="true"></span>`)).join("")}
@@ -2436,7 +2520,10 @@ function formatEventLine(event: RuntimeEvent): string {
   const text = typeof payload.text === "string" ? payload.text : "";
   const message = typeof payload.message === "string" ? payload.message : "";
   const invite = typeof payload.invite_key === "string" ? payload.invite_key : "";
-  const detail = [author && text ? `${author}: ${text}` : "", text && !author ? text : "", message, invite]
+  const code = typeof payload.code === "string" ? payload.code : "";
+  const seatTag = typeof payload.seat === "number" ? t("event_seat_tag", payload.seat + 1) : "";
+  const hostSeatTag = typeof payload.host_seat === "number" ? t("event_host_seat_tag", payload.host_seat + 1) : "";
+  const detail = [author && text ? `${author}: ${text}` : "", text && !author ? text : "", code, message, seatTag, hostSeatTag, invite]
     .filter(Boolean)
     .join(" · ");
   return `[${time}] ${kindLabel}${detail ? ` · ${detail}` : ""}`;
@@ -2466,6 +2553,35 @@ function localizeLogLine(line: string): string {
   const foldedRaise = line.match(/^(.+) correu do truco\.$/);
   if (foldedRaise) {
     return t("game_log_fold", foldedRaise[1]);
+  }
+
+  const callRaise = line.match(/^(.+) pediu (truco|seis|nove|doze)!$/i);
+  if (callRaise) {
+    return t("game_log_call_raise", callRaise[1], localizeRaiseText(callRaise[2]));
+  }
+
+  const trickWin = line.match(/^(.+) venceu a (\d+)ª vaza\.$/);
+  if (trickWin) {
+    return t("game_log_trick_win", trickWin[1], trickWin[2]);
+  }
+
+  const trickTie = line.match(/^(\d+)ª vaza empatada\.$/);
+  if (trickTie) {
+    return t("game_log_trick_tie", trickTie[1]);
+  }
+
+  if (line.includes("Mão de Ferro")) {
+    return t("game_log_mao_ferro");
+  }
+
+  const mao11 = line.match(/^Mão de 11 para (.+)\.$/);
+  if (mao11) {
+    return t("game_log_mao11", mao11[1]);
+  }
+
+  const handWin = line.match(/^(.+) venceu a mão \(\+(\d+)\)\.$/);
+  if (handWin) {
+    return t("game_log_hand_win", handWin[1], handWin[2]);
   }
 
   return line;
@@ -2530,6 +2646,10 @@ function syncRefreshLoop(): void {
   }
 
   refreshTimer = window.setTimeout(async () => {
+    const pollEpoch = sessionEpoch;
+    pollAbortController?.abort();
+    const controller = new AbortController();
+    pollAbortController = controller;
     try {
       if (document.hidden) {
         return;
@@ -2542,12 +2662,18 @@ function syncRefreshLoop(): void {
       const prevViewSig = state.viewSig;
       const prevFxSig = state.fxSig;
       if (shouldNudgeCpu()) {
-        const result = await sendRequest("autoCpuLoopTick", undefined);
+        const result = await sendRequest("autoCpuLoopTick", undefined, { signal: controller.signal });
+        if (pollEpoch !== sessionEpoch || controller.signal.aborted) {
+          return;
+        }
         if (result.ok) {
           updateStateFromResult(result);
         }
       } else {
-        await syncSnapshot({ withEvents: true });
+        await syncSnapshot({ withEvents: true, signal: controller.signal });
+        if (pollEpoch !== sessionEpoch || controller.signal.aborted) {
+          return;
+        }
       }
       state.error = "";
       if (computeViewSignature() !== prevViewSig || computeFxSignature() !== prevFxSig) {
@@ -2557,8 +2683,15 @@ function syncRefreshLoop(): void {
         syncRefreshLoop();
       }
     } catch (error) {
+      if ((error instanceof DOMException && error.name === "AbortError") || controller.signal.aborted || pollEpoch !== sessionEpoch) {
+        return;
+      }
       state.error = errorMessage(error);
       render();
+    } finally {
+      if (pollAbortController === controller) {
+        pollAbortController = null;
+      }
     }
   }, delay);
 }
@@ -2569,6 +2702,10 @@ function shouldNudgeCpu(): boolean {
   }
   const match = state.bundle?.match;
   if (!match || match.MatchFinished) {
+    return false;
+  }
+  const actions = state.bundle?.ui?.actions;
+  if (actions && (actions.can_play_card || actions.must_respond)) {
     return false;
   }
   const localId = match.CurrentPlayerIdx;
@@ -2631,7 +2768,7 @@ function computeViewSignature(): string {
   }
 
   const actionPart = actions
-    ? `${actions.can_play_card ? 1 : 0}${actions.can_ask_or_raise ? 1 : 0}${actions.must_respond ? 1 : 0}${actions.can_accept ? 1 : 0}${actions.can_refuse ? 1 : 0}`
+    ? `${actions.can_play_card ? 1 : 0}${actions.can_play_face_down ? 1 : 0}${actions.can_ask_or_raise ? 1 : 0}${actions.must_respond ? 1 : 0}${actions.can_accept ? 1 : 0}${actions.can_refuse ? 1 : 0}${actions.can_new_hand ? 1 : 0}`
     : "";
 
   return [
@@ -2651,6 +2788,7 @@ function computeViewSignature(): string {
     state.locale,
     state.initialized ? 1 : 0,
     state.drawerOpen ? 1 : 0,
+    state.hasUnreadDrawer ? 1 : 0,
     state.onlineTab,
     state.agentTab,
     state.agentMode ? 1 : 0,
@@ -3031,15 +3169,11 @@ function formPayload(form: HTMLFormElement): Record<string, unknown> {
       payload[key] = normalizeInviteInput(value);
       return;
     }
-    if (value === "true") {
-      payload[key] = true;
+    if (key === "faceDown") {
+      payload[key] = value === "true";
       return;
     }
-    if (value === "false") {
-      payload[key] = false;
-      return;
-    }
-    if (/^-?\d+$/.test(value)) {
+    if ((key === "cardIndex" || key === "numPlayers" || key === "slot") && /^-?\d+$/.test(value)) {
       payload[key] = Number.parseInt(value, 10);
       return;
     }
@@ -3073,10 +3207,11 @@ async function copyInvite(button: HTMLElement): Promise<void> {
     button.classList.remove("copy-flash");
   }, 1000);
   if (button.tagName === "BUTTON") {
-    const label = button.textContent || t("invite_copy");
+    const label = button.dataset.origLabel || button.textContent || t("invite_copy");
+    button.dataset.origLabel = label;
     button.textContent = button.dataset.copyDone || t("copy_done");
     window.setTimeout(() => {
-      button.textContent = label;
+      button.textContent = button.dataset.origLabel || label;
     }, 1200);
   }
 }

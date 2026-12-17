@@ -21,6 +21,7 @@ type Runtime struct {
 	mu sync.Mutex
 
 	config     RuntimeConfig
+	locale     string
 	mode       string
 	host       *netp2p.HostSession
 	client     *netp2p.ClientSession
@@ -52,6 +53,7 @@ func NewRuntime() *Runtime {
 func NewRuntimeWithConfig(config RuntimeConfig) *Runtime {
 	return &Runtime{
 		config:    config,
+		locale:    LocalePTBR,
 		mode:      ModeIdle,
 		localSeat: -1,
 		chatGuard: chatguard.NewDefaultLimiter(),
@@ -81,10 +83,13 @@ func (r *Runtime) DispatchIntent(intent AppIntent) error {
 		if err := decodeIntentPayload(intent.Payload, &payload); err != nil {
 			return r.failLocked("invalid_intent", err)
 		}
-		if !ui.SetLocale(payload.Locale) {
+		norm, ok := ui.NormalizeLocale(payload.Locale)
+		if !ok {
 			return r.failLocked("invalid_locale", fmt.Errorf("locale inválido: %s", payload.Locale))
 		}
-		r.queueEventLocked(EventLocaleChanged, map[string]any{"locale": ui.LocaleCode()})
+		r.clearErrorLocked()
+		r.locale = norm
+		r.queueEventLocked(EventLocaleChanged, map[string]any{"locale": r.locale})
 		return nil
 
 	case IntentNewOfflineGame:
@@ -136,26 +141,36 @@ func (r *Runtime) DispatchIntent(intent AppIntent) error {
 		return r.sendChatLocked(payload.Text)
 
 	case IntentVoteHost:
-		var payload HostVotePayload
-		if err := decodeIntentPayload(intent.Payload, &payload); err != nil {
-			return r.failLocked("invalid_intent", err)
+		if len(strings.TrimSpace(string(intent.Payload))) == 0 {
+			return r.failLocked("invalid_intent", errors.New("payload de vote_host obrigatório"))
 		}
-		return r.voteHostLocked(payload.CandidateSeat)
+		var raw struct {
+			CandidateSeat *int `json:"candidate_seat"`
+		}
+		if err := json.Unmarshal(intent.Payload, &raw); err != nil || raw.CandidateSeat == nil {
+			return r.failLocked("invalid_intent", errors.New("candidate_seat obrigatório"))
+		}
+		return r.voteHostLocked(*raw.CandidateSeat)
 
 	case IntentRequestReplacementInvite:
-		var payload ReplacementInvitePayload
-		if err := decodeIntentPayload(intent.Payload, &payload); err != nil {
-			return r.failLocked("invalid_intent", err)
+		if len(strings.TrimSpace(string(intent.Payload))) == 0 {
+			return r.failLocked("invalid_intent", errors.New("payload de request_replacement_invite obrigatório"))
 		}
-		return r.requestReplacementInviteLocked(payload.TargetSeat)
+		var raw struct {
+			TargetSeat *int `json:"target_seat"`
+		}
+		if err := json.Unmarshal(intent.Payload, &raw); err != nil || raw.TargetSeat == nil {
+			return r.failLocked("invalid_intent", errors.New("target_seat obrigatório"))
+		}
+		return r.requestReplacementInviteLocked(*raw.TargetSeat)
 
 	case IntentCloseSession:
-		r.teardownSessionLocked()
-		r.mode = ModeIdle
-		r.match = nil
-		r.lobby = nil
-		r.network = nil
+		r.clearErrorLocked()
+		oldHost, oldClient := r.detachSessionLocked()
 		r.queueEventLocked(EventSessionClosed, nil)
+		r.mu.Unlock()
+		closeSessions(oldHost, oldClient)
+		r.mu.Lock()
 		return nil
 	}
 
@@ -189,13 +204,22 @@ func (r *Runtime) SnapshotJSON() (string, error) {
 
 func (r *Runtime) Close() error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.closed {
+		r.mu.Unlock()
 		return nil
 	}
 	r.closed = true
-	r.teardownSessionLocked()
+	oldHost, oldClient := r.detachSessionLocked()
+	r.mu.Unlock()
+	closeSessions(oldHost, oldClient)
 	return nil
+}
+
+func (r *Runtime) activeLocale() string {
+	if r.locale == "" {
+		return LocalePTBR
+	}
+	return r.locale
 }
 
 func (r *Runtime) snapshotBundleLocked() SnapshotBundle {
@@ -212,7 +236,7 @@ func (r *Runtime) snapshotBundleLocked() SnapshotBundle {
 	return SnapshotBundle{
 		Versions: r.Versions(),
 		Mode:     r.mode,
-		Locale:   ui.LocaleCode(),
+		Locale:   r.activeLocale(),
 		Match:    match,
 		Lobby:    lobby,
 		UI:       r.uiStateLocked(match, lobby),
@@ -274,22 +298,38 @@ func (r *Runtime) tailnetStateDir() string {
 	return filepath.Join(strings.TrimSpace(r.config.AppDataDir), "tailnet")
 }
 
-func (r *Runtime) teardownSessionLocked() {
+func closeSessions(h *netp2p.HostSession, c *netp2p.ClientSession) {
+	if h != nil {
+		_ = h.Close()
+	}
+	if c != nil {
+		_ = c.Close()
+	}
+}
+
+func (r *Runtime) detachSessionLocked() (*netp2p.HostSession, *netp2p.ClientSession) {
 	r.sessionGen++
-	if r.host != nil {
-		_ = r.host.Close()
-	}
-	if r.client != nil {
-		_ = r.client.Close()
-	}
+	h := r.host
+	c := r.client
 	r.host = nil
 	r.client = nil
 	r.game = nil
 	r.match = nil
 	r.lobby = nil
 	r.network = nil
+	r.mode = ModeIdle
 	r.localSeat = -1
 	r.inviteKey = ""
+	r.seedLo = 0
+	r.seedHi = 0
+	r.useSeed = false
+	r.nextCPUActionAfter = time.Time{}
+	return h, c
+}
+
+func (r *Runtime) teardownSessionLocked() {
+	h, c := r.detachSessionLocked()
+	closeSessions(h, c)
 }
 
 func (r *Runtime) startOfflineLocked(payload NewOfflineGamePayload) error {
@@ -328,6 +368,9 @@ func (r *Runtime) newHandLocked() error {
 	case ModeOfflineMatch, ModeHostMatch:
 		if r.game == nil {
 			return r.failLocked("invalid_state", errors.New("partida ausente"))
+		}
+		if r.game.MatchEnded() {
+			return r.failLocked("invalid_state", errors.New("partida já encerrada"))
 		}
 		r.clearErrorLocked()
 		r.game.StartNewHand()
@@ -382,6 +425,7 @@ func (r *Runtime) startHostedMatchLocked() error {
 	if err != nil {
 		return r.failLocked("create_host_game_failed", err)
 	}
+	r.clearErrorLocked()
 	r.game = game
 	r.mode = ModeHostMatch
 	snap := game.Snapshot(0)
@@ -406,12 +450,9 @@ func (r *Runtime) joinSessionLocked(payload JoinSessionPayload) error {
 	r.mode = ModeClientLobby
 	r.localSeat = client.AssignedSeat()
 	r.lobby = &LobbySnapshot{
-		Slots:        client.Slots(),
-		AssignedSeat: client.AssignedSeat(),
-		NumPlayers:   len(client.Slots()),
-		Started:      client.GameStarted(),
-		Role:         payload.DesiredRole,
+		Role: client.DesiredRole(),
 	}
+	r.updateClientLobbyLocked()
 	gen := r.sessionGen
 	go r.runClientLoop(gen, client)
 	r.queueEventLocked(EventClientJoined, map[string]any{"seat": r.localSeat})
@@ -448,7 +489,7 @@ func (r *Runtime) applyGameActionLocked(payload GameActionPayload) error {
 }
 
 func (r *Runtime) tickLocked(maxSteps int) error {
-	changed, err := runTickLoop(maxSteps, func() {
+	_, err := runTickLoop(maxSteps, func() {
 		if r.mode == ModeHostMatch {
 			r.syncProvisionalCPUsLocked()
 		}
@@ -460,9 +501,7 @@ func (r *Runtime) tickLocked(maxSteps int) error {
 	if err != nil {
 		return r.failLocked("cpu_step_failed", err)
 	}
-	if changed {
-		r.queueEventLocked("tick", map[string]any{"changed": true})
-	}
+	r.clearErrorLocked()
 	return nil
 }
 
@@ -502,7 +541,7 @@ func (r *Runtime) sendChatLocked(text string) error {
 			return r.failLocked("send_chat_failed", err)
 		}
 		r.queueEventLocked(EventChat, map[string]any{"author": "local", "text": clean})
-		if author, reply, ok := truco.HandlePartnerChat(r.game, r.localSeat, clean, ui.LocaleCode()); ok {
+		if author, reply, ok := truco.HandlePartnerChat(r.game, r.localSeat, clean, r.activeLocale()); ok {
 			r.queueEventLocked(EventChat, map[string]any{"author": author, "text": reply})
 		}
 		return nil
@@ -511,7 +550,7 @@ func (r *Runtime) sendChatLocked(text string) error {
 			return r.failLocked("send_chat_failed", err)
 		}
 		if r.mode == ModeHostMatch && r.game != nil {
-			if author, reply, ok := truco.HandlePartnerChat(r.game, r.localSeat, text, ui.LocaleCode()); ok {
+			if author, reply, ok := truco.HandlePartnerChat(r.game, r.localSeat, text, r.activeLocale()); ok {
 				r.queueEventLocked(EventChat, map[string]any{"author": author, "text": reply})
 			}
 		}
@@ -532,12 +571,14 @@ func (r *Runtime) voteHostLocked(candidateSeat int) error {
 		if err := r.host.CastHostVote(0, candidateSeat); err != nil {
 			return r.failLocked("vote_host_failed", err)
 		}
+		r.clearErrorLocked()
 		r.updateHostLobbyLocked()
 		return nil
 	case ModeClientLobby, ModeClientMatch:
 		if err := r.client.SendHostVote(candidateSeat); err != nil {
 			return r.failLocked("vote_host_failed", err)
 		}
+		r.clearErrorLocked()
 		return nil
 	default:
 		return r.failLocked("invalid_state", fmt.Errorf("voto de host indisponível no modo %s", r.mode))
@@ -551,12 +592,14 @@ func (r *Runtime) requestReplacementInviteLocked(targetSeat int) error {
 		if err != nil {
 			return r.failLocked("replacement_invite_failed", err)
 		}
+		r.clearErrorLocked()
 		r.queueEventLocked(EventReplacementInvite, map[string]any{"target_seat": targetSeat, "invite_key": key})
 		return nil
 	case ModeClientLobby, ModeClientMatch:
 		if err := r.client.RequestReplacementInvite(targetSeat); err != nil {
 			return r.failLocked("replacement_invite_failed", err)
 		}
+		r.clearErrorLocked()
 		return nil
 	default:
 		return r.failLocked("invalid_state", fmt.Errorf("convite de substituição indisponível no modo %s", r.mode))
@@ -575,7 +618,7 @@ func (r *Runtime) maybeEmitPartnerQuestionLocked() {
 	if r.game == nil || (r.mode != ModeOfflineMatch && r.mode != ModeHostMatch) {
 		return
 	}
-	if author, question, ok := truco.GenerateCPUQuestion(r.game, r.localSeat, ui.LocaleCode()); ok {
+	if author, question, ok := truco.GenerateCPUQuestion(r.game, r.localSeat, r.activeLocale()); ok {
 		r.queueEventLocked(EventChat, map[string]any{"author": author, "text": question})
 	}
 }
@@ -612,11 +655,24 @@ func (r *Runtime) updateHostLobbyLocked() {
 		r.network = nil
 		return
 	}
+	slots := r.host.Slots()
+	if r.mode == ModeHostMatch && r.game != nil {
+		nameChanged := false
+		for seat, name := range slots {
+			if strings.TrimSpace(name) != "" && r.game.SetPlayerName(seat, name) {
+				nameChanged = true
+			}
+		}
+		if nameChanged {
+			r.setMatchLocked(r.game.Snapshot(r.localSeat))
+			pushSnapshotsToClients(r.host, r.game)
+		}
+	}
 	r.lobby = &LobbySnapshot{
 		InviteKey:      r.inviteKey,
-		Slots:          r.host.Slots(),
+		Slots:          slots,
 		AssignedSeat:   0,
-		NumPlayers:     len(r.host.Slots()),
+		NumPlayers:     len(slots),
 		Started:        r.host.GameStarted(),
 		HostSeat:       r.host.CurrentHostSeat(),
 		ConnectedSeats: r.host.ConnectedSeats(),
@@ -753,68 +809,149 @@ func cloneNetworkSnapshot(src *NetworkSnapshot) *NetworkSnapshot {
 	return out
 }
 
-func (r *Runtime) runHostEventLoop(gen uint64, host *netp2p.HostSession) {
-	for ev := range host.Events() {
-		r.mu.Lock()
-		if r.closed || gen != r.sessionGen || r.host != host {
-			r.mu.Unlock()
-			return
+func (r *Runtime) queueRawNetEventLocked(ev string, isHost bool) bool {
+	if strings.HasPrefix(ev, "[chat] ") {
+		body := strings.TrimPrefix(ev, "[chat] ")
+		author, text, found := strings.Cut(body, ": ")
+		if found {
+			r.queueEventLocked(EventChat, map[string]any{"author": author, "text": text})
+		} else {
+			r.queueEventLocked(EventChat, map[string]any{"author": "", "text": body})
 		}
+		return false
+	}
+	if strings.HasPrefix(ev, "[replacement_invite] ") {
+		rest := strings.TrimSpace(strings.TrimPrefix(ev, "[replacement_invite] "))
+		seatStr, inviteKey, ok := strings.Cut(rest, " ")
+		if ok {
+			seatIdx, err := strconv.Atoi(strings.TrimSpace(seatStr))
+			if err == nil {
+				r.queueEventLocked(EventReplacementInvite, map[string]any{"target_seat": seatIdx, "invite_key": strings.TrimSpace(inviteKey)})
+				return false
+			}
+		}
+	}
+	if strings.HasPrefix(ev, "[erro] ") {
+		msg := strings.TrimPrefix(ev, "[erro] ")
+		r.queueEventLocked(EventError, &AppError{Code: "remote_error", Message: msg})
+		return false
+	}
+	if strings.HasPrefix(ev, "[anticheat] ") {
+		msg := strings.TrimPrefix(ev, "[anticheat] ")
+		r.queueEventLocked(EventError, &AppError{Code: "anticheat_alert", Message: msg})
+		return false
+	}
+	if isHost {
 		r.updateHostLobbyLocked()
-		r.queueEventLocked(EventSystem, map[string]any{"text": ev})
-		r.mu.Unlock()
+	} else {
+		r.updateClientLobbyLocked()
+	}
+	r.queueEventLocked(EventSystem, map[string]any{"text": strings.TrimPrefix(ev, "[system] ")})
+	return true
+}
+
+func (r *Runtime) runHostEventLoop(gen uint64, host *netp2p.HostSession) {
+	for {
+		select {
+		case <-host.Done():
+			return
+		case ev, ok := <-host.Events():
+			if !ok {
+				return
+			}
+			r.mu.Lock()
+			if r.closed || gen != r.sessionGen || r.host != host {
+				r.mu.Unlock()
+				return
+			}
+			r.queueRawNetEventLocked(ev, true)
+			r.mu.Unlock()
+		}
 	}
 }
 
 func (r *Runtime) runHostActionLoop(gen uint64, host *netp2p.HostSession) {
-	for action := range host.Actions() {
-		r.mu.Lock()
-		if r.closed || gen != r.sessionGen || r.host != host || r.game == nil {
-			r.mu.Unlock()
+	for {
+		select {
+		case <-host.Done():
 			return
-		}
-		if err := applyRemoteAction(r.game, action); err != nil {
-			r.lastError = &AppError{Code: "remote_action_invalid", Message: err.Error()}
-			r.queueEventLocked(EventError, r.lastError)
-			host.SendSystemToSeat(action.Seat, err.Error())
+		case action, ok := <-host.Actions():
+			if !ok {
+				return
+			}
+			r.mu.Lock()
+			if r.closed || gen != r.sessionGen || r.host != host || r.game == nil {
+				r.mu.Unlock()
+				return
+			}
+			if err := applyRemoteAction(r.game, action); err != nil {
+				host.SendSystemToSeat(action.Seat, err.Error())
+				r.mu.Unlock()
+				continue
+			}
+			pushSnapshotsToClients(r.host, r.game)
+			r.setMatchLocked(r.game.Snapshot(r.localSeat))
 			r.mu.Unlock()
-			continue
 		}
-		pushSnapshotsToClients(r.host, r.game)
-		r.setMatchLocked(r.game.Snapshot(r.localSeat))
-		r.mu.Unlock()
 	}
 }
 
 func (r *Runtime) runClientLoop(gen uint64, client *netp2p.ClientSession) {
 	go func() {
-		for state := range client.StateUpdates() {
+		for {
+			select {
+			case <-client.Done():
+				return
+			case state, ok := <-client.StateUpdates():
+				if !ok {
+					return
+				}
+				r.mu.Lock()
+				if r.closed || gen != r.sessionGen || r.client != client {
+					r.mu.Unlock()
+					return
+				}
+				r.mode = ModeClientMatch
+				r.localSeat = client.AssignedSeat()
+				r.setMatchLocked(state)
+				r.updateClientLobbyLocked()
+				r.mu.Unlock()
+			}
+		}
+	}()
+
+	for {
+		select {
+		case <-client.Done():
+			return
+		case ev, ok := <-client.Events():
+			if !ok {
+				return
+			}
+			if ev == netp2p.ClientEventHostLostFailover {
+				r.handleClientFailover(gen, client)
+				continue
+			}
+			if ev == netp2p.ClientEventHostShutdown {
+				r.mu.Lock()
+				if r.closed || gen != r.sessionGen || r.client != client {
+					r.mu.Unlock()
+					return
+				}
+				oldH, oldC := r.detachSessionLocked()
+				r.queueEventLocked(EventSessionClosed, nil)
+				r.mu.Unlock()
+				closeSessions(oldH, oldC)
+				return
+			}
 			r.mu.Lock()
 			if r.closed || gen != r.sessionGen || r.client != client {
 				r.mu.Unlock()
 				return
 			}
-			r.mode = ModeClientMatch
-			r.localSeat = client.AssignedSeat()
-			r.setMatchLocked(state)
-			r.updateClientLobbyLocked()
+			r.queueRawNetEventLocked(ev, false)
 			r.mu.Unlock()
 		}
-	}()
-
-	for ev := range client.Events() {
-		if ev == netp2p.ClientEventHostLostFailover {
-			r.handleClientFailover(gen, client)
-			continue
-		}
-		r.mu.Lock()
-		if r.closed || gen != r.sessionGen || r.client != client {
-			r.mu.Unlock()
-			return
-		}
-		r.updateClientLobbyLocked()
-		r.queueEventLocked(EventSystem, map[string]any{"text": ev})
-		r.mu.Unlock()
 	}
 }
 
@@ -841,9 +978,9 @@ func (r *Runtime) handleClientFailover(gen uint64, client *netp2p.ClientSession)
 	hostAddr := strings.TrimSpace(fs.PeerHosts[targetSeat])
 	switch strings.TrimSpace(inv.Transport) {
 	case netp2p.TransportRelayQUICV2:
-		inv.RelayAuthorityPeer = fs.RouteHint
+		inv.RelayAuthorityPeer = firstNonEmpty(hostAddr, fs.RouteHint)
 	case netp2p.TransportTailnetTSNetV1:
-		inv.TailnetAuthorityNode = firstNonEmpty(fs.RouteHint, hostAddr, fs.Relay.TailnetAuthority)
+		inv.TailnetAuthorityNode = firstNonEmpty(hostAddr, fs.RouteHint, fs.Relay.TailnetAuthority)
 		if fs.Relay.TailnetServicePort > 0 {
 			inv.TailnetServicePort = fs.Relay.TailnetServicePort
 		}
@@ -956,7 +1093,26 @@ func (r *Runtime) handleClientFailover(gen uint64, client *netp2p.ClientSession)
 
 	var lastErr error
 	for attempt := 1; attempt <= 16; attempt++ {
-		newClient, err := netp2p.RejoinSession(inv, fs.Name, fs.DesiredRole, fs.SessionID, 1)
+		r.mu.Lock()
+		aborted := r.closed || gen != r.sessionGen || r.client != client
+		r.mu.Unlock()
+		if aborted {
+			return
+		}
+		var newClient *netp2p.ClientSession
+		var err error
+		if inv.Transport == netp2p.TransportRelayQUICV2 || inv.Transport == netp2p.TransportTailnetTSNetV1 {
+			rs := fs.Relay
+			if inv.RelayAuthorityPeer != "" {
+				rs.AuthorityPeer = inv.RelayAuthorityPeer
+			}
+			if inv.TailnetAuthorityNode != "" {
+				rs.TailnetAuthority = inv.TailnetAuthorityNode
+			}
+			newClient, err = netp2p.RejoinSession(inv, fs.Name, fs.DesiredRole, fs.SessionID, 1, rs)
+		} else {
+			newClient, err = netp2p.RejoinSession(inv, fs.Name, fs.DesiredRole, fs.SessionID, 1)
+		}
 		if err == nil {
 			r.mu.Lock()
 			if r.closed || gen != r.sessionGen || r.client != client {
@@ -964,25 +1120,36 @@ func (r *Runtime) handleClientFailover(gen uint64, client *netp2p.ClientSession)
 				_ = newClient.Close()
 				return
 			}
-			_ = r.client.Close()
+			oldClient := r.client
 			r.client = newClient
 			r.mode = ModeClientLobby
 			r.localSeat = newClient.AssignedSeat()
 			r.updateClientLobbyLocked()
 			r.queueEventLocked(EventFailoverRejoined, map[string]any{"seat": r.localSeat})
 			r.mu.Unlock()
+			closeSessions(nil, oldClient)
 			go r.runClientLoop(gen, newClient)
 			return
 		}
 		lastErr = err
-		time.Sleep(time.Duration(minInt(attempt, 6)) * 300 * time.Millisecond)
+		if attempt < 16 {
+			time.Sleep(time.Duration(minInt(attempt, 6)) * 300 * time.Millisecond)
+		}
 	}
 
 	r.mu.Lock()
+	var oldH *netp2p.HostSession
+	var oldC *netp2p.ClientSession
 	if !r.closed && gen == r.sessionGen && r.client == client {
+		if lastErr == nil {
+			lastErr = errors.New("falha ao reconectar ao novo host")
+		}
+		oldH, oldC = r.detachSessionLocked()
 		r.failLocked("failover_rejoin_failed", lastErr)
+		r.queueEventLocked(EventSessionClosed, nil)
 	}
 	r.mu.Unlock()
+	closeSessions(oldH, oldC)
 }
 
 func (r *Runtime) runGameTicker(gen uint64) {
@@ -994,20 +1161,25 @@ func (r *Runtime) runGameTicker(gen uint64) {
 			r.mu.Unlock()
 			return
 		}
+		provChanged := false
 		if r.mode == ModeHostMatch {
-			r.syncProvisionalCPUsLocked()
+			provChanged = r.syncProvisionalCPUsLocked()
 		}
 		if time.Now().Before(r.nextCPUActionAfter) {
+			if provChanged && r.mode == ModeHostMatch && r.host != nil {
+				pushSnapshotsToClients(r.host, r.game)
+			}
 			r.mu.Unlock()
 			continue
 		}
 		changed, err := r.stepCPUIfNeededLocked()
 		if err != nil {
 			r.failLocked("cpu_step_failed", err)
+			r.nextCPUActionAfter = time.Now().Add(1 * time.Second)
 			r.mu.Unlock()
 			continue
 		}
-		if changed && r.mode == ModeHostMatch && r.host != nil {
+		if (changed || provChanged) && r.mode == ModeHostMatch && r.host != nil {
 			pushSnapshotsToClients(r.host, r.game)
 		}
 		r.mu.Unlock()
@@ -1031,14 +1203,14 @@ func (r *Runtime) syncProvisionalCPUsLocked() bool {
 		if !seatOnline && !provisional {
 			if r.game.SetPlayerCPU(playerID, true, true) {
 				changed = true
-				r.queueEventLocked(EventSystem, map[string]any{"text": fmt.Sprintf(ui.Translate("online_provisional_cpu_on"), snap.Players[i].Name)})
+				r.queueEventLocked(EventSystem, map[string]any{"text": fmt.Sprintf(ui.TranslateForLocale(r.activeLocale(), "online_provisional_cpu_on"), snap.Players[i].Name)})
 			}
 			continue
 		}
 		if seatOnline && provisional {
 			if r.game.SetPlayerCPU(playerID, false, false) {
 				changed = true
-				r.queueEventLocked(EventSystem, map[string]any{"text": fmt.Sprintf(ui.Translate("online_provisional_cpu_off"), snap.Players[i].Name)})
+				r.queueEventLocked(EventSystem, map[string]any{"text": fmt.Sprintf(ui.TranslateForLocale(r.activeLocale(), "online_provisional_cpu_off"), snap.Players[i].Name)})
 			}
 		}
 	}
@@ -1088,19 +1260,23 @@ func (r *Runtime) uiStateLocked(match *truco.Snapshot, lobby *LobbySnapshot) UIS
 				break
 			}
 		}
-		maoDeOnzeRespond := !match.MatchFinished && match.CurrentHand.MaoDeOnzePending && match.CurrentHand.MaoDeOnzeTeam == localTeam && localTeam >= 0
-		trucoRespond := !match.MatchFinished && match.PendingRaiseFor == localTeam && localTeam >= 0
+		handActive := !match.MatchFinished && !match.CurrentHand.Finished
+		maoDeOnzeRespond := handActive && match.CurrentHand.MaoDeOnzePending && match.CurrentHand.MaoDeOnzeTeam == localTeam && localTeam >= 0
+		trucoRespond := handActive && match.PendingRaiseFor == localTeam && localTeam >= 0
 		mustRespond := maoDeOnzeRespond || trucoRespond
 		canEscalate := trucoRespond && match.PendingRaiseTo < truco.TargetPoints
-		canAskNew := match.TurnPlayer == localID && match.PendingRaiseFor == -1 && !match.CurrentHand.MaoDeOnzePending && match.CanAskTruco
+		canAskNew := handActive && match.TurnPlayer == localID && match.PendingRaiseFor == -1 && !match.CurrentHand.MaoDeOnzePending && match.CanAskTruco
+		canPlayCard := handActive && match.TurnPlayer == localID && match.PendingRaiseFor == -1 && !match.CurrentHand.MaoDeOnzePending
 		state.Actions = ActionSnapshot{
 			LocalPlayerID:   localID,
 			LocalTeam:       localTeam,
-			CanPlayCard:     !match.MatchFinished && match.TurnPlayer == localID && match.PendingRaiseFor == -1 && !match.CurrentHand.MaoDeOnzePending,
-			CanAskOrRaise:   !match.MatchFinished && (canAskNew || canEscalate),
+			CanPlayCard:     canPlayCard,
+			CanPlayFaceDown: canPlayCard && match.CurrentHand.Round >= 2 && !match.CurrentHand.IsMaoDeFerro,
+			CanAskOrRaise:   handActive && (canAskNew || canEscalate),
 			MustRespond:     mustRespond,
 			CanAccept:       mustRespond,
 			CanRefuse:       mustRespond,
+			CanNewHand:      !match.MatchFinished && (r.mode == ModeOfflineMatch || r.mode == ModeHostMatch),
 			CanCloseSession: r.mode != ModeIdle,
 		}
 	}
@@ -1121,8 +1297,7 @@ func (r *Runtime) uiStateLocked(match *truco.Snapshot, lobby *LobbySnapshot) UIS
 		slot.IsOccupied = !slot.IsEmpty
 		slot.IsProvisionalCPU = r.isSeatProvisionalCPULocked(seat)
 		slot.CanVoteHost = slot.IsOccupied && !slot.IsLocal
-		slot.CanRequestReplacement = (r.mode == ModeHostLobby || r.mode == ModeHostMatch || ((r.mode == ModeClientLobby || r.mode == ModeClientMatch) && localIsTableHost)) &&
-			lobby.Started && slot.IsOccupied && !slot.IsLocal && !slot.IsConnected
+		slot.CanRequestReplacement = localIsTableHost && lobby.Started && slot.IsOccupied && !slot.IsLocal && !slot.IsConnected
 		switch {
 		case slot.IsEmpty:
 			slot.Status = "empty"
@@ -1257,7 +1432,7 @@ func maskedSnapshotForSeat(s truco.Snapshot, seat int) truco.Snapshot {
 			out.Players[i].Hand = append([]truco.Card(nil), s.Players[i].Hand...)
 			continue
 		}
-		out.Players[i].Hand = nil
+		out.Players[i].Hand = make([]truco.Card, len(s.Players[i].Hand))
 	}
 	return out
 }

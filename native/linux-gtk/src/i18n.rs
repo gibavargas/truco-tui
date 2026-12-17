@@ -190,6 +190,50 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
         (Locale::EnUs, "opponent") => "Opponent",
         (Locale::PtBr, "you") => "você",
         (Locale::EnUs, "you") => "you",
+        (Locale::PtBr, "face-down-card") => "Carta virada",
+        (Locale::EnUs, "face-down-card") => "Face-down card",
+        (Locale::PtBr, "hidden-card") => "Carta oculta",
+        (Locale::EnUs, "hidden-card") => "Hidden card",
+        (Locale::PtBr, "mao11-title") => "⚡ MÃO DE 11! (vale 3 tentos)",
+        (Locale::EnUs, "mao11-title") => "⚡ HAND OF 11! (worth 3 pts)",
+        (Locale::PtBr, "mao11-sub") => {
+            "Jogue valendo 3 pontos ou corra (+1 adversário). Pedir truco com 11 = derrota!"
+        }
+        (Locale::EnUs, "mao11-sub") => {
+            "Play for 3 points or fold (+1 opponent). Calling Truco at 11 = defeat!"
+        }
+        (Locale::PtBr, "mao11-play") => "[A] Jogar Mão de 11 (3)",
+        (Locale::EnUs, "mao11-play") => "[A] Play Hand of 11 (3)",
+        (Locale::PtBr, "mao11-fold") => "[R] Correr (+1 adversário)",
+        (Locale::EnUs, "mao11-fold") => "[R] Fold (+1 opponent)",
+        (Locale::PtBr, "mao11-waiting") => "⏳ MÃO DE 11 DO ADVERSÁRIO — Aguardando...",
+        (Locale::EnUs, "mao11-waiting") => "⏳ OPPONENT'S HAND OF 11 — Waiting...",
+        (Locale::PtBr, "mao-ferro-title") => "🔥 MÃO DE FERRO (11 × 11) — CARTAS NO ESCURO",
+        (Locale::EnUs, "mao-ferro-title") => "🔥 IRON HAND (11 × 11) — BLIND CARDS",
+        (Locale::PtBr, "mao-ferro-sub") => "Pedir truco com 11 pontos implica derrota automática!",
+        (Locale::EnUs, "mao-ferro-sub") => "Calling Truco at 11 points causes automatic defeat!",
+        (Locale::PtBr, "truco-11-warning") => {
+            "Atenção: pedir truco com 11 pontos implica derrota automática!"
+        }
+        (Locale::EnUs, "truco-11-warning") => {
+            "Warning: calling Truco at 11 points causes automatic defeat!"
+        }
+        (Locale::PtBr, "card-of") => "de",
+        (Locale::EnUs, "card-of") => "of",
+        (Locale::PtBr, "suit-Ouros") => "Ouros",
+        (Locale::EnUs, "suit-Ouros") => "Diamonds",
+        (Locale::PtBr, "suit-Espadas") => "Espadas",
+        (Locale::EnUs, "suit-Espadas") => "Spades",
+        (Locale::PtBr, "suit-Copas") => "Copas",
+        (Locale::EnUs, "suit-Copas") => "Hearts",
+        (Locale::PtBr, "suit-Paus") => "Paus",
+        (Locale::EnUs, "suit-Paus") => "Clubs",
+        (Locale::PtBr, "failover-promoted") => "Novo anfitrião assumiu a mesa.",
+        (Locale::EnUs, "failover-promoted") => "New host promoted for the table.",
+        (Locale::PtBr, "failover-rejoined") => "Reconectado ao anfitrião atual.",
+        (Locale::EnUs, "failover-rejoined") => "Rejoined the current host.",
+        (Locale::PtBr, "match-chat-title") => "Chat & Dicas",
+        (Locale::EnUs, "match-chat-title") => "Chat & Signals",
         _ => "",
     }
 }

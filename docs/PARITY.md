@@ -67,7 +67,8 @@ Any change to the runtime JSON contract must bump `snapshot_schema_version` and 
 
 ### Host flow
 
-- Host setup accepts player name, player count, optional `relay_url`, and optional transport selection if exposed by the client.
+- Host setup accepts player name, player count, optional `relay_url`, optional `coordinator_url` / `tailnet_control_url`, and optional transport selection (`auto`, `tcp_tls`, `relay_quic_v2`, `tailnet_tsnet_v1`) if exposed by the client.
+- `RuntimeConfig` accepts `app_data_dir`, `coordinator_url`, and `tailnet_control_url` for persistent tailnet state and coordinator defaults.
 - Starting a host session transitions to `host_lobby`, returns a visible invite key, and emits `host_created` and `lobby_updated`.
 - The host can start the match only when runtime preconditions are satisfied.
 - Starting the hosted match transitions to `host_match`, emits `match_started`, and updates the match snapshot for all adapters.
@@ -87,20 +88,23 @@ Any change to the runtime JSON contract must bump `snapshot_schema_version` and 
 
 ### Chat, host transfer, and replacement invites
 
-- Chat is available in online lobbies and online matches.
-- Offline chat is local-only and still uses the `chat` event category.
+- Chat is available in online lobbies and online matches, subject to `internal/chatguard` moderation and rate limiting.
+- Offline chat is local-only, still uses the `chat` event category, and powers 4-player CPU Partner Q&A signaling (`HandlePartnerChat` / `GenerateCPUQuestion`) in both offline and host matches with a CPU partner.
 - Host transfer uses `vote_host` and runtime-derived `can_vote_host` affordances from `bundle.ui.lobby_slots`.
-- Replacement invites use `request_replacement_invite`, must respect host/disconnect preconditions, and emit `replacement_invite` when minted successfully.
+- Replacement invites use `request_replacement_invite`, must respect host/disconnect preconditions (`localIsTableHost && lobby.Started && slot.IsOccupied && !slot.IsLocal && !slot.IsConnected`), and emit `replacement_invite` when minted successfully.
 
 ### Match actions
 
 - Clients must gate actions using `bundle.ui.actions`:
-  - `play` only when `can_play_card` is true
-  - `truco` only when `can_ask_or_raise` is true
-  - `accept` only when `can_accept` is true
-  - `refuse` only when `can_refuse` is true
+  - `play` (with optional `face_down: true`) only when `can_play_card` is true; `face_down: true` is gated by `can_play_face_down` (`round >= 2 && !IsMaoDeFerro`)
+  - `truco` only when `can_ask_or_raise` is true (note: asking Truco when at 11 points resolves as automatic match defeat)
+  - `accept` only when `can_accept` is true (handles both Truco raises and Mão de Onze accept)
+  - `refuse` only when `can_refuse` is true (handles both Truco folds and Mão de Onze decline)
+  - `new_hand` only when `can_new_hand` is true (`!MatchFinished` in offline/host matches)
   - leave/close only when `can_close_session` is true
-- Clients must not recompute response state from `PendingRaise*` when `bundle.ui.actions` already answers that question.
+- In 4-player Mão de Onze (`IsMaoDeOnze && !IsMaoDeFerro`), the runtime reveals the teammate's `Hand` to the deciding team so both players' cards can be viewed before accepting or refusing.
+- In Mão de Ferro (`IsMaoDeFerro`), all players' `Hand` cards are masked to empty rank/suit (`""`) until played, and face-down plays are forbidden.
+- Clients must not recompute response state from `PendingRaise*` or `MaoDeOnzePending` when `bundle.ui.actions` already answers that question.
 
 ### Disconnect, reconnect, and host failover
 

@@ -18,24 +18,28 @@ struct TrucoApp: App {
             configuredRootView
         }
         .commands {
-            CommandMenu("Mesa") {
-                Button("Nova mesa offline") {
+            let onlineBusy = store.bundle?.connection?.is_online == true && store.mode != "idle"
+            let copy = TrucoCopy(locale: store.bundle?.locale)
+            CommandMenu(copy.text("Mesa", "Table")) {
+                Button(copy.text("Nova mesa offline", "New offline table")) {
                     store.startOfflineDemo()
                 }
                 .keyboardShortcut("n")
+                .disabled(onlineBusy)
 
-                Button("Repetir última mesa") {
+                Button(copy.text("Repetir última mesa", "Replay last table")) {
                     store.replayOfflineMatch()
                 }
                 .keyboardShortcut("r")
+                .disabled(onlineBusy)
 
-                Button("Começar partida hospedada") {
+                Button(copy.text("Começar partida hospedada", "Start hosted match")) {
                     store.startHostedMatch()
                 }
                 .keyboardShortcut(.return, modifiers: [.command])
                 .disabled(store.mode != "host_lobby")
 
-                Button("Sair da mesa") {
+                Button(copy.text("Sair da mesa", "Leave table")) {
                     store.closeSession()
                 }
                 .keyboardShortcut(".", modifiers: [.command])

@@ -57,6 +57,7 @@ struct GameState {
 
     // Can I ask truco right now?
     bool canAskTruco;
+    bool isMaoDeFerro = false;
 
     // Refined tactical context & partner signaling
     int numPlayers = 2;             // 2 or 4

@@ -109,10 +109,12 @@ export interface ActionSnapshot {
   local_player_id: number;
   local_team: number;
   can_play_card: boolean;
+  can_play_face_down?: boolean;
   can_ask_or_raise: boolean;
   must_respond: boolean;
   can_accept: boolean;
   can_refuse: boolean;
+  can_new_hand?: boolean;
   can_close_session: boolean;
 }
 

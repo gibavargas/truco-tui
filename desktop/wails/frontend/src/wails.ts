@@ -48,7 +48,7 @@ declare global {
 }
 
 export async function snapshot(): Promise<SnapshotBundle> {
-  return bridge().Snapshot();
+  return normalizeBundle(await bridge().Snapshot());
 }
 
 export async function onRuntimeUpdate(callback: (update: RuntimeUpdate) => void): Promise<() => void> {
@@ -60,7 +60,10 @@ export async function onRuntimeUpdate(callback: (update: RuntimeUpdate) => void)
   return runtime.EventsOn(eventName || RUNTIME_UPDATE_EVENT, (...data) => {
     const update = data[0] as RuntimeUpdate | undefined;
     if (update?.bundle) {
-      callback(update);
+      callback({
+        bundle: normalizeBundle(update.bundle),
+        events: Array.isArray(update.events) ? update.events : [],
+      });
     }
   });
 }
@@ -132,6 +135,64 @@ export async function copyText(value: string): Promise<void> {
     return;
   }
   throw new Error("clipboard unavailable");
+}
+
+function normalizeBundle(bundle: SnapshotBundle): SnapshotBundle {
+  const match = bundle.match
+    ? {
+        ...bundle.match,
+        Players: (bundle.match.Players || []).map((player) => ({
+          ...player,
+          Name: player.Name || "",
+          Hand: player.Hand || [],
+        })),
+        LastTrickCards: bundle.match.LastTrickCards || [],
+        TrickPiles: (bundle.match.TrickPiles || []).map((pile) => ({
+          ...pile,
+          Cards: pile.Cards || [],
+        })),
+        MatchPoints: bundle.match.MatchPoints || {},
+        Logs: bundle.match.Logs || [],
+        CurrentHand: {
+          ...bundle.match.CurrentHand,
+          RoundCards: bundle.match.CurrentHand?.RoundCards || [],
+          TrickResults: bundle.match.CurrentHand?.TrickResults || [],
+          TrickWins: bundle.match.CurrentHand?.TrickWins || {},
+        },
+      }
+    : undefined;
+  const lobby = bundle.lobby
+    ? {
+        ...bundle.lobby,
+        slots: bundle.lobby.slots || [],
+        connected_seats: bundle.lobby.connected_seats || {},
+      }
+    : undefined;
+  const actions = bundle.ui?.actions || ({} as SnapshotBundle["ui"]["actions"]);
+  return {
+    ...bundle,
+    match,
+    lobby,
+    ui: {
+      lobby_slots: bundle.ui?.lobby_slots || [],
+      actions: {
+        local_player_id: actions.local_player_id ?? -1,
+        local_team: actions.local_team ?? -1,
+        can_play_card: actions.can_play_card === true,
+        can_play_face_down: actions.can_play_face_down === true,
+        can_ask_or_raise: actions.can_ask_or_raise === true,
+        must_respond: actions.must_respond === true,
+        can_accept: actions.can_accept === true,
+        can_refuse: actions.can_refuse === true,
+        can_new_hand: actions.can_new_hand === true,
+        can_close_session: actions.can_close_session === true,
+      },
+    },
+    diagnostics: {
+      ...(bundle.diagnostics || { event_backlog: 0 }),
+      event_log: bundle.diagnostics?.event_log || [],
+    },
+  };
 }
 
 function bridge(): WailsBackend {

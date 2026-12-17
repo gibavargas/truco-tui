@@ -200,6 +200,8 @@ type Message struct {
 	ConnectedSeats  map[int]bool `json:"connected_seats,omitempty"`
 	Assigned        int          `json:"assigned"`
 	NumPlayers      int          `json:"num_players,omitempty"`
+	Started         bool         `json:"started,omitempty"`
+	InviteKey       string       `json:"invite_key,omitempty"`
 	Error           string       `json:"error,omitempty"`
 
 	// Campos de ação de partida (cliente -> host).

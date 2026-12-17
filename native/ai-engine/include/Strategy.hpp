@@ -34,9 +34,9 @@ public:
     virtual const char* name() const = 0;
 
 protected:
-    // RNG shared across strategies
+    // RNG per-thread across strategies
     std::mt19937& rng() {
-        static std::mt19937 gen(std::random_device{}());
+        thread_local std::mt19937 gen(std::random_device{}());
         return gen;
     }
 

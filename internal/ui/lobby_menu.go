@@ -11,6 +11,8 @@ type lobbyMenuModel struct {
 	cursor   int
 	choices  []string
 	selected string
+	width    int
+	height   int
 }
 
 var (
@@ -50,6 +52,9 @@ func (m lobbyMenuModel) Init() tea.Cmd {
 
 func (m lobbyMenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "ctrl+c", "q":
@@ -94,9 +99,13 @@ func (m lobbyMenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m lobbyMenuModel) View() string {
 	ensureThemeStyles()
-	titleText := fitSingleLine(tr("app_title"), 42)
+	boxW := 46
+	if m.width > 0 && m.width-8 < boxW {
+		boxW = maxInt(24, m.width-8)
+	}
+	titleText := fitSingleLine(tr("app_title"), maxInt(12, boxW-4))
 	title := headerStyle.
-		Width(46).
+		Width(boxW).
 		Align(lipgloss.Center).
 		Render(titleText)
 	lines := []string{

@@ -213,7 +213,7 @@ public sealed partial class MainWindow : Window
             GameMainColumn.Width = new GridLength(1, GridUnitType.Star);
             GameSidebarColumn.Width = new GridLength(0);
             GameMainRow.Height = new GridLength(1, GridUnitType.Star);
-            GameSidebarRow.Height = GridLength.Auto;
+            GameSidebarRow.Height = new GridLength(280);
 
             Grid.SetRow(MainBoardBorder, 1);
             Grid.SetColumn(MainBoardBorder, 0);

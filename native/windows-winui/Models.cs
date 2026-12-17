@@ -228,6 +228,9 @@ public sealed class ActionSnapshot
     [JsonPropertyName("can_play_card")]
     public bool CanPlayCard { get; set; }
 
+    [JsonPropertyName("can_play_face_down")]
+    public bool CanPlayFaceDown { get; set; }
+
     [JsonPropertyName("can_ask_or_raise")]
     public bool CanAskOrRaise { get; set; }
 
@@ -239,6 +242,9 @@ public sealed class ActionSnapshot
 
     [JsonPropertyName("can_refuse")]
     public bool CanRefuse { get; set; }
+
+    [JsonPropertyName("can_new_hand")]
+    public bool CanNewHand { get; set; }
 
     [JsonPropertyName("can_close_session")]
     public bool CanCloseSession { get; set; }
@@ -323,6 +329,15 @@ public sealed class MatchSnapshot
 
     [JsonPropertyName("LastTrickRound")]
     public int LastTrickRound { get; set; }
+
+    [JsonPropertyName("TurnBeforeRaise")]
+    public int TurnBeforeRaise { get; set; } = -1;
+
+    [JsonPropertyName("HandAudit")]
+    public List<string> HandAudit { get; set; } = [];
+
+    [JsonPropertyName("LastHandAudit")]
+    public List<string> LastHandAudit { get; set; } = [];
 }
 
 public sealed class HandState

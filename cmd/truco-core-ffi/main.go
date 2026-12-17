@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"truco-tui/internal/appcore"
+	"truco-tui/internal/netp2p"
 )
 
 var (
@@ -44,13 +45,13 @@ func createRuntimeHandleWithConfig(payload string) (uintptr, error) {
 }
 
 func destroyRuntimeHandle(handle uintptr) {
-	rt := getRuntime(handle)
+	handleMu.Lock()
+	rt := runtimes[handle]
+	delete(runtimes, handle)
+	handleMu.Unlock()
 	if rt != nil {
 		_ = rt.Close()
 	}
-	handleMu.Lock()
-	delete(runtimes, handle)
-	handleMu.Unlock()
 }
 
 func dispatchIntentJSON(handle uintptr, payload string) *C.char {
@@ -63,7 +64,11 @@ func dispatchIntentJSON(handle uintptr, payload string) *C.char {
 		return encodeError("invalid_json", err.Error())
 	}
 	if err := rt.DispatchIntent(intent); err != nil {
-		return encodeError("dispatch_failed", err.Error())
+		code := "dispatch_failed"
+		if snap := rt.SnapshotBundle(); snap.Connection.LastError != nil && snap.Connection.LastError.Code != "" {
+			code = snap.Connection.LastError.Code
+		}
+		return encodeError(code, err.Error())
 	}
 	return nil
 }
@@ -93,9 +98,11 @@ func snapshotJSON(handle uintptr) *C.char {
 }
 
 func versionsJSON() *C.char {
-	rt := appcore.NewRuntime()
-	defer func() { _ = rt.Close() }()
-	return mustJSON(rt.Versions())
+	return mustJSON(appcore.CoreVersions{
+		CoreAPIVersion:  appcore.CoreAPIVersion,
+		ProtocolVersion: netp2p.ProtocolVersion,
+		SnapshotSchema:  appcore.SnapshotSchemaMajor,
+	})
 }
 
 func consumeCString(ptr *C.char) string {
@@ -131,6 +138,9 @@ func TrucoCoreDestroy(handle C.uintptr_t) {
 
 //export TrucoCoreDispatchIntentJSON
 func TrucoCoreDispatchIntentJSON(handle C.uintptr_t, payload *C.char) *C.char {
+	if payload == nil {
+		return encodeError("invalid_json", "payload nulo")
+	}
 	return dispatchIntentJSON(uintptr(handle), C.GoString(payload))
 }
 

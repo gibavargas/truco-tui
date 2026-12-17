@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"truco-tui/internal/chatguard"
+	"truco-tui/internal/netrelay"
 	"truco-tui/internal/truco"
 )
 
@@ -34,6 +35,8 @@ type ClientSession struct {
 	states              chan truco.Snapshot
 	started             bool
 	reconnecting        bool
+	reconnectDone       chan struct{}
+	reconnectOK         bool
 	closed              bool
 	relayState          RelayReconnectState
 	pqActionKey         []byte
@@ -71,6 +74,7 @@ var (
 
 const (
 	ClientEventHostLostFailover = "__HOST_LOST_FAILOVER__"
+	ClientEventHostShutdown     = "__HOST_SHUTDOWN__"
 )
 
 type ClientFailoverState struct {
@@ -132,10 +136,12 @@ func JoinSession(key, playerName, desiredRole string) (*ClientSession, error) {
 		states:              make(chan truco.Snapshot, 128),
 		relayState:          relayState,
 		pqActionKey:         pqKey,
+		started:             first.Started,
 		verifiedHands:       map[int]string{},
 	}
 	go c.readLoop()
 	go c.heartbeatLoop()
+	go c.relayHeartbeatLoop()
 	return c, nil
 }
 
@@ -173,10 +179,12 @@ func RejoinSession(inv InviteKey, playerName, desiredRole, sessionID string, att
 		states:              make(chan truco.Snapshot, 128),
 		relayState:          relayInfo,
 		pqActionKey:         pqKey,
+		started:             first.Started,
 		verifiedHands:       map[int]string{},
 	}
 	go c.readLoop()
 	go c.heartbeatLoop()
+	go c.relayHeartbeatLoop()
 	return c, nil
 }
 
@@ -297,7 +305,14 @@ func attemptDialJoin(inv InviteKey, playerName, desiredRole, sessionID string, p
 	if err != nil {
 		return nil, nil, Message{}, RelayReconnectState{}, nil, err
 	}
-	conn, relayInfo, err := dialSessionConnWithRelayState(inv, 2*time.Second, playerName, desiredRole, sessionID, relayState)
+	dialTimeout := 2 * time.Second
+	switch strings.TrimSpace(inv.Transport) {
+	case TransportRelayQUICV2:
+		dialTimeout = 5 * time.Second
+	case TransportTailnetTSNetV1:
+		dialTimeout = 15 * time.Second
+	}
+	conn, relayInfo, err := dialSessionConnWithRelayState(inv, dialTimeout, playerName, desiredRole, sessionID, relayState)
 	if err != nil {
 		return nil, nil, Message{}, RelayReconnectState{}, nil, err
 	}
@@ -355,6 +370,9 @@ func attemptDialJoin(inv InviteKey, playerName, desiredRole, sessionID string, p
 			return nil, nil, Message{}, RelayReconnectState{}, nil, decErr
 		}
 		pqKey = derivePQActionKey(sharedSecret, inv.Token, first.SessionID)
+	} else if first.ProtocolVersion >= 2 {
+		closeConnWithLog(conn, "missing pq ciphertext in v2")
+		return nil, nil, Message{}, RelayReconnectState{}, nil, joinProtocolError{msg: "handshake pós-quântico ausente"}
 	}
 	if relayInfo == nil {
 		relayInfo = &RelayReconnectState{}
@@ -364,6 +382,7 @@ func attemptDialJoin(inv InviteKey, playerName, desiredRole, sessionID string, p
 
 func (c *ClientSession) Events() <-chan string               { return c.events }
 func (c *ClientSession) StateUpdates() <-chan truco.Snapshot { return c.states }
+func (c *ClientSession) Done() <-chan struct{}               { return c.ctx.Done() }
 func (c *ClientSession) AssignedSeat() int                   { return c.assigned }
 func (c *ClientSession) Name() string {
 	c.mu.Lock()
@@ -511,6 +530,16 @@ func (c *ClientSession) SendGameActionWithOptions(action string, cardIndex int, 
 		return err
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return errors.New("sessão encerrada")
+	}
+	if c.reconnecting {
+		return errors.New("reconectando ao host")
+	}
+	if c.conn == nil {
+		return errors.New("sem conexão ativa")
+	}
 	var seq uint64
 	var tag string
 	if len(c.pqActionKey) > 0 {
@@ -518,15 +547,20 @@ func (c *ClientSession) SendGameActionWithOptions(action string, cardIndex int, 
 		seq = c.actionSeq
 		tag = computePQActionTag(c.pqActionKey, c.assigned, seq, action, cardIndex, faceDown)
 	}
-	c.mu.Unlock()
-	return c.send(Message{
-		Type:      "game_action",
-		Action:    action,
-		CardIndex: cardIndex,
-		FaceDown:  faceDown,
-		ActionSeq: seq,
-		PQAuthTag: tag,
-	})
+	msg := Message{
+		Type:            "game_action",
+		ProtocolVersion: c.wireProtocolVersion,
+		Action:          action,
+		CardIndex:       cardIndex,
+		FaceDown:        faceDown,
+		ActionSeq:       seq,
+		PQAuthTag:       tag,
+	}
+	if err := writeMessage(c.conn, msg); err != nil {
+		closeConnWithLog(c.conn, "client send game action")
+		return err
+	}
+	return nil
 }
 
 func (c *ClientSession) SendHostVote(candidateSeat int) error {
@@ -634,10 +668,25 @@ func (c *ClientSession) tryReconnect() bool {
 		return false
 	}
 	if c.reconnecting {
+		waitCh := c.reconnectDone
 		c.mu.Unlock()
-		return false
+		if waitCh == nil {
+			return false
+		}
+		select {
+		case <-waitCh:
+			c.mu.Lock()
+			ok := c.reconnectOK && !c.closed
+			c.mu.Unlock()
+			return ok
+		case <-c.ctx.Done():
+			return false
+		}
 	}
 	c.reconnecting = true
+	doneCh := make(chan struct{})
+	c.reconnectDone = doneCh
+	c.reconnectOK = false
 	inv := c.invite
 	name := c.name
 	role := c.desiredRole
@@ -647,6 +696,18 @@ func (c *ClientSession) tryReconnect() bool {
 	c.conn = nil
 	c.reader = nil
 	c.mu.Unlock()
+
+	finishReconnect := func(ok bool) bool {
+		c.mu.Lock()
+		c.reconnecting = false
+		c.reconnectOK = ok
+		if c.reconnectDone == doneCh {
+			close(doneCh)
+			c.reconnectDone = nil
+		}
+		c.mu.Unlock()
+		return ok
+	}
 
 	closeConnWithLog(oldConn, "client reconnect begin")
 	c.safeEvent("Conexão perdida. Tentando reconectar...")
@@ -671,16 +732,18 @@ func (c *ClientSession) tryReconnect() bool {
 		if err == nil {
 			c.mu.Lock()
 			if c.closed {
-				c.reconnecting = false
 				c.mu.Unlock()
 				closeConnWithLog(conn, "client reconnect canceled")
-				return false
+				return finishReconnect(false)
 			}
 			c.conn = conn
 			c.reader = reader
 			c.wireProtocolVersion = normalizeProtocolVersion(first.ProtocolVersion)
 			c.assigned = first.Assigned
 			c.numPlayers = first.NumPlayers
+			if first.Started {
+				c.started = true
+			}
 			if strings.TrimSpace(first.SessionID) != "" {
 				c.sessionID = first.SessionID
 			}
@@ -694,20 +757,20 @@ func (c *ClientSession) tryReconnect() bool {
 			c.relayState = relayInfo
 			c.pqActionKey = pqKey
 			c.actionSeq = 0
-			c.reconnecting = false
 			c.mu.Unlock()
 			c.safeEvent("Reconectado ao host.")
-			return true
+			return finishReconnect(true)
 		}
 		if attempt < clientReconnectAttempts {
-			time.Sleep(c.reconnectBackoff(attempt))
+			select {
+			case <-time.After(c.reconnectBackoff(attempt)):
+			case <-c.ctx.Done():
+				return finishReconnect(false)
+			}
 		}
 	}
 
-	c.mu.Lock()
-	c.reconnecting = false
-	c.mu.Unlock()
-	return false
+	return finishReconnect(false)
 }
 
 func (c *ClientSession) readLoop() {
@@ -724,7 +787,11 @@ func (c *ClientSession) readLoop() {
 		reconnecting := c.reconnecting
 		c.mu.Unlock()
 		if reconnecting {
-			time.Sleep(60 * time.Millisecond)
+			select {
+			case <-time.After(60 * time.Millisecond):
+			case <-c.ctx.Done():
+				return
+			}
 			continue
 		}
 		if reader == nil {
@@ -783,15 +850,16 @@ func (c *ClientSession) readLoop() {
 		case "game_state":
 			want := normalizeFingerprint(c.invite.Fingerprint)
 			fp := strings.TrimSpace(msg.AuthorityFingerprint)
-			if fp == "" {
+			if fp == "" && c.wireProtocolVersion >= 2 {
 				c.safeEvent("[erro] estado ignorado: fingerprint da autoridade ausente")
 				continue
 			}
-			if want != "" && normalizeFingerprint(fp) != want {
+			if fp != "" && want != "" && normalizeFingerprint(fp) != want {
 				c.safeEvent("[erro] estado ignorado: autoridade inválida")
 				continue
 			}
 			c.mu.Lock()
+			c.started = true
 			if msg.HandoffPort > 0 {
 				c.failoverPort = msg.HandoffPort
 			}
@@ -865,10 +933,15 @@ func (c *ClientSession) readLoop() {
 			}
 		case "system":
 			c.safeEvent("[system] " + msg.Text)
+		case "replacement_invite":
+			if strings.TrimSpace(msg.InviteKey) != "" {
+				c.safeEvent(fmt.Sprintf("[replacement_invite] %d %s", msg.TargetSeat, strings.TrimSpace(msg.InviteKey)))
+			}
 		case "error":
 			c.safeEvent("[erro] " + msg.Error)
 		case "shutdown":
 			c.safeEvent("[system] " + msg.Text)
+			c.safeEvent(ClientEventHostShutdown)
 			_ = c.Close()
 			return
 		case "ping":
@@ -978,5 +1051,36 @@ func (c *ClientSession) heartbeatLoop() {
 				return
 			}
 		}
+	}
+}
+
+func (c *ClientSession) relayHeartbeatLoop() {
+	tk := time.NewTicker(5 * time.Minute)
+	defer tk.Stop()
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-tk.C:
+		}
+		c.mu.Lock()
+		inv := c.invite
+		rs := c.relayState
+		epoch := c.failoverEpoch
+		closed := c.closed
+		c.mu.Unlock()
+		if closed || strings.TrimSpace(inv.Transport) != TransportRelayQUICV2 {
+			continue
+		}
+		if strings.TrimSpace(inv.RelayURL) == "" || strings.TrimSpace(inv.RelaySessionID) == "" ||
+			strings.TrimSpace(rs.PeerID) == "" || strings.TrimSpace(rs.PeerCredential) == "" {
+			continue
+		}
+		_ = netrelay.Heartbeat(inv.RelayURL, relaySecurityFromInvite(inv), netrelay.HeartbeatRequest{
+			SessionID:      inv.RelaySessionID,
+			PeerID:         rs.PeerID,
+			PeerCredential: rs.PeerCredential,
+			Epoch:          epoch,
+		})
 	}
 }

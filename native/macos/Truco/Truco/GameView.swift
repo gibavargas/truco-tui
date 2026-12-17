@@ -18,10 +18,7 @@ struct GameView: View {
     }
 
     private var canStartNewHand: Bool {
-        guard let mode = store.bundle?.mode, mode == "offline_match" || mode == "host_match" else {
-            return false
-        }
-        return snapshot?.MatchFinished != true
+        store.bundle?.ui?.actions?.can_new_hand == true && snapshot?.MatchFinished != true
     }
 
     private struct MatchLayout {
@@ -37,9 +34,9 @@ struct GameView: View {
         let logWidth: CGFloat
         let sectionSpacing: CGFloat
 
-        init(size: CGSize, isOnline: Bool) {
+        init(size: CGSize, showSidePanel: Bool) {
             self.size = size
-            showsSidePanelInline = isOnline && size.width >= 1360 && size.height >= 820
+            showsSidePanelInline = showSidePanel && size.width >= 1360 && size.height >= 820
             sidePanelWidth = min(360, max(300, size.width * 0.25))
             compactPanelHeight = min(320, max(220, size.height * 0.3))
             chromePadding = size.width < 1100 ? 22 : 36
@@ -114,8 +111,8 @@ struct GameView: View {
     }
 
     private func seatPlayer(_ snap: MatchSnapshot, offset: Int) -> Player? {
-        guard let players = snap.Players, let localID = snap.CurrentPlayerIdx, let count = snap.NumPlayers else { return nil }
-        let seatID = (localID + offset) % count
+        guard let players = snap.Players, let localID = snap.CurrentPlayerIdx, let count = snap.NumPlayers, count > 0 else { return nil }
+        let seatID = ((localID + offset) % count + count) % count
         return players.first(where: { $0.playerID == seatID })
     }
 
@@ -164,11 +161,11 @@ struct GameView: View {
     
     private func raiseLabel(for stake: Int) -> String {
         switch stake {
-        case 3: return "SEIS!"
-        case 6: return "NOVE!"
-        case 9: return "DOZE!"
-        case 12: return "DOZE!"
-            default: return "TRUCO!"
+        case 3: return copy.text("SEIS!", "SIX!")
+        case 6: return copy.text("NOVE!", "NINE!")
+        case 9: return copy.text("DOZE!", "TWELVE!")
+        case 12: return copy.text("DOZE!", "TWELVE!")
+        default: return "TRUCO!"
         }
     }
 
@@ -191,7 +188,11 @@ struct GameView: View {
                 let isOnline = store.mode == "host_match" || store.mode == "client_match"
                 let localPlayer = snap.Players?.first(where: { $0.playerID == snap.CurrentPlayerIdx })
                 let localTeam = actions?.local_team ?? localPlayer?.Team ?? 0
-                let layout = MatchLayout(size: geometry.size, isOnline: isOnline)
+                let hasCPUPartner = (snap.NumPlayers ?? 2) == 4 && (snap.Players ?? []).contains {
+                    $0.playerID != (localPlayer?.playerID ?? -1) && $0.Team == localTeam && $0.CPU == true
+                }
+                let showSidePanel = isOnline || hasCPUPartner
+                let layout = MatchLayout(size: geometry.size, showSidePanel: showSidePanel)
 
                 ZStack {
                     backgroundView
@@ -208,12 +209,14 @@ struct GameView: View {
                             )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                            if isOnline {
+                            if showSidePanel {
                                 matchSidePanel(
                                     connection: connection,
                                     diagnostics: diagnostics,
                                     slotStates: slotStates,
-                                    isHost: connection?.is_host == true
+                                    isHost: connection?.is_host == true,
+                                    isOnline: isOnline,
+                                    hasCPUPartner: hasCPUPartner
                                 )
                                 .frame(width: layout.sidePanelWidth)
                                 .padding(.top, layout.headerTopPadding + 18)
@@ -233,12 +236,14 @@ struct GameView: View {
                             )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                            if isOnline {
+                            if showSidePanel {
                                 matchSidePanel(
                                     connection: connection,
                                     diagnostics: diagnostics,
                                     slotStates: slotStates,
-                                    isHost: connection?.is_host == true
+                                    isHost: connection?.is_host == true,
+                                    isOnline: isOnline,
+                                    hasCPUPartner: hasCPUPartner
                                 )
                                 .frame(maxWidth: .infinity)
                                 .frame(height: layout.compactPanelHeight)
@@ -358,17 +363,18 @@ struct GameView: View {
 
         ZStack {
             VStack {
+                let headerScores = snap.teamScores(localTeam: localTeam)
                 HStack(alignment: .top) {
                     ScoreView(
                         teamName: copy.text("Nós", "Us"),
-                        points: snap.teamScore.us,
+                        points: headerScores.us,
                         accentColor: Color(red: 0.31, green: 0.82, blue: 0.58)
                     )
                     Spacer()
                     StakeInfoView(stake: snap.CurrentHand?.Stake ?? 1)
                     ScoreView(
                         teamName: copy.text("Eles", "Them"),
-                        points: snap.teamScore.them,
+                        points: headerScores.them,
                         accentColor: Color(red: 0.96, green: 0.49, blue: 0.39)
                     )
                 }
@@ -422,6 +428,11 @@ struct GameView: View {
 
             VStack(spacing: 0) {
                 if let opponent = seatPlayer(snap, offset: snap.NumPlayers == 4 ? 2 : 1) {
+                    let revealPartner = opponent.Team == localTeam
+                        && (snap.NumPlayers ?? 2) == 4
+                        && snap.CurrentHand?.IsMaoDeOnze == true
+                        && snap.CurrentHand?.IsMaoDeFerro != true
+                        && snap.CurrentHand?.MaoDeOnzeTeam == localTeam
                     OpponentView(
                         player: opponent,
                         relation: seatRelation(
@@ -430,7 +441,8 @@ struct GameView: View {
                             localTeam: localTeam
                         ),
                         trickPiles: trickPiles(for: snap, playerID: opponent.playerID),
-                        placement: .top
+                        placement: .top,
+                        revealHand: revealPartner
                     )
                     .padding(.top, 96)
                 }
@@ -438,7 +450,7 @@ struct GameView: View {
                 Spacer()
 
                 if let center = snap.CurrentHand {
-                    CenterTableView(hand: center, players: snap.Players ?? [])
+                    CenterTableView(hand: center, players: snap.Players ?? [], copy: copy)
                 }
 
                 if showLastTrickMonte && snap.LastTrickTie == true {
@@ -449,13 +461,25 @@ struct GameView: View {
                 Spacer()
 
                 if let me = snap.Players?.first(where: { $0.playerID == snap.CurrentPlayerIdx }) {
+                    let isMaoDeFerro = snap.CurrentHand?.IsMaoDeFerro == true
+                    let canFaceDown = actions?.can_play_face_down ?? ((snap.CurrentHand?.Round ?? 1) >= 2 && !isMaoDeFerro)
                     VStack(spacing: 24) {
-                        actionButtons(snap: snap, actions: actions)
+                        if canStartNewHand {
+                            Button(copy.text("Nova mão", "New hand")) {
+                                store.newHand()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                        }
+
+                        actionButtons(snap: snap, actions: actions, localTeam: localTeam)
 
                         PlayerHandView(
                             player: me,
                             isMyTurn: actions?.can_play_card == true,
-                            currentRound: snap.CurrentHand?.Round ?? 1,
+                            isMaoDeFerro: isMaoDeFerro,
+                            canFaceDown: canFaceDown,
+                            copy: copy,
                             trickPiles: trickPiles(for: snap, playerID: me.playerID),
                             placement: .bottom
                         )
@@ -512,7 +536,7 @@ struct GameView: View {
                         .font(.system(size: 48, weight: .black, design: .rounded))
                         .foregroundColor(.yellow)
 
-                    let scores = snap.teamScore
+                    let scores = snap.teamScores(localTeam: localTeam)
                     Text("\(scores.us) x \(scores.them)")
                         .font(.system(size: 36, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
@@ -542,21 +566,14 @@ struct GameView: View {
                         .controlSize(.large)
                         .font(.headline.weight(.black))
                     }
-
-                    if canStartNewHand {
-                        Button(copy.text("Nova mão", "New hand")) {
-                            store.newHand()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                    }
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func actionButtons(snap: MatchSnapshot, actions: ActionSnapshot?) -> some View {
+    private func actionButtons(snap: MatchSnapshot, actions: ActionSnapshot?, localTeam: Int) -> some View {
+        let isAt11 = snap.teamScores(localTeam: localTeam).us >= 11
         if actions?.must_respond == true {
             let isMaoDeOnzePending = snap.CurrentHand?.MaoDeOnzePending == true
             let currentStake = snap.CurrentHand?.Stake ?? 1
@@ -646,17 +663,31 @@ struct GameView: View {
                 }
             )
             .padding(.top, 10)
-        } else if actions?.can_ask_or_raise == true {
-            let label = (snap.PendingRaiseTo ?? 0) > 0 ? raiseLabel(for: snap.PendingRaiseTo!) : raiseLabel(for: snap.CurrentHand?.Stake ?? 1)
-            Button("[T] \(label)") {
-                store.dispatchGameAction(action: "truco")
+        } else {
+            VStack(spacing: 8) {
+                if snap.CurrentHand?.IsMaoDeFerro == true {
+                    Text("🔥 \(copy.text("MÃO DE FERRO (11 × 11) — CARTAS NO ESCURO", "IRON HAND (11 × 11) — BLIND CARDS"))")
+                        .font(.caption.weight(.black))
+                        .foregroundColor(.orange)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.45))
+                        .clipShape(Capsule())
+                }
+                if actions?.can_ask_or_raise == true {
+                    let label = (snap.PendingRaiseTo ?? 0) > 0 ? raiseLabel(for: snap.PendingRaiseTo!) : raiseLabel(for: snap.CurrentHand?.Stake ?? 1)
+                    Button("[T] \(label)") {
+                        store.dispatchGameAction(action: "truco")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.yellow)
+                    .foregroundColor(.black)
+                    .controlSize(.large)
+                    .font(.headline.weight(.black))
+                    .keyboardShortcut("t", modifiers: isChatFocused ? [.command, .control] : [])
+                    .help(isAt11 ? copy.text("Atenção: pedir truco com 11 pontos = derrota automática!", "Warning: calling Truco at 11 pts = automatic defeat!") : "")
+                }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.yellow)
-            .foregroundColor(.black)
-            .controlSize(.large)
-            .font(.headline.weight(.black))
-            .keyboardShortcut("t", modifiers: isChatFocused ? [.command, .control] : [])
             .padding(.top, 10)
         }
     }
@@ -666,33 +697,37 @@ struct GameView: View {
         connection: ConnectionSnapshot?,
         diagnostics: DiagnosticsSnapshot?,
         slotStates: [LobbySlotState],
-        isHost: Bool
+        isHost: Bool,
+        isOnline: Bool,
+        hasCPUPartner: Bool
     ) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(copy.text("Detalhes da mesa", "Table details"))
-                            .font(.caption.bold())
-                            .foregroundColor(.white.opacity(0.6))
-                        connectionLine(copy.text("Estado", "Status"), connection?.status ?? store.mode)
-                        connectionLine(copy.text("Modo", "Mode"), connection?.is_online == true ? copy.onlineTag : copy.offlineTag)
-                        if let network = connection?.network {
-                            connectionLine(copy.text("Compatibilidade", "Compatibility"), network.compatibilitySummary(isHost: isHost))
-                            ForEach(Array(network.diagnosticsLines(copy: copy).dropFirst()), id: \.0) { line in
-                                connectionLine(line.0, line.1)
+                    if isOnline {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(copy.text("Detalhes da mesa", "Table details"))
+                                .font(.caption.bold())
+                                .foregroundColor(.white.opacity(0.6))
+                            connectionLine(copy.text("Estado", "Status"), connection?.status ?? store.mode)
+                            connectionLine(copy.text("Modo", "Mode"), connection?.is_online == true ? copy.onlineTag : copy.offlineTag)
+                            if let network = connection?.network {
+                                connectionLine(copy.text("Compatibilidade", "Compatibility"), network.compatibilitySummary(isHost: isHost))
+                                ForEach(Array(network.diagnosticsLines(copy: copy).dropFirst()), id: \.0) { line in
+                                    connectionLine(line.0, line.1)
+                                }
+                            }
+                            connectionLine(copy.text("Eventos", "Events"), "\(diagnostics?.event_backlog ?? 0)")
+                            if let message = connection?.last_error?.message, !message.isEmpty {
+                                connectionLine(copy.text("Erro", "Error"), message, tint: .red.opacity(0.9))
                             }
                         }
-                        connectionLine(copy.text("Eventos", "Events"), "\(diagnostics?.event_backlog ?? 0)")
-                        if let message = connection?.last_error?.message, !message.isEmpty {
-                            connectionLine(copy.text("Erro", "Error"), message, tint: .red.opacity(0.9))
-                        }
+                        .padding(12)
+                        .background(Color.black.opacity(0.32))
+                        .cornerRadius(12)
                     }
-                    .padding(12)
-                    .background(Color.black.opacity(0.32))
-                    .cornerRadius(12)
 
-                    if !slotStates.isEmpty {
+                    if isOnline && !slotStates.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(copy.text("Assentos", "Seats"))
                                 .font(.caption.bold())
@@ -776,6 +811,21 @@ struct GameView: View {
                         .onChange(of: store.events.count) {
                             if let last = store.events.last {
                                 withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                            }
+                        }
+
+                        if hasCPUPartner {
+                            let chips = copy.isEnglish
+                                ? ["Got anything?", "I'm strong", "I'm weak", "Call truco"]
+                                : ["Tem algo?", "Tô forte", "Tô fraco", "Pede truco"]
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 95), spacing: 6)], spacing: 6) {
+                                ForEach(chips, id: \.self) { chip in
+                                    Button(chip) {
+                                        store.sendChat(text: chip)
+                                    }
+                                    .font(.caption2)
+                                    .buttonStyle(.bordered)
+                                }
                             }
                         }
 
@@ -1123,12 +1173,13 @@ private struct LogView: View {
 private struct CenterTableView: View {
     let hand: HandState
     let players: [Player]
+    let copy: TrucoCopy
     
     var body: some View {
         HStack(spacing: 60) {
             // Vira
             VStack(spacing: 12) {
-                Text("VIRA")
+                Text(copy.text("VIRA", "TURN-UP"))
                     .font(.caption.bold())
                     .foregroundColor(.white.opacity(0.6))
                     .tracking(2)
@@ -1150,7 +1201,7 @@ private struct CenterTableView: View {
                     let winId = hand.winningCardId
                     ForEach(Array(played.enumerated()), id: \.element.id) { index, pc in
                         let isWinning = (pc.id == winId)
-                        let playerName = players.first(where: { $0.playerID == pc.PlayerID })?.Name ?? "Jogador"
+                        let playerName = players.first(where: { $0.playerID == pc.PlayerID })?.Name ?? copy.text("Jogador", "Player")
                         
                         ZStack {
                             CardView(card: pc.Card, isFaceUp: pc.FaceDown != true)
@@ -1182,7 +1233,7 @@ private struct CenterTableView: View {
             
             // Manilha
             VStack(spacing: 12) {
-                Text("MANILHA")
+                Text(copy.text("MANILHA", "TRUMP"))
                     .font(.caption.bold())
                     .foregroundColor(.white.opacity(0.6))
                     .tracking(2)
@@ -1213,6 +1264,7 @@ private struct OpponentView: View {
     let relation: GameView.SeatRelation
     let trickPiles: [TrickPile]
     let placement: GameView.TrickPilePlacement
+    var revealHand: Bool = false
     
     var body: some View {
         VStack(spacing: 10) {
@@ -1222,9 +1274,17 @@ private struct OpponentView: View {
                 }
 
                 HStack(spacing: -24) {
-                    ForEach(0..<(player.Hand?.count ?? 3), id: \.self) { _ in
-                        CardView(card: Card(Rank: "", Suit: ""), isFaceUp: false)
-                            .shadow(color: .black.opacity(0.3), radius: 4, x: -2, y: 3)
+                    if let hand = player.Hand {
+                        ForEach(Array(hand.enumerated()), id: \.offset) { _, card in
+                            let faceUp = revealHand && !card.Rank.isEmpty
+                            CardView(card: faceUp ? card : Card(Rank: "", Suit: ""), isFaceUp: faceUp)
+                                .shadow(color: .black.opacity(0.3), radius: 4, x: -2, y: 3)
+                        }
+                    } else {
+                        ForEach(0..<3, id: \.self) { _ in
+                            CardView(card: Card(Rank: "", Suit: ""), isFaceUp: false)
+                                .shadow(color: .black.opacity(0.3), radius: 4, x: -2, y: 3)
+                        }
                     }
                 }
 
@@ -1247,7 +1307,7 @@ private struct OpponentView: View {
                     .clipShape(Capsule())
 
                 if player.CPU == true {
-                    Text("CPU")
+                    Text(player.ProvisionalCPU == true ? "CPU*" : "CPU")
                         .font(.caption2.bold())
                         .foregroundColor(.yellow)
                         .padding(.horizontal, 8)
@@ -1318,7 +1378,7 @@ private struct SideOpponentView: View {
                     .clipShape(Capsule())
 
                 if player.CPU == true {
-                    Text("CPU")
+                    Text(player.ProvisionalCPU == true ? "CPU*" : "CPU")
                         .font(.caption2.bold())
                         .foregroundColor(.yellow)
                         .padding(.horizontal, 7)
@@ -1543,12 +1603,14 @@ private struct TrickPileCardView: View {
 private struct PlayerHandView: View {
     let player: Player
     let isMyTurn: Bool
-    let currentRound: Int
+    let isMaoDeFerro: Bool
+    let canFaceDown: Bool
+    let copy: TrucoCopy
     let trickPiles: [TrickPile]
     let placement: GameView.TrickPilePlacement
     @EnvironmentObject var store: TrucoAppStore
     
-    @State private var hoveredCard: String?
+    @State private var hoveredCardIndex: Int?
     
     var body: some View {
         HStack(alignment: .bottom, spacing: 18) {
@@ -1559,7 +1621,7 @@ private struct PlayerHandView: View {
 
             VStack(spacing: 20) {
                 if isMyTurn {
-                    Text("SUA VEZ")
+                    Text(copy.text("SUA VEZ", "YOUR TURN"))
                         .font(.caption.bold())
                         .foregroundColor(Color(red: 0.35, green: 0.21, blue: 0.12))
                         .tracking(1.5)
@@ -1572,16 +1634,17 @@ private struct PlayerHandView: View {
                 
                 HStack(spacing: 16) {
                     if let hand = player.Hand {
-                        ForEach(Array(hand.enumerated()), id: \.element) { index, card in
+                        ForEach(Array(hand.enumerated()), id: \.offset) { index, card in
+                            let faceUp = !card.Rank.isEmpty && !isMaoDeFerro
                             VStack(spacing: 8) {
-                                CardView(card: card, isFaceUp: !card.Rank.isEmpty && snap.CurrentHand?.IsMaoDeFerro != true)
-                                    .offset(y: hoveredCard == card.Rank + card.Suit ? -30 : 0)
-                                    .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.6), value: hoveredCard)
+                                CardView(card: card, isFaceUp: faceUp)
+                                    .offset(y: hoveredCardIndex == index ? -30 : 0)
+                                    .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.6), value: hoveredCardIndex)
                                     .onHover { isHovered in
                                         if isHovered && isMyTurn {
-                                            hoveredCard = card.Rank + card.Suit
-                                        } else if hoveredCard == card.Rank + card.Suit {
-                                            hoveredCard = nil
+                                            hoveredCardIndex = index
+                                        } else if hoveredCardIndex == index {
+                                            hoveredCardIndex = nil
                                         }
                                     }
                                     .onTapGesture {
@@ -1590,8 +1653,8 @@ private struct PlayerHandView: View {
                                         }
                                     }
 
-                                if isMyTurn && currentRound >= 2 && snap.CurrentHand?.IsMaoDeFerro != true {
-                                    Button("Virada") {
+                                if isMyTurn && canFaceDown && faceUp {
+                                    Button(copy.text("Virada", "Face down")) {
                                         store.dispatchGameAction(action: "play", cardIndex: index, faceDown: true)
                                     }
                                     .buttonStyle(.bordered)
