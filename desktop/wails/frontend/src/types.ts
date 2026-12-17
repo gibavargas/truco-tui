@@ -49,6 +49,10 @@ export interface HandState {
   WinnerTeam: number;
   Finished: boolean;
   PendingRaiseFor: number;
+  IsMaoDeOnze?: boolean;
+  IsMaoDeFerro?: boolean;
+  MaoDeOnzeTeam?: number;
+  MaoDeOnzePending?: boolean;
 }
 
 export interface MatchSnapshot {

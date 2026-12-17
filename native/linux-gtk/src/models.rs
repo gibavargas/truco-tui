@@ -297,6 +297,14 @@ pub struct HandState {
     pub trick_wins: Option<HashMap<String, i32>>,
     #[serde(rename = "TrickResults")]
     pub trick_results: Option<Vec<i32>>,
+    #[serde(rename = "IsMaoDeOnze")]
+    pub is_mao_de_onze: Option<bool>,
+    #[serde(rename = "IsMaoDeFerro")]
+    pub is_mao_de_ferro: Option<bool>,
+    #[serde(rename = "MaoDeOnzeTeam")]
+    pub mao_de_onze_team: Option<i32>,
+    #[serde(rename = "MaoDeOnzePending")]
+    pub mao_de_onze_pending: Option<bool>,
 }
 
 impl HandState {
@@ -312,6 +320,9 @@ impl HandState {
         let manilha_ref = self.manilha.as_deref();
 
         for pc in cards {
+            if pc.face_down.unwrap_or(false) || pc.card.rank.is_empty() {
+                continue;
+            }
             let power = pc.card.power(manilha_ref);
             if power > best_power {
                 best_power = power;

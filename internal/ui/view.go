@@ -966,7 +966,20 @@ func (m UIModel) buildCenterPanel(availW int, turnName string, tier cardVisualTi
 	}
 
 	rows := []string{turnBadge}
-	if s.PendingRaiseFor != -1 && !s.MatchFinished {
+	if s.CurrentHand.MaoDeOnzePending && !s.MatchFinished {
+		disputeHead := alertStyle.Render(clip(
+			fmt.Sprintf("⚠ MÃO DE 11 (VALE 3) · TIME %d", s.CurrentHand.MaoDeOnzeTeam+1),
+			contentW,
+		))
+		controls := m.renderTrucoDisputeControls(contentW)
+		if tier <= cardTierMedium && contentW >= 32 {
+			rows = append(rows, disputeHead, controls)
+		} else {
+			rows = append(rows, controls)
+		}
+	} else if s.CurrentHand.IsMaoDeFerro && !s.MatchFinished {
+		rows = append(rows, alertStyle.Render(clip("🔥 MÃO DE FERRO (11x11) · CARTAS NO ESCURO", contentW)))
+	} else if s.PendingRaiseFor != -1 && !s.MatchFinished {
 		pendingTo := m.pendingRaiseTarget()
 		raiseBy := safePlayerName(s.Players, s.CurrentHand.RaiseRequester)
 		disputeHead := alertStyle.Render(clip(
@@ -1214,6 +1227,9 @@ func playedNameMaxForTier(tier cardVisualTier) int {
 // ── Cards ───────────────────────────────────────────────────────────────────
 
 func renderCardForTier(c truco.Card, leading bool, tier cardVisualTier) string {
+	if c.Rank == "" {
+		return renderCardBackForTier(tier)
+	}
 	sym := cardSuitGlyph(c.Suit)
 	rank := string(c.Rank)
 	fg := lgBlack

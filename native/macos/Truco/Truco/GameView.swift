@@ -558,22 +558,32 @@ struct GameView: View {
     @ViewBuilder
     private func actionButtons(snap: MatchSnapshot, actions: ActionSnapshot?) -> some View {
         if actions?.must_respond == true {
+            let isMaoDeOnzePending = snap.CurrentHand?.MaoDeOnzePending == true
             let currentStake = snap.CurrentHand?.Stake ?? 1
-            let pendingTo = snap.PendingRaiseTo ?? nextStake(after: currentStake)
+            let pendingTo = isMaoDeOnzePending ? 3 : ((snap.PendingRaiseTo ?? 0) > 0 ? snap.PendingRaiseTo! : nextStake(after: currentStake))
             let nextTo = nextStake(after: pendingTo)
-            let canEscalate = actions?.can_ask_or_raise == true && pendingTo < 12 && nextTo > pendingTo
+            let canEscalate = !isMaoDeOnzePending && actions?.can_ask_or_raise == true && pendingTo < 12 && nextTo > pendingTo
             let requesterName = snap.Players?.first(where: { $0.playerID == snap.CurrentHand?.RaiseRequester })?.Name
                 ?? copy.text("Adversário", "Opponent")
             let callName = raiseLabel(for: currentStake)
 
             VStack(spacing: 10) {
-                Text("🔥 \(copy.text("TRUCO EM DISPUTA", "TRUCO IN DISPUTE")): \(callName) (\(pendingTo)) · \(requesterName)")
-                    .font(.caption.weight(.black))
-                    .foregroundColor(.yellow)
+                if isMaoDeOnzePending {
+                    Text("⚡ \(copy.text("MÃO DE 11 (VALE 3)", "HAND OF 11 (WORTH 3)"))")
+                        .font(.caption.weight(.black))
+                        .foregroundColor(.yellow)
+                } else {
+                    Text("🔥 \(copy.text("TRUCO EM DISPUTA", "TRUCO IN DISPUTE")): \(callName) (\(pendingTo)) · \(requesterName)")
+                        .font(.caption.weight(.black))
+                        .foregroundColor(.yellow)
+                }
 
                 HStack(spacing: 14) {
                     if actions?.can_accept == true {
-                        Button("[A] \(copy.text("ACEITAR", "ACCEPT")) (\(pendingTo))") {
+                        let acceptTitle = isMaoDeOnzePending
+                            ? "[A] \(copy.text("JOGAR (3)", "PLAY (3)"))"
+                            : "[A] \(copy.text("ACEITAR", "ACCEPT")) (\(pendingTo))"
+                        Button(acceptTitle) {
                             store.dispatchGameAction(action: "accept")
                         }
                         .buttonStyle(.borderedProminent)
@@ -637,7 +647,7 @@ struct GameView: View {
             )
             .padding(.top, 10)
         } else if actions?.can_ask_or_raise == true {
-            let label = snap.PendingRaiseTo != nil ? raiseLabel(for: snap.PendingRaiseTo!) : raiseLabel(for: snap.CurrentHand?.Stake ?? 1)
+            let label = (snap.PendingRaiseTo ?? 0) > 0 ? raiseLabel(for: snap.PendingRaiseTo!) : raiseLabel(for: snap.CurrentHand?.Stake ?? 1)
             Button("[T] \(label)") {
                 store.dispatchGameAction(action: "truco")
             }
@@ -1564,7 +1574,7 @@ private struct PlayerHandView: View {
                     if let hand = player.Hand {
                         ForEach(Array(hand.enumerated()), id: \.element) { index, card in
                             VStack(spacing: 8) {
-                                CardView(card: card)
+                                CardView(card: card, isFaceUp: !card.Rank.isEmpty && snap.CurrentHand?.IsMaoDeFerro != true)
                                     .offset(y: hoveredCard == card.Rank + card.Suit ? -30 : 0)
                                     .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.6), value: hoveredCard)
                                     .onHover { isHovered in
@@ -1580,7 +1590,7 @@ private struct PlayerHandView: View {
                                         }
                                     }
 
-                                if isMyTurn && currentRound >= 2 {
+                                if isMyTurn && currentRound >= 2 && snap.CurrentHand?.IsMaoDeFerro != true {
                                     Button("Virada") {
                                         store.dispatchGameAction(action: "play", cardIndex: index, faceDown: true)
                                     }

@@ -546,11 +546,11 @@ func (m *onlineMatchModel) applyKeyAction(key string) error {
 				return err
 			}
 		case "a":
-			if err := m.game.RespondTruco(m.localPlayerIdx, true); err != nil {
+			if err := respondPendingAction(m.game, m.localPlayerIdx, true); err != nil {
 				return err
 			}
 		case "r":
-			if err := m.game.RespondTruco(m.localPlayerIdx, false); err != nil {
+			if err := respondPendingAction(m.game, m.localPlayerIdx, false); err != nil {
 				return err
 			}
 		}

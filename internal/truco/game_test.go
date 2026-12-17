@@ -164,8 +164,8 @@ func TestRaiseTrucoChainsToNextLevel(t *testing.T) {
 	if s.PendingRaiseFor != -1 {
 		t.Fatalf("pendingRaiseFor = %d, want -1", s.PendingRaiseFor)
 	}
-	if s.TurnPlayer != responder {
-		t.Fatalf("turn after accept should return to re-raiser: got %d, want %d", s.TurnPlayer, responder)
+	if s.TurnPlayer != asker {
+		t.Fatalf("turn after accept should return to original turn player: got %d, want %d", s.TurnPlayer, asker)
 	}
 }
 
@@ -226,9 +226,11 @@ func TestCheckHandEndTieThenWinEndsHand(t *testing.T) {
 	}
 }
 
-func TestCheckHandEndAllTieUsesRoundStarterTeam(t *testing.T) {
+func TestCheckHandEndAllTieScoresNoPoints(t *testing.T) {
 	g := &Game{
-		players: []Player{{ID: 0, Team: 0}, {ID: 1, Team: 1}},
+		players:    []Player{{ID: 0, Team: 0}, {ID: 1, Team: 1}},
+		numPlayers: 2,
+		points:     map[int]int{0: 4, 1: 5},
 		hand: HandState{
 			TrickWins:    map[int]int{0: 0, 1: 0},
 			TrickResults: []int{-1, -1, -1},
@@ -241,8 +243,8 @@ func TestCheckHandEndAllTieUsesRoundStarterTeam(t *testing.T) {
 	if !g.hand.Finished {
 		t.Fatalf("hand deveria terminar após três vazas")
 	}
-	if g.hand.WinnerTeam != 1 {
-		t.Fatalf("winnerTeam = %d, want 1", g.hand.WinnerTeam)
+	if g.hand.WinnerTeam != -1 {
+		t.Fatalf("winnerTeam = %d, want -1 (ninguém pontua)", g.hand.WinnerTeam)
 	}
 }
 
@@ -355,7 +357,7 @@ func TestPlayCardFaceDownMasksSnapshotButKeepsAuthoritativeCard(t *testing.T) {
 	}
 }
 
-func TestPlayCardFaceDownStillResolvesUsingRealCard(t *testing.T) {
+func TestPlayCardFaceDownHasZeroPower(t *testing.T) {
 	g := newFaceDownTestGame(2, Card{Rank: RA, Suit: Spades}, Card{Rank: R4, Suit: Hearts})
 
 	if err := g.PlayCardFaceDown(0, 0); err != nil {
@@ -366,11 +368,11 @@ func TestPlayCardFaceDownStillResolvesUsingRealCard(t *testing.T) {
 	}
 
 	snap := g.Snapshot(0)
-	if got := snap.CurrentHand.TrickWins[0]; got != 1 {
-		t.Fatalf("team 0 trick wins = %d, want 1", got)
+	if got := snap.CurrentHand.TrickWins[1]; got != 1 {
+		t.Fatalf("team 1 trick wins = %d, want 1 (face-down card must lose to any face-up card)", got)
 	}
-	if snap.LastTrickWinner != 0 {
-		t.Fatalf("last trick winner = %d, want 0", snap.LastTrickWinner)
+	if snap.LastTrickWinner != 1 {
+		t.Fatalf("last trick winner = %d, want 1", snap.LastTrickWinner)
 	}
 	if snap.LastTrickSeq != 1 {
 		t.Fatalf("last trick seq = %d, want 1", snap.LastTrickSeq)
@@ -442,5 +444,159 @@ func TestIsCPUTurnWaitsForHumanTeammateWhenTurnHolderBecomesProvisionalCPU(t *te
 	}
 	if isCPU, pid := g.IsCPUTurn(); !isCPU || pid != 2 {
 		t.Fatalf("IsCPUTurn() = (%v, %d), want (true, 2) when entire responding team is CPU", isCPU, pid)
+	}
+}
+
+func TestBothCardsFaceDownTiesTrick(t *testing.T) {
+	g := newFaceDownTestGame(2, Card{Rank: R3, Suit: Spades}, Card{Rank: R4, Suit: Hearts})
+
+	if err := g.PlayCardFaceDown(0, 0); err != nil {
+		t.Fatalf("PlayCardFaceDown p0: %v", err)
+	}
+	if err := g.PlayCardFaceDown(1, 0); err != nil {
+		t.Fatalf("PlayCardFaceDown p1: %v", err)
+	}
+
+	snap := g.Snapshot(0)
+	if !snap.LastTrickTie {
+		t.Fatalf("expected tie when both cards are played face-down")
+	}
+}
+
+func TestFourPlayerTeammatesSameHighCardWinsNotTie(t *testing.T) {
+	g := &Game{
+		players: []Player{
+			{ID: 0, Name: "p1", Team: 0},
+			{ID: 1, Name: "p2", Team: 1},
+			{ID: 2, Name: "p3", Team: 0},
+			{ID: 3, Name: "p4", Team: 1},
+		},
+		numPlayers: 4,
+		hand: HandState{
+			Manilha:      R4,
+			Round:        1,
+			RoundStart:   0,
+			TrickWins:    map[int]int{0: 0, 1: 0},
+			TrickResults: []int{},
+		},
+		lastTrickWinner: -1,
+		lastTrickTeam:   -1,
+	}
+	g.hand.RoundCards = []PlayedCard{
+		{PlayerID: 0, Card: Card{Rank: R3, Suit: Clubs}},
+		{PlayerID: 1, Card: Card{Rank: R5, Suit: Hearts}},
+		{PlayerID: 2, Card: Card{Rank: R3, Suit: Spades}},
+		{PlayerID: 3, Card: Card{Rank: R6, Suit: Diamonds}},
+	}
+	g.resolveTrickLocked()
+
+	if g.lastTrickTie {
+		t.Fatalf("teammates playing equal highest cards must win the trick, not tie")
+	}
+	if g.lastTrickTeam != 0 || g.hand.TrickWins[0] != 1 {
+		t.Fatalf("expected team 0 to win trick, got team=%d wins=%v", g.lastTrickTeam, g.hand.TrickWins)
+	}
+}
+
+func TestMaoDeOnzeAcceptAndRefuseAndMaoDeFerroTransition(t *testing.T) {
+	g, err := NewGameWithSeed([]string{"p1", "p2"}, []bool{false, false}, 1, 2)
+	if err != nil {
+		t.Fatalf("NewGameWithSeed: %v", err)
+	}
+	g.mu.Lock()
+	g.points[0] = 11
+	g.points[1] = 10
+	g.startHandLocked(0)
+	g.mu.Unlock()
+
+	snap := g.Snapshot(0)
+	if !snap.CurrentHand.IsMaoDeOnze || !snap.CurrentHand.MaoDeOnzePending || snap.CurrentHand.MaoDeOnzeTeam != 0 {
+		t.Fatalf("expected MaoDeOnze pending for team 0, got %+v", snap.CurrentHand)
+	}
+	if err := g.PlayCard(snap.TurnPlayer, 0); err == nil {
+		t.Fatalf("expected PlayCard to be rejected while MaoDeOnze decision is pending")
+	}
+	if g.CanAskTrucoByPlayer(0) {
+		t.Fatalf("CPU CanAskTrucoByPlayer must be false during MaoDeOnze")
+	}
+
+	// Correr da Mão de 11 dá 1 ponto ao adversário (10 -> 11), iniciando Mão de Ferro (11 x 11)!
+	if err := g.RespondMaoDeOnze(0, false); err != nil {
+		t.Fatalf("RespondMaoDeOnze refuse: %v", err)
+	}
+	snap = g.Snapshot(0)
+	if snap.MatchPoints[0] != 11 || snap.MatchPoints[1] != 11 {
+		t.Fatalf("expected 11 x 11 after refuse, got %v", snap.MatchPoints)
+	}
+	if !snap.CurrentHand.IsMaoDeFerro || snap.CurrentHand.IsMaoDeOnze || snap.CurrentHand.MaoDeOnzePending {
+		t.Fatalf("expected MaoDeFerro at 11 x 11, got %+v", snap.CurrentHand)
+	}
+	// Cartas devem estar mascaradas no Snapshot na Mão de Ferro.
+	for i, c := range snap.Players[0].Hand {
+		if c.Rank != "" || c.Suit != "" {
+			t.Fatalf("expected masked card at idx %d in MaoDeFerro, got %+v", i, c)
+		}
+	}
+	if err := g.PlayCardFaceDown(snap.TurnPlayer, 0); err == nil {
+		t.Fatalf("expected face-down play to be rejected in MaoDeFerro")
+	}
+}
+
+func TestAskTrucoAtElevenCausesAutomaticDefeat(t *testing.T) {
+	g, err := NewGameWithSeed([]string{"p1", "p2"}, []bool{false, false}, 3, 4)
+	if err != nil {
+		t.Fatalf("NewGameWithSeed: %v", err)
+	}
+	g.mu.Lock()
+	g.points[0] = 11
+	g.points[1] = 5
+	g.startHandLocked(1) // start = 0 (team 0)
+	g.mu.Unlock()
+
+	if err := g.RespondMaoDeOnze(0, true); err != nil {
+		t.Fatalf("RespondMaoDeOnze accept: %v", err)
+	}
+	snap := g.Snapshot(0)
+	if snap.CurrentHand.Stake != 3 || snap.CurrentHand.MaoDeOnzePending {
+		t.Fatalf("expected stake=3 and pending=false after accepting MaoDeOnze, got stake=%d pending=%v", snap.CurrentHand.Stake, snap.CurrentHand.MaoDeOnzePending)
+	}
+	// Time adversário (< 11 pontos) não pode pedir truco na Mão de 11.
+	g.mu.Lock()
+	g.hand.Turn = 1
+	g.mu.Unlock()
+	if err := g.AskTruco(1); err == nil {
+		t.Fatalf("expected opponent (<11) AskTruco to be rejected in MaoDeOnze")
+	}
+
+	// Time com 11 pontos pedir truco implica derrota automática!
+	g.mu.Lock()
+	g.hand.Turn = 0
+	g.mu.Unlock()
+	if err := g.AskTruco(0); err != nil {
+		t.Fatalf("AskTruco at 11 should resolve as automatic defeat, got err: %v", err)
+	}
+	snap = g.Snapshot(0)
+	if !snap.MatchFinished || snap.WinnerTeam != 1 {
+		t.Fatalf("expected automatic defeat (match finished, winner=1), got finished=%v winner=%d", snap.MatchFinished, snap.WinnerTeam)
+	}
+}
+
+func TestAskTrucoInMaoDeFerroCausesAutomaticDefeat(t *testing.T) {
+	g, err := NewGameWithSeed([]string{"p1", "p2"}, []bool{false, false}, 5, 6)
+	if err != nil {
+		t.Fatalf("NewGameWithSeed: %v", err)
+	}
+	g.mu.Lock()
+	g.points[0] = 11
+	g.points[1] = 11
+	g.startHandLocked(1) // start = 0
+	g.mu.Unlock()
+
+	if err := g.AskTruco(0); err != nil {
+		t.Fatalf("AskTruco in MaoDeFerro: %v", err)
+	}
+	snap := g.Snapshot(0)
+	if !snap.MatchFinished || snap.WinnerTeam != 1 {
+		t.Fatalf("expected automatic defeat in MaoDeFerro, got finished=%v winner=%d", snap.MatchFinished, snap.WinnerTeam)
 	}
 }

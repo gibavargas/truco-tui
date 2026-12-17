@@ -255,9 +255,9 @@ func applyRemoteAction(game *truco.Game, a netp2p.ClientAction) error {
 	case "truco":
 		return requestOrRaiseTruco(game, a.Seat)
 	case "accept":
-		return game.RespondTruco(a.Seat, true)
+		return respondPendingAction(game, a.Seat, true)
 	case "refuse":
-		return game.RespondTruco(a.Seat, false)
+		return respondPendingAction(game, a.Seat, false)
 	default:
 		return fmt.Errorf(tr("online_unknown_action_format"), a.Action)
 	}
@@ -277,12 +277,21 @@ func pushSnapshotsToClients(host *netp2p.HostSession, game *truco.Game) {
 func maskedSnapshotForSeat(s truco.Snapshot, seat int) truco.Snapshot {
 	out := s
 	out.Players = append([]truco.Player(nil), s.Players...)
+	seatTeam := -1
+	if seat >= 0 && seat < len(s.Players) {
+		seatTeam = s.Players[seat].Team
+	}
+	revealPartnerMaoDeOnze := s.NumPlayers == 4 &&
+		s.CurrentHand.IsMaoDeOnze &&
+		!s.CurrentHand.IsMaoDeFerro &&
+		seatTeam >= 0 &&
+		seatTeam == s.CurrentHand.MaoDeOnzeTeam
 	for i := range out.Players {
-		if i != seat {
-			out.Players[i].Hand = nil
+		if i == seat || (revealPartnerMaoDeOnze && out.Players[i].Team == seatTeam) {
+			out.Players[i].Hand = append([]truco.Card(nil), s.Players[i].Hand...)
 			continue
 		}
-		out.Players[i].Hand = append([]truco.Card(nil), s.Players[i].Hand...)
+		out.Players[i].Hand = nil
 	}
 	return out
 }
