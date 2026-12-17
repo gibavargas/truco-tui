@@ -36,6 +36,9 @@ func getRelativePlayers(players []truco.Player, localIdx int) map[string]*truco.
 }
 
 func tail(items []string, n int) []string {
+	if n <= 0 {
+		return nil
+	}
 	if len(items) <= n {
 		return items
 	}
@@ -43,6 +46,9 @@ func tail(items []string, n int) []string {
 }
 
 func clip(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
 	s = strings.ReplaceAll(s, "\n", " ")
 	r := []rune(s)
 	if len(r) <= width {

@@ -30,6 +30,7 @@ func (c *StreamConn) Write(b []byte) (int, error) { return c.stream.Write(b) }
 func (c *StreamConn) Close() error {
 	var retErr error
 	c.once.Do(func() {
+		c.stream.CancelRead(0)
 		_ = c.stream.Close()
 		if c.closeConn && c.conn != nil {
 			retErr = c.conn.CloseWithError(0, "closed")

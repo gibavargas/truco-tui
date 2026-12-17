@@ -16,10 +16,15 @@ type SeatRoleInfo struct {
 	GovernanceRole   string
 }
 
-func deriveSeatRoles(s truco.Snapshot, localIdx int, isOnline bool) map[int]SeatRoleInfo {
+func deriveSeatRoles(s truco.Snapshot, localIdx int, isOnline bool, hostSeatOpt ...int) map[int]SeatRoleInfo {
 	out := make(map[int]SeatRoleInfo, len(s.Players))
 	if len(s.Players) == 0 {
 		return out
+	}
+
+	hostSeat := 0
+	if len(hostSeatOpt) > 0 && hostSeatOpt[0] >= 0 && hostSeatOpt[0] < len(s.Players) {
+		hostSeat = hostSeatOpt[0]
 	}
 
 	if localIdx < 0 || localIdx >= len(s.Players) {
@@ -64,7 +69,7 @@ func deriveSeatRoles(s truco.Snapshot, localIdx int, isOnline bool) map[int]Seat
 			info.ConnectivityRole = "cpu"
 		}
 
-		if isOnline && p.ID == 0 {
+		if isOnline && p.ID == hostSeat {
 			info.GovernanceRole = "host"
 		}
 

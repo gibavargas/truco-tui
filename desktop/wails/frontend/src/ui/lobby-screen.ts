@@ -30,6 +30,7 @@ export function renderLobbyScreen(params: LobbyScreenParams): string {
   }
   const slots = bundle.ui.lobby_slots || [];
   const invite = lobby.invite_key || "";
+  const replacementInvite = latestReplacementInviteKey(events);
   const occupiedSeats = slots.filter((slot) => !slot.is_empty).length;
   const isHost = bundle.connection.is_host;
   const canStart = isHost && occupiedSeats >= (lobby.num_players || slots.length || 1);
@@ -57,6 +58,13 @@ export function renderLobbyScreen(params: LobbyScreenParams): string {
             <code>${escapeHtml(invite || "----")}</code>
           </div>
           ${invite ? `<button type="button" class="ghost-button strong" data-copy-text="${escapeHtml(invite)}">${escapeHtml(t("invite_copy"))}</button>` : ""}
+          ${replacementInvite && replacementInvite !== invite ? `
+            <div class="lobby10-invite">
+              <span>${escapeHtml(t("invite_replacement_banner"))}</span>
+              <code>${escapeHtml(replacementInvite)}</code>
+            </div>
+            <button type="button" class="ghost-button strong" data-copy-text="${escapeHtml(replacementInvite)}">${escapeHtml(t("invite_copy"))}</button>
+          ` : ""}
           <div class="lobby10-network-strip">
             ${renderMetric(t("connection_status"), bundle.connection.status)}
             ${renderMetric(t("connection_mode"), bundle.connection.is_online ? t("connection_online") : t("connection_offline"))}
@@ -170,7 +178,7 @@ function renderLobbyPanel(
         <section class="lobby10-panel panel-region" id="lobby-panel-chat" role="tabpanel" tabindex="0" aria-labelledby="lobby-tab-chat" aria-label="${escapeHtml(t("lobby_chat"))}">
           <pre class="event-feed" role="log" aria-live="polite" data-pretext-block="lock-height" data-pretext-whitespace="pre-wrap">${escapeHtml(renderEventFeed())}</pre>
           <form class="chat-form" data-api-action="sendChat" data-form-id="sendChat">
-            <input name="message" type="text" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
+            <input name="message" type="text" maxlength="256" required autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
             <button class="secondary-button" type="submit"${busyAttr("sendChat")}>${buttonLabel("sendChat", t("lobby_chat"))}</button>
           </form>
         </section>
@@ -202,6 +210,12 @@ function tabTitle(tab: LobbyPanelTab, t: (key: string, ...args: Array<string | n
     default:
       return t("lobby_overview");
   }
+}
+
+function latestReplacementInviteKey(events: RuntimeEvent[]): string {
+  const recent = [...events].reverse().find((event) => event.kind === "replacement_invite");
+  const key = recent?.payload?.invite_key;
+  return typeof key === "string" ? key : "";
 }
 
 function latestFailoverSignal(events: RuntimeEvent[], t: (key: string, ...args: Array<string | number>) => string): string {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -15,6 +16,7 @@ public sealed class TrucoCoreService : IDisposable
         PropertyNameCaseInsensitive = true,
     };
 
+    private readonly object _sync = new();
     private IntPtr _handle;
 
     static TrucoCoreService()
@@ -27,32 +29,87 @@ public sealed class TrucoCoreService : IDisposable
         string libraryPath = TrucoCoreLibraryLocator.ResolveLibraryPath();
         NativeDependencyValidator.EnsurePresent(libraryPath);
         EnsureCompatibleVersions(GetVersions());
-        _handle = NativeMethods.TrucoCoreCreate();
+        string appDataDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Truco");
+        string configJson = JsonSerializer.Serialize(new { app_data_dir = appDataDir }, JsonOptions);
+        try
+        {
+            _handle = NativeMethods.TrucoCoreCreateWithConfigJSON(configJson);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _handle = NativeMethods.TrucoCoreCreate();
+        }
+        if (_handle == IntPtr.Zero)
+        {
+            throw new InvalidOperationException("Core runtime returned a null instance handle.");
+        }
     }
 
     public SnapshotBundle GetSnapshot()
     {
-        string json = ReadAndFreeString(NativeMethods.TrucoCoreSnapshotJSON(_handle))
-            ?? throw new InvalidOperationException("Core returned an empty snapshot.");
-        return JsonSerializer.Deserialize<SnapshotBundle>(json, JsonOptions)
-            ?? new SnapshotBundle();
+        lock (_sync)
+        {
+            if (_handle == IntPtr.Zero)
+            {
+                throw new ObjectDisposedException(nameof(TrucoCoreService));
+            }
+            string json = ReadAndFreeString(NativeMethods.TrucoCoreSnapshotJSON(_handle))
+                ?? throw new InvalidOperationException("Core returned an empty snapshot.");
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                !doc.RootElement.TryGetProperty("mode", out _) &&
+                doc.RootElement.TryGetProperty("message", out JsonElement msgEl))
+            {
+                string code = doc.RootElement.TryGetProperty("code", out JsonElement codeEl)
+                    ? codeEl.GetString() ?? "snapshot_failed"
+                    : "snapshot_failed";
+                throw new InvalidOperationException($"{code}: {msgEl.GetString()}");
+            }
+            return JsonSerializer.Deserialize<SnapshotBundle>(json, JsonOptions)
+                ?? new SnapshotBundle();
+        }
     }
 
     public AppEvent? PollEvent()
     {
-        string? json = ReadAndFreeString(NativeMethods.TrucoCorePollEventJSON(_handle));
-        if (string.IsNullOrWhiteSpace(json))
+        lock (_sync)
         {
-            return null;
+            if (_handle == IntPtr.Zero)
+            {
+                return null;
+            }
+            string? json = ReadAndFreeString(NativeMethods.TrucoCorePollEventJSON(_handle));
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return null;
+            }
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                !doc.RootElement.TryGetProperty("kind", out _) &&
+                doc.RootElement.TryGetProperty("message", out _))
+            {
+                return null;
+            }
+            return JsonSerializer.Deserialize<AppEvent>(json, JsonOptions);
         }
-
-        return JsonSerializer.Deserialize<AppEvent>(json, JsonOptions);
     }
 
     public CoreVersions GetVersions()
     {
         string json = ReadAndFreeString(NativeMethods.TrucoCoreVersionsJSON())
             ?? throw new InvalidOperationException("Core returned no version payload.");
+        using JsonDocument doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+            !doc.RootElement.TryGetProperty("protocol_version", out _) &&
+            doc.RootElement.TryGetProperty("message", out JsonElement msgEl))
+        {
+            string code = doc.RootElement.TryGetProperty("code", out JsonElement codeEl)
+                ? codeEl.GetString() ?? "versions_failed"
+                : "versions_failed";
+            throw new InvalidOperationException($"{code}: {msgEl.GetString()}");
+        }
         return JsonSerializer.Deserialize<CoreVersions>(json, JsonOptions)
             ?? new CoreVersions();
     }
@@ -111,10 +168,13 @@ public sealed class TrucoCoreService : IDisposable
 
     public void Dispose()
     {
-        if (_handle != IntPtr.Zero)
+        lock (_sync)
         {
-            NativeMethods.TrucoCoreDestroy(_handle);
-            _handle = IntPtr.Zero;
+            if (_handle != IntPtr.Zero)
+            {
+                NativeMethods.TrucoCoreDestroy(_handle);
+                _handle = IntPtr.Zero;
+            }
         }
     }
 
@@ -137,10 +197,14 @@ public sealed class TrucoCoreService : IDisposable
         => string.Equals(libraryName, "truco-core-ffi", StringComparison.OrdinalIgnoreCase)
            || string.Equals(libraryName, "truco-core-ffi.dll", StringComparison.OrdinalIgnoreCase);
 
-    private static void EnsureCompatibleVersions(CoreVersions versions)
+    public static void EnsureCompatibleVersions(CoreVersions versions)
     {
+        if (versions.ProtocolVersion != RuntimeContract.ProtocolVersion)
+        {
+            throw new InvalidOperationException(
+                $"Incompatible Truco protocol version: expected {RuntimeContract.ProtocolVersion}, got {versions.ProtocolVersion}.");
+        }
         if (versions.CoreApiVersion != RuntimeContract.CoreApiVersion ||
-            versions.ProtocolVersion != RuntimeContract.ProtocolVersion ||
             versions.SnapshotSchemaVersion != RuntimeContract.SnapshotSchemaVersion)
         {
             throw new InvalidOperationException(
@@ -152,23 +216,26 @@ public sealed class TrucoCoreService : IDisposable
 
     private AppError? Dispatch(string kind, object? payload)
     {
-        if (_handle == IntPtr.Zero)
+        lock (_sync)
         {
-            return new AppError { Code = "disposed", Message = "The native runtime has already been disposed." };
+            if (_handle == IntPtr.Zero)
+            {
+                return new AppError { Code = "disposed", Message = "The native runtime has already been disposed." };
+            }
+
+            string intentJson = payload is null
+                ? JsonSerializer.Serialize(new { kind }, JsonOptions)
+                : JsonSerializer.Serialize(new { kind, payload }, JsonOptions);
+
+            string? responseJson = ReadAndFreeString(NativeMethods.TrucoCoreDispatchIntentJSON(_handle, intentJson));
+            if (string.IsNullOrWhiteSpace(responseJson))
+            {
+                return null;
+            }
+
+            return JsonSerializer.Deserialize<AppError>(responseJson, JsonOptions)
+                ?? new AppError { Code = "dispatch_failed", Message = responseJson };
         }
-
-        string intentJson = payload is null
-            ? JsonSerializer.Serialize(new { kind }, JsonOptions)
-            : JsonSerializer.Serialize(new { kind, payload }, JsonOptions);
-
-        string? responseJson = ReadAndFreeString(NativeMethods.TrucoCoreDispatchIntentJSON(_handle, intentJson));
-        if (string.IsNullOrWhiteSpace(responseJson))
-        {
-            return null;
-        }
-
-        return JsonSerializer.Deserialize<AppError>(responseJson, JsonOptions)
-            ?? new AppError { Code = "dispatch_failed", Message = responseJson };
     }
 
     private static string? ReadAndFreeString(IntPtr ptr)

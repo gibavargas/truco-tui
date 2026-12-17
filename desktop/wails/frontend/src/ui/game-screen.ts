@@ -69,16 +69,22 @@ export function renderGameScreen(params: GameScreenParams): string {
   const canRespond = bundle.ui.actions.must_respond;
   const canRaise = bundle.ui.actions.can_ask_or_raise;
   const canPlay = bundle.ui.actions.can_play_card;
+  const canFaceDown = bundle.ui.actions.can_play_face_down !== undefined
+    ? bundle.ui.actions.can_play_face_down
+    : (match.CurrentHand.Round >= 2 && !match.CurrentHand.IsMaoDeFerro);
   const canStartNewHand = canStartNewHandForBundle(bundle, match);
   const isYourTurn = match.TurnPlayer === localPlayerID;
   const feltPlayerClass = `game10-felt-${Math.max(2, Math.min(4, match.Players.length))}`;
   const tableTitle = isOnlineMode ? t("game_title_online") : t("game_title_offline");
+  const opponentTeamID = localTeamID === 0 ? 1 : 0;
+  const usScore = teamScore(match, localTeamID);
+  const themScore = teamScore(match, opponentTeamID);
   const signal = match.MatchFinished
     ? t("status_match_end")
     : match.CurrentHand.MaoDeOnzePending
-      ? (match.CurrentHand.MaoDeOnzeTeam === localTeamID ? "Mão de 11! Jogar valendo 3 pontos ou correr?" : "Mão de 11 do adversário — aguardando decisão...")
+      ? (match.CurrentHand.MaoDeOnzeTeam === localTeamID ? t("mao11_banner_title") : t("mao11_waiting_title"))
       : match.CurrentHand.IsMaoDeFerro
-        ? "Mão de Ferro (11×11) — cartas no escuro!"
+        ? t("mao_ferro_banner_title")
         : pendingFor === localTeamID
           ? t("status_pending_you", raiseLabel(pendingTo))
           : pendingFor >= 0
@@ -86,10 +92,6 @@ export function renderGameScreen(params: GameScreenParams): string {
             : isYourTurn
               ? t("status_your_turn")
               : t("status_wait_turn", playerName(match, match.TurnPlayer));
-
-  const opponentTeamID = localTeamID === 0 ? 1 : 0;
-  const usScore = teamScore(match, localTeamID);
-  const themScore = teamScore(match, opponentTeamID);
 
   return `
     <section class="game10" data-player-count="${match.NumPlayers}" aria-labelledby="game-table-title">
@@ -106,7 +108,7 @@ export function renderGameScreen(params: GameScreenParams): string {
           </div>
 
           <div class="game10-center-signal">
-            <span class="game10-match-round">${escapeHtml(t("game_round"))} ${match.CurrentHand.Round}/3</span>
+            <span class="game10-match-round">${escapeHtml(t("game_round"))} ${Math.min(match.CurrentHand.Round || 1, 3)}/3</span>
             <div class="game10-stake-badge">${escapeHtml(pendingFor >= 0 ? `${t("game_pending_raise")} ${raiseLabel(pendingTo)}` : `${t("game_stake")} ${match.CurrentHand.Stake}`)}</div>
           </div>
 
@@ -166,11 +168,11 @@ export function renderGameScreen(params: GameScreenParams): string {
             </div>
 
             <!-- Player Seats positioned around the table -->
-            ${renderPlayerSeats(match, bundle, seatPositions, localTeamID, t, escapeHtml)}
+            ${renderPlayerSeats(match, bundle, seatPositions, localTeamID, t, escapeHtml, renderCard)}
 
             <div class="game10-bottom-area">
               <div class="game10-action-band">
-                ${canRespond ? renderRespondControls(canRaise && nextStake(pendingTo) > pendingTo, bundle.ui.actions.can_accept, bundle.ui.actions.can_refuse, pendingTo, raiseLabel(pendingTo), nextStake(pendingTo), raiseLabel(nextStake(pendingTo)), playerName(match, match.CurrentHand.RaiseRequester), t, escapeHtml, busyAttr, buttonLabel) : renderTurnControls(canRaise, match.MatchFinished, t, busyAttr, buttonLabel, raiseLabel(nextStake(match.CurrentHand.Stake)))}
+                ${renderCallOrMaoBanner(match, bundle, localTeamID, canRespond, canRaise, pendingTo, playerName, nextStake, raiseLabel, t, escapeHtml, busyAttr, buttonLabel)}
               </div>
               <div class="game10-hand-stage">
                 <div class="game10-hand-head">
@@ -184,7 +186,7 @@ export function renderGameScreen(params: GameScreenParams): string {
                   </div>
                 </div>
                 <div class="game10-hand-row" role="list" aria-labelledby="game-hand-title">
-                  ${(localPlayer?.Hand || []).map((card, index) => renderPlayableCard(card, index, canPlay, match.CurrentHand.Round >= 2, t, escapeHtml, busyAttr, buttonLabel, renderCard, cardLabel)).join("")}
+                  ${(localPlayer?.Hand || []).map((card, index) => renderPlayableCard(card, index, canPlay, canFaceDown, Boolean(match.CurrentHand.IsMaoDeFerro), t, escapeHtml, busyAttr, buttonLabel, renderCard, cardLabel)).join("")}
                 </div>
               </div>
             </div>
@@ -247,7 +249,75 @@ function renderMatchRoadTo12(
 }
 
 function canStartNewHandForBundle(bundle: SnapshotBundle, match: MatchSnapshot): boolean {
-  return !match.MatchFinished && (bundle.mode === "offline_match" || bundle.mode === "host_match");
+  if (match.MatchFinished) {
+    return false;
+  }
+  if (bundle.ui.actions.can_new_hand !== undefined) {
+    return bundle.ui.actions.can_new_hand;
+  }
+  return bundle.mode === "offline_match" || bundle.mode === "host_match";
+}
+
+function renderCallOrMaoBanner(
+  match: MatchSnapshot,
+  bundle: SnapshotBundle,
+  localTeamID: number,
+  canRespond: boolean,
+  canRaise: boolean,
+  pendingTo: number,
+  playerName: (match: MatchSnapshot, playerId: number) => string,
+  nextStake: (current: number) => number,
+  raiseLabel: (value: number) => string,
+  t: (key: string, ...args: Array<string | number>) => string,
+  escapeHtml: (value: string) => string,
+  busyAttr: (formId: string) => string,
+  buttonLabel: (formId: string, label: string) => string,
+): string {
+  if (match.CurrentHand.MaoDeOnzePending) {
+    if (canRespond && match.CurrentHand.MaoDeOnzeTeam === localTeamID) {
+      return `
+        <div class="game10-dispute-banner game10-mao11-banner" role="region" aria-live="assertive">
+          <div class="game10-dispute-copy">
+            <strong>⚡ ${escapeHtml(t("mao11_banner_title"))}</strong>
+            <span>${escapeHtml(t("mao11_banner_sub"))}</span>
+          </div>
+          <div class="game10-control-row">
+            ${bundle.ui.actions.can_accept ? `<form data-api-action="accept" data-form-id="accept"><button class="secondary-button" type="submit" aria-keyshortcuts="a"${busyAttr("accept")}><kbd class="game10-keycap">A</kbd> ${buttonLabel("accept", t("mao11_play_btn"))}</button></form>` : ""}
+            ${bundle.ui.actions.can_refuse ? `<form data-api-action="refuse" data-form-id="refuse"><button class="ghost-button danger" type="submit" aria-keyshortcuts="r c"${busyAttr("refuse")}><kbd class="game10-keycap">R</kbd> ${buttonLabel("refuse", t("mao11_fold_btn"))}</button></form>` : ""}
+          </div>
+        </div>
+      `;
+    }
+    return `
+      <div class="game10-dispute-banner game10-mao11-banner" role="status" aria-live="polite">
+        <div class="game10-dispute-copy">
+          <strong>⏳ ${escapeHtml(t("mao11_waiting_title"))}</strong>
+          <span>${escapeHtml(t("mao11_waiting_sub"))}</span>
+        </div>
+      </div>
+    `;
+  }
+  if (canRespond) {
+    return renderRespondControls(
+      canRaise && nextStake(pendingTo) > pendingTo,
+      bundle.ui.actions.can_accept,
+      bundle.ui.actions.can_refuse,
+      pendingTo,
+      raiseLabel(pendingTo),
+      nextStake(pendingTo),
+      raiseLabel(nextStake(pendingTo)),
+      playerName(match, match.CurrentHand.RaiseRequester),
+      t,
+      escapeHtml,
+      busyAttr,
+      buttonLabel,
+    );
+  }
+  const usAt11 = (match.MatchPoints?.[String(localTeamID)] || 0) >= 11;
+  const ferroBanner = match.CurrentHand.IsMaoDeFerro
+    ? `<div class="game10-dispute-banner game10-mao-ferro-banner" role="status" aria-live="polite"><div class="game10-dispute-copy"><strong>🔥 ${escapeHtml(t("mao_ferro_banner_title"))}</strong><span>${escapeHtml(t("mao_ferro_banner_sub"))}</span></div></div>`
+    : "";
+  return ferroBanner + renderTurnControls(canRaise, match.MatchFinished, t, busyAttr, buttonLabel, raiseLabel(nextStake(match.CurrentHand.Stake)), usAt11, escapeHtml);
 }
 
 function renderTrickIndicators(match: MatchSnapshot, teamId: number, t: any): string {
@@ -262,7 +332,7 @@ function renderTrickIndicators(match: MatchSnapshot, teamId: number, t: any): st
     } else if (result === -1) {
       stateClass = "game10-trick-dot-tie";
       title = t("game_trick_draw");
-    } else if (result !== undefined) {
+    } else if (result !== undefined && result >= 0) {
       stateClass = "game10-trick-dot-lose";
       title = "Perdedor";
     }
@@ -301,25 +371,34 @@ function renderPlayerSeats(
   localTeamID: number,
   t: any,
   escapeHtml: any,
+  renderCard: (card: Card, size?: "tiny" | "small" | "regular") => string,
 ): string {
   const positions = seatPositions(match, bundle);
-  return match.Players.map((player) => {
+  return (match.Players || []).map((player) => {
     const position = positions.get(player.ID) || "top";
     const localPlayerID = bundle.ui.actions.local_player_id >= 0 ? bundle.ui.actions.local_player_id : match.CurrentPlayerIdx;
     const isLocal = player.ID === localPlayerID;
+    const isAlly = player.Team === localTeamID;
     const relation = isLocal
       ? t("game_you")
-      : player.Team === localTeamID ? t("game_partner") : t("game_opponent");
+      : isAlly ? t("game_partner") : t("game_opponent");
     const isTurn = player.ID === match.TurnPlayer;
+    const displayName = player.Name || "?";
+    const revealPartnerHand = !isLocal &&
+      isAlly &&
+      match.NumPlayers === 4 &&
+      match.CurrentHand.IsMaoDeOnze &&
+      !match.CurrentHand.IsMaoDeFerro &&
+      match.CurrentHand.MaoDeOnzeTeam === localTeamID;
 
     return `
       <div class="game10-seat game10-seat-${position}${isTurn ? " game10-seat-turn" : ""}${isLocal ? " game10-seat-local" : ""}">
         <div class="game10-player-avatar">
-          <span class="game10-avatar-letter">${escapeHtml(player.Name[0].toUpperCase())}</span>
+          <span class="game10-avatar-letter">${escapeHtml((displayName[0] || "?").toUpperCase())}</span>
           ${isTurn ? `<span class="game10-turn-ring"></span>` : ""}
         </div>
         <div class="game10-seat-label">
-          <strong>${escapeHtml(player.Name)}</strong>
+          <strong>${escapeHtml(displayName)}</strong>
           <span>${escapeHtml(relation)}${player.CPU ? ` · ${escapeHtml(t("game_cpu"))}` : ""}</span>
         </div>
         <div class="game10-seat-meta">
@@ -327,7 +406,7 @@ function renderPlayerSeats(
         </div>
         ${!isLocal ? `
           <div class="player-cards">
-            ${player.Hand.map(() => `<span class="card-back tiny"></span>`).join("")}
+            ${(player.Hand || []).map((card) => (revealPartnerHand && card.Rank ? renderCard(card, "tiny") : `<span class="card-back tiny"></span>`)).join("")}
           </div>
         ` : ""}
       </div>
@@ -340,6 +419,7 @@ function renderPlayableCard(
   index: number,
   canPlay: boolean,
   canFaceDown: boolean,
+  isMaoDeFerro: boolean,
   t: (key: string, ...args: Array<string | number>) => string,
   escapeHtml: (value: string) => string,
   busyAttr: (formId: string) => string,
@@ -347,9 +427,9 @@ function renderPlayableCard(
   renderCard: (card: Card, size?: "tiny" | "small" | "regular") => string,
   cardLabel: (card: Card) => string,
 ): string {
-  const isHiddenOwnCard = !card.Rank;
+  const isHiddenOwnCard = !card.Rank || isMaoDeFerro;
   const renderedCard = isHiddenOwnCard ? `<span class="card-back regular"></span>` : renderCard(card);
-  const displayLabel = isHiddenOwnCard ? `Carta #${index + 1}` : cardLabel(card);
+  const displayLabel = isHiddenOwnCard ? `${t("mao_ferro_hidden_card")} #${index + 1}` : cardLabel(card);
   if (!canPlay) {
     return `<div class="game10-hand-card game10-hand-card-locked" role="listitem">${renderedCard}<span class="card-caption">${escapeHtml(displayLabel)}</span></div>`;
   }
@@ -361,7 +441,7 @@ function renderPlayableCard(
         <button class="card-button game10-card-button" type="submit" aria-label="${escapeHtml(`${t("game_play")} ${displayLabel}`)}"${busyAttr(`play-${index}`)}>${renderedCard}</button>
       </form>
       <span class="card-caption">${escapeHtml(displayLabel)}</span>
-      ${canFaceDown && !isHiddenOwnCard ? `<form data-api-action="play" data-form-id="play-down-${index}"><input type="hidden" name="cardIndex" value="${index}"><input type="hidden" name="faceDown" value="true"><button class="ghost-button game10-face-down" type="submit" aria-label="${escapeHtml(`${t("game_face_down")} ${displayLabel}`)}"${busyAttr(`play-down-${index}`)}>${buttonLabel(`play-down-${index}`, t("game_face_down"))}</button></form>` : ""}
+      ${canFaceDown ? `<form data-api-action="play" data-form-id="play-down-${index}"><input type="hidden" name="cardIndex" value="${index}"><input type="hidden" name="faceDown" value="true"><button class="ghost-button game10-face-down" type="submit" aria-label="${escapeHtml(`${t("game_face_down")} ${displayLabel}`)}"${busyAttr(`play-down-${index}`)}>${buttonLabel(`play-down-${index}`, t("game_face_down"))}</button></form>` : ""}
     </div>
   `;
 }
@@ -373,13 +453,16 @@ function renderTurnControls(
   busyAttr: (formId: string) => string,
   buttonLabel: (formId: string, label: string) => string,
   raiseLabel: string,
+  isAtEleven = false,
+  escapeHtml: (value: string) => string = (v) => v,
 ): string {
   if (matchFinished) {
     return `<form data-api-action="reset" data-form-id="reset"><button class="primary-button" type="submit"${busyAttr("reset")}>${buttonLabel("reset", t("game_play_again"))}</button></form>`;
   }
+  const titleAttr = isAtEleven ? ` title="${escapeHtml(t("truco_at_11_warning"))}"` : "";
   return `
     <div class="game10-control-row">
-      ${canRaise ? `<form data-api-action="truco" data-form-id="truco"><button class="primary-button" type="submit" aria-keyshortcuts="t"${busyAttr("truco")}><kbd class="game10-keycap">T</kbd> ${buttonLabel("truco", raiseLabel)}</button></form>` : ""}
+      ${canRaise ? `<form data-api-action="truco" data-form-id="truco"><button class="primary-button" type="submit" aria-keyshortcuts="t"${titleAttr}${busyAttr("truco")}><kbd class="game10-keycap">T</kbd> ${buttonLabel("truco", raiseLabel)}</button></form>` : ""}
     </div>
   `;
 }
@@ -431,10 +514,26 @@ function renderGamePanel(
   const network = bundle.connection.network;
   const fallback = fallbackReasonLabel(network, t);
   const seatProtocols = seatProtocolLabel(network);
+  const replacementInvite = latestReplacementInviteKey(events);
+  const localPlayerID = bundle.ui.actions.local_player_id >= 0 ? bundle.ui.actions.local_player_id : match.CurrentPlayerIdx;
+  const localTeamID = match.Players.find((p) => p.ID === localPlayerID)?.Team ?? 0;
+  const hasCPUPartner = match.NumPlayers === 4 && match.Players.some((p) => p.ID !== localPlayerID && p.Team === localTeamID && p.CPU);
+  const quickReplies = (bundle.locale || "pt-BR").toLowerCase().startsWith("en")
+    ? ["Got anything?", "I have manilha", "I'm strong", "I'm weak", "Play face-down", "Call truco"]
+    : ["Tem algo?", "Tenho manilha", "Tô forte", "Tô fraco", "Joga virada", "Pede truco"];
   switch (panelTab) {
     case "network":
       return `
         <section class="game10-panel panel-region" id="game-panel-network" role="tabpanel" tabindex="0" aria-labelledby="game-tab-network" aria-label="${escapeHtml(t("game_network"))}">
+          ${replacementInvite ? `
+            <div class="lobby10-invite-band">
+              <div class="lobby10-invite">
+                <span>${escapeHtml(t("invite_replacement_banner"))}</span>
+                <code>${escapeHtml(replacementInvite)}</code>
+              </div>
+              <button type="button" class="ghost-button strong" data-copy-text="${escapeHtml(replacementInvite)}">${escapeHtml(t("invite_copy"))}</button>
+            </div>
+          ` : ""}
           <div class="telemetry-grid">
             ${renderMetric(t("connection_status"), bundle.connection.status)}
             ${renderMetric(t("connection_mode"), bundle.connection.is_online ? t("connection_online") : t("connection_offline"))}
@@ -456,7 +555,19 @@ function renderGamePanel(
       return `
         <section class="game10-panel panel-region" id="game-panel-chat" role="tabpanel" tabindex="0" aria-labelledby="game-tab-chat" aria-label="${escapeHtml(t("lobby_chat"))}">
           <pre class="event-feed compact" role="log" aria-live="polite" data-pretext-block="lock-height" data-pretext-whitespace="pre-wrap">${escapeHtml(renderEventFeed((match.Logs || []).slice(-4)))}</pre>
-          <form class="chat-form" data-api-action="sendChat" data-form-id="sendChat"><input name="message" type="text" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}"><button class="secondary-button" type="submit"${busyAttr("sendChat")}>${buttonLabel("sendChat", t("lobby_chat"))}</button></form>
+          ${hasCPUPartner ? `
+            <div class="partner-quick-replies">
+              ${quickReplies.map((msg, i) => `
+                <form data-api-action="sendChat" data-form-id="quickChat-${i}">
+                  <input type="hidden" name="message" value="${escapeHtml(msg)}">
+                  <button class="ghost-button partner-chip" type="submit"${busyAttr(`quickChat-${i}`)}>${escapeHtml(msg)}</button>
+                </form>
+              `).join("")}
+            </div>
+          ` : ""}
+          ${(isOnlineMode || hasCPUPartner) ? `
+            <form class="chat-form" data-api-action="sendChat" data-form-id="sendChat"><input name="message" type="text" maxlength="256" required autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}"><button class="secondary-button" type="submit"${busyAttr("sendChat")}>${buttonLabel("sendChat", t("lobby_chat"))}</button></form>
+          ` : ""}
         </section>
       `;
     default:
@@ -515,6 +626,12 @@ function tabTitle(tab: GamePanelTab, t: (key: string, ...args: Array<string | nu
     default:
       return t("game_overview");
   }
+}
+
+function latestReplacementInviteKey(events: RuntimeEvent[]): string {
+  const recent = [...events].reverse().find((event) => event.kind === "replacement_invite");
+  const key = recent?.payload?.invite_key;
+  return typeof key === "string" ? key : "";
 }
 
 function latestFailoverSignal(events: RuntimeEvent[], t: (key: string, ...args: Array<string | number>) => string): string {

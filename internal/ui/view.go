@@ -572,6 +572,10 @@ func (m UIModel) renderTabPanel(w int, linesLimit int) string {
 		lines = append(lines, "")
 	}
 	for i := range lines {
+		if m.activeTab == "chat" && m.replacementKey != "" && strings.Contains(lines[i], m.replacementKey) {
+			lines[i] = lipgloss.NewStyle().Width(contentW).Render(lines[i])
+			continue
+		}
 		lines[i] = fitSingleLine(lines[i], contentW)
 	}
 	return enforceBlockBackground(panel.Render(strings.Join(lines[:linesLimit], "\n")), panelBG)
@@ -583,10 +587,14 @@ func (m UIModel) buildChatPanelLines(linesLimit, width int) []string {
 		chatDesc = tr("panel_chat_desc_online")
 	}
 	composer := chatDesc + " " + tr("panel_chat_message_prefix") + m.renderChatInputWithCursor()
+	recentChats := tail(m.chatLog, 2)
 	latestChat := lastLine(m.chatLog)
 	if linesLimit <= 1 {
 		if strings.TrimSpace(m.chatInput) != "" {
 			return []string{composer}
+		}
+		if m.replacementKey != "" {
+			return []string{m.replacementKey}
 		}
 		if latestChat != "" {
 			return []string{strings.ToUpper(tr("tab_chat")) + ": " + styleEventLine(latestChat)}
@@ -600,8 +608,11 @@ func (m UIModel) buildChatPanelLines(linesLimit, width int) []string {
 		secondLine = m.chatCommandsHint()
 	}
 	lines = append(lines, secondLine)
-	if latestChat != "" {
-		lines = append(lines, styleEventLine(latestChat))
+	if m.replacementKey != "" {
+		lines = append(lines, m.replacementKey)
+	}
+	for _, entry := range recentChats {
+		lines = append(lines, styleEventLine(entry))
 	}
 	return lines
 }
@@ -808,11 +819,34 @@ func (m UIModel) renderOpponentPlayer(
 	if m.snapshot.CurrentPlayerIdx >= 0 {
 		localIdx = m.snapshot.CurrentPlayerIdx
 	}
-	roleInfo := deriveSeatRoles(m.snapshot, localIdx, m.isOnline)[p.ID]
+	roleInfo := deriveSeatRoles(m.snapshot, localIdx, m.isOnline, m.hostSeat)[p.ID]
 	roleText := strings.Join(m.roleBadgeLabels(roleInfo), " · ")
 	pileInline := m.renderTrickPilesInline(p.ID)
 
-	hand := renderMiniHandStyled(visibleCards, handStyle, verticalHand, maxContentW)
+	revealPartnerCards := pos == "top" &&
+		m.snapshot.NumPlayers == 4 &&
+		m.snapshot.CurrentHand.IsMaoDeOnze &&
+		!m.snapshot.CurrentHand.IsMaoDeFerro &&
+		len(p.Hand) > 0 &&
+		p.Hand[0].Rank != ""
+	var hand string
+	if revealPartnerCards {
+		tier := cardTierInline
+		if handStyle == miniHandBoxed && maxContentW >= 18 {
+			tier = cardTierCompact
+		}
+		revealed := make([]string, 0, len(p.Hand))
+		limit := minInt(visibleCards, len(p.Hand))
+		for i := 0; i < limit; i++ {
+			c := p.Hand[i]
+			if c.Rank != "" && c.Suit != "" {
+				revealed = append(revealed, renderCardForTier(c, false, tier))
+			}
+		}
+		hand = joinHorizontalWithSpacer(lipgloss.Center, " ", revealed...)
+	} else {
+		hand = renderMiniHandStyled(visibleCards, handStyle, verticalHand, maxContentW)
+	}
 
 	rows := []string{label}
 	if showRole && roleText != "" {
@@ -968,7 +1002,7 @@ func (m UIModel) buildCenterPanel(availW int, turnName string, tier cardVisualTi
 	rows := []string{turnBadge}
 	if s.CurrentHand.MaoDeOnzePending && !s.MatchFinished {
 		disputeHead := alertStyle.Render(clip(
-			fmt.Sprintf("⚠ MÃO DE 11 (VALE 3) · TIME %d", s.CurrentHand.MaoDeOnzeTeam+1),
+			fmt.Sprintf(tr("center_mao_de_onze_format"), s.CurrentHand.MaoDeOnzeTeam+1),
 			contentW,
 		))
 		controls := m.renderTrucoDisputeControls(contentW)
@@ -978,7 +1012,7 @@ func (m UIModel) buildCenterPanel(availW int, turnName string, tier cardVisualTi
 			rows = append(rows, controls)
 		}
 	} else if s.CurrentHand.IsMaoDeFerro && !s.MatchFinished {
-		rows = append(rows, alertStyle.Render(clip("🔥 MÃO DE FERRO (11x11) · CARTAS NO ESCURO", contentW)))
+		rows = append(rows, alertStyle.Render(clip(tr("center_mao_de_ferro"), contentW)))
 	} else if s.PendingRaiseFor != -1 && !s.MatchFinished {
 		pendingTo := m.pendingRaiseTarget()
 		raiseBy := safePlayerName(s.Players, s.CurrentHand.RaiseRequester)
@@ -1073,7 +1107,7 @@ func (m UIModel) renderBottomPlayer(localIdx int, turnID int, availW int, plan t
 	}
 	nameLabel := nameStyle.Render(clip(nameText, maxContentW))
 
-	roleText := strings.Join(m.roleBadgeLabels(deriveSeatRoles(m.snapshot, localIdx, m.isOnline)[me.ID]), " · ")
+	roleText := strings.Join(m.roleBadgeLabels(deriveSeatRoles(m.snapshot, localIdx, m.isOnline, m.hostSeat)[me.ID]), " · ")
 	pileInline := ""
 	if plan.botShowPile {
 		pileInline = m.renderTrickPilesInline(me.ID)
@@ -1459,19 +1493,23 @@ func leadingCardIndexes(played []truco.PlayedCard, manilha truco.Rank) map[int]b
 	if len(played) == 0 {
 		return out
 	}
-	for _, pc := range played {
-		if pc.FaceDown {
-			return out
+	best := -1
+	for i := range played {
+		if played[i].FaceDown || played[i].Card.Rank == "" {
+			continue
 		}
-	}
-	best := truco.CardPower(played[0].Card, manilha)
-	for i := 1; i < len(played); i++ {
 		p := truco.CardPower(played[i].Card, manilha)
 		if p > best {
 			best = p
 		}
 	}
+	if best < 0 {
+		return out
+	}
 	for i := range played {
+		if played[i].FaceDown || played[i].Card.Rank == "" {
+			continue
+		}
 		if truco.CardPower(played[i].Card, manilha) == best {
 			out[i] = true
 		}

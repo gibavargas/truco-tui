@@ -10,9 +10,86 @@ type CPUAction struct {
 	CardIndex int
 }
 
-// DecideCPUAction executa uma heurística avançada para o modo offline.
-// A IA avalia qualidade da mão, estado do jogo, vazas ganhas e usa aleatoriedade
-// para ser menos previsível.
+type trickContext struct {
+	numPlayers          int
+	round1Status        int // -1=não jogada, 0=nós vencemos, 1=eles venceram, 2=empatou (cangou)
+	remainingAfterMe    int
+	partnerStillToPlay  bool
+	opponentStillToPlay bool
+	partnerSig          PartnerSignal
+	hasPartnerSig       bool
+}
+
+func buildTrickContext(s Snapshot, g *Game, playerID, team int) trickContext {
+	ctx := trickContext{
+		numPlayers:   s.NumPlayers,
+		round1Status: -1,
+	}
+	if len(s.CurrentHand.TrickResults) > 0 {
+		switch s.CurrentHand.TrickResults[0] {
+		case team:
+			ctx.round1Status = 0
+		case 1 - team:
+			ctx.round1Status = 1
+		default:
+			ctx.round1Status = 2
+		}
+	}
+
+	played := make(map[int]bool, len(s.CurrentHand.RoundCards))
+	for _, pc := range s.CurrentHand.RoundCards {
+		played[pc.PlayerID] = true
+	}
+	rem := s.NumPlayers - len(s.CurrentHand.RoundCards) - 1
+	if rem < 0 {
+		rem = 0
+	}
+	ctx.remainingAfterMe = rem
+
+	for _, p := range s.Players {
+		if p.ID == playerID || played[p.ID] {
+			continue
+		}
+		if p.Team == team {
+			ctx.partnerStillToPlay = true
+		} else {
+			ctx.opponentStillToPlay = true
+		}
+	}
+
+	if g != nil {
+		ctx.partnerSig, ctx.hasPartnerSig = g.PartnerSignalFor(playerID)
+	}
+	return ctx
+}
+
+// teamEffectiveEvaluation combina a força da mão da CPU com o que o parceiro afirmou ter.
+func teamEffectiveEvaluation(handQuality float64, strong int, ctx trickContext) (effQuality float64, effStrong int) {
+	effQuality = handQuality
+	effStrong = strong
+	if !ctx.hasPartnerSig {
+		return effQuality, effStrong
+	}
+	switch ctx.partnerSig.Strength {
+	case PartnerStrengthManilha:
+		effQuality += 3.5
+		effStrong++
+	case PartnerStrengthStrong:
+		effQuality += 2.2
+	case PartnerStrengthMedium:
+		effQuality += 0.8
+	case PartnerStrengthWeak:
+		effQuality -= 1.5
+		if effQuality < 0 {
+			effQuality = 0
+		}
+	}
+	return effQuality, effStrong
+}
+
+// DecideCPUAction executa uma heurística refinada de Truco Paulista para a CPU.
+// Considera qualidade da mão, resultado da 1ª vaza, posição na mesa, quando convém
+// jogar virado (carta coberta) e sinais/afirmações do parceiro.
 func DecideCPUAction(g *Game, playerID int) CPUAction {
 	snap := g.Snapshot(playerID)
 	team := g.TeamOfPlayer(playerID)
@@ -23,6 +100,7 @@ func DecideCPUAction(g *Game, playerID int) CPUAction {
 
 	strong, medium := countStrongCards(cards, snap.CurrentHand.Manilha)
 	handQuality := evaluateHand(cards, snap.CurrentHand.Manilha)
+	ctx := buildTrickContext(snap, g, playerID, team)
 
 	// === Decisão de Mão de 11 ===
 	if snap.CurrentHand.MaoDeOnzePending && snap.CurrentHand.MaoDeOnzeTeam == team {
@@ -40,6 +118,9 @@ func DecideCPUAction(g *Game, playerID int) CPUAction {
 				}
 			}
 		}
+		if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFold && totalStrong == 0 && totalQuality < threshold+1.0 {
+			return CPUAction{Kind: "refuse"}
+		}
 		if totalStrong >= 1 || totalQuality >= threshold {
 			return CPUAction{Kind: "accept"}
 		}
@@ -51,24 +132,26 @@ func DecideCPUAction(g *Game, playerID int) CPUAction {
 		return CPUAction{Kind: "play", CardIndex: rand.Intn(len(cards))}
 	}
 
+	effQuality, effStrong := teamEffectiveEvaluation(handQuality, strong, ctx)
+
 	// === Responder a pedido de truco ===
 	if snap.PendingRaiseFor == team {
-		if shouldRaiseOnResponse(snap, team, handQuality, strong) {
+		if shouldRaiseOnResponse(snap, team, effQuality, effStrong, strong, ctx) {
 			return CPUAction{Kind: "raise"}
 		}
-		if shouldAcceptRaise(snap, team, handQuality, strong, medium) {
+		if shouldAcceptRaise(snap, team, effQuality, effStrong, strong, medium, ctx) {
 			return CPUAction{Kind: "accept"}
 		}
 		return CPUAction{Kind: "refuse"}
 	}
 
 	// === Pedir truco ===
-	if g.CanAskTrucoByPlayer(playerID) && shouldAskTruco(snap, team, handQuality, strong) {
+	if g.CanAskTrucoByPlayer(playerID) && shouldAskTruco(snap, team, effQuality, effStrong, strong, ctx) {
 		return CPUAction{Kind: "ask_truco"}
 	}
 
 	// === Jogar carta ===
-	cardIdx, faceDown := chooseCardToPlay(snap, team, cards, g, playerID, handQuality)
+	cardIdx, faceDown := chooseCardToPlay(snap, team, cards, ctx)
 	if faceDown {
 		return CPUAction{Kind: "play_facedown", CardIndex: cardIdx}
 	}
@@ -112,17 +195,41 @@ func evaluateHand(cards []Card, manilha Rank) float64 {
 
 // === Decisões de Truco ===
 
-func shouldAcceptRaise(s Snapshot, team int, handQuality float64, strong, medium int) bool {
+func shouldAcceptRaise(s Snapshot, team int, effQuality float64, effStrong, ownStrong, medium int, ctx trickContext) bool {
 	stake := s.CurrentHand.Stake
 	ourWins := s.CurrentHand.TrickWins[team]
 	theirWins := s.CurrentHand.TrickWins[1-team]
 
-	// Sempre aceita com mão muito forte
-	if strong >= 2 && handQuality >= 6 {
+	// Parceiro pediu para correr/segurar: só aceita se a própria mão for muito forte ou já estiver com vantagem clara
+	if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFold {
+		if ownStrong >= 2 {
+			return true
+		}
+		if ourWins > theirWins && ownStrong >= 1 && stake <= 6 {
+			return true
+		}
+		return false
+	}
+
+	// Parceiro afirmou ter manilha ou incentivou truco
+	if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthManilha && stake <= 6 {
 		return true
 	}
-	// Aceita com 1 manilha se a aposta ainda é razoável
-	if strong >= 1 && stake <= 6 {
+	if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentTruco && stake <= 6 && effQuality >= 3.0 {
+		return true
+	}
+
+	// Parceiro afirmou estar fraco e nós também não temos manilha nem vantagem de vazas
+	if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthWeak && ownStrong == 0 && ourWins <= theirWins {
+		return false
+	}
+
+	// Sempre aceita com mão combinada muito forte
+	if effStrong >= 2 && effQuality >= 6 {
+		return true
+	}
+	// Aceita com 1 manilha (própria ou do parceiro) se a aposta ainda é razoável
+	if effStrong >= 1 && stake <= 6 {
 		return true
 	}
 	// Aceita se já está vencendo as vazas e a aposta não é absurda
@@ -130,94 +237,161 @@ func shouldAcceptRaise(s Snapshot, team int, handQuality float64, strong, medium
 		return true
 	}
 	// Aceita aposta baixa com cartas médias no início
-	if stake <= 3 && s.CurrentHand.Round <= 2 && (strong >= 1 || medium >= 2) {
+	if stake <= 3 && s.CurrentHand.Round <= 2 && (effStrong >= 1 || medium >= 2 || effQuality >= 3.2) {
 		return true
 	}
-	// Bluff occasional: aceita aposta baixa mesmo com mão fraca
-	if stake <= 3 && rand.Float64() < 0.15 {
+	// Bluff ocasional: aceita aposta baixa mesmo com mão fraca (evita se parceiro disse estar seco)
+	if stake <= 3 && (!ctx.hasPartnerSig || ctx.partnerSig.Strength != PartnerStrengthWeak) && rand.Float64() < 0.15 {
 		return true
 	}
 	return false
 }
 
-func shouldRaiseOnResponse(s Snapshot, team int, handQuality float64, strong int) bool {
+func shouldRaiseOnResponse(s Snapshot, team int, effQuality float64, effStrong, ownStrong int, ctx trickContext) bool {
 	stake := s.CurrentHand.Stake
 	if stake >= 12 {
+		return false
+	}
+	if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFold && ownStrong < 2 {
 		return false
 	}
 	ourWins := s.CurrentHand.TrickWins[team]
 	theirWins := s.CurrentHand.TrickWins[1-team]
 
-	// Aumenta com manilhas fortes
-	if strong >= 3 && stake <= 6 {
+	// Aumenta com manilhas fortes (próprias ou combinadas com parceiro)
+	if effStrong >= 3 && stake <= 6 {
 		return true
 	}
-	if strong >= 2 && stake <= 3 {
+	if effStrong >= 2 && stake <= 3 {
+		return true
+	}
+	if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthManilha && ownStrong >= 1 && stake <= 6 {
 		return true
 	}
 	// Aumenta se está vencendo e tem mão decente
-	if ourWins > theirWins && handQuality >= 4 && stake <= 6 {
+	if ourWins > theirWins && effQuality >= 4.5 && stake <= 6 {
 		return true
 	}
 	return false
 }
 
-func shouldAskTruco(s Snapshot, team int, handQuality float64, strong int) bool {
+func shouldAskTruco(s Snapshot, team int, effQuality float64, effStrong, ownStrong int, ctx trickContext) bool {
 	stake := s.CurrentHand.Stake
 	if stake >= 12 {
+		return false
+	}
+	if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFold && ownStrong < 2 {
 		return false
 	}
 	ourWins := s.CurrentHand.TrickWins[team]
 	theirWins := s.CurrentHand.TrickWins[1-team]
 
+	// Parceiro incentivou truco explicitamente
+	if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentTruco && stake <= 6 && (effQuality >= 3.0 || ctx.partnerSig.Strength >= PartnerStrengthStrong) {
+		return true
+	}
+	// Parceiro afirmou estar fraco: só pede truco se a própria mão carregar sozinha
+	if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthWeak && ownStrong < 2 && ourWins <= theirWins {
+		return false
+	}
+
 	// Pede truco com mão muito forte
-	if strong >= 3 {
+	if effStrong >= 3 {
 		return true
 	}
-	// Pede truco com 2 manilhas no início
-	if strong >= 2 && stake <= 3 {
+	// Pede truco com 2 manilhas (próprias ou 1 minha + 1 do parceiro)
+	if effStrong >= 2 && stake <= 3 {
 		return true
 	}
-	// Pede truco se está vencendo vazas com mão boa
-	if ourWins > theirWins && handQuality >= 5 && stake <= 3 {
+	// Pede truco se está vencendo vazas com mão combinada boa
+	if ourWins > theirWins && effQuality >= 5.0 && stake <= 3 {
 		return true
 	}
-	// Bluff: pede truco com mão fraca às vezes (10% chance)
-	if stake == 1 && s.CurrentHand.Round == 1 && rand.Float64() < 0.10 {
+	// Pede truco se fizemos a primeira e temos carta forte + parceiro forte
+	if ctx.round1Status == 0 && effQuality >= 5.5 && stake == 1 {
+		return true
+	}
+	// Bluff: pede truco com mão fraca às vezes (10% chance), desde que parceiro não tenha pedido calma
+	if stake == 1 && s.CurrentHand.Round == 1 && (!ctx.hasPartnerSig || ctx.partnerSig.Strength != PartnerStrengthWeak) && rand.Float64() < 0.10 {
 		return true
 	}
 	return false
 }
 
-// === Decisão de Carta ===
+// === Decisão de Carta e Jogo Virado (Face-Down) ===
 
 // chooseCardToPlay decides which card to play and whether to play it face-down.
 // Returns (cardIndex, faceDown).
-func chooseCardToPlay(s Snapshot, team int, cards []Card, g *Game, playerID int, handQuality float64) (int, bool) {
+func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int, bool) {
 	manilha := s.CurrentHand.Manilha
-	if len(cards) == 1 {
-		return 0, false
-	}
+	canFaceDown := s.CurrentHand.Round >= 2 && !s.CurrentHand.IsMaoDeFerro
 
 	tableBest, leadingTeam, hasTable := tableLeadState(s)
 	weakest := weakestCardIndex(cards, manilha)
 	strongest := strongestCardIndex(cards, manilha)
+	weakPower := CardPower(cards[weakest], manilha)
+	strongPower := CardPower(cards[strongest], manilha)
 
-	// === Jogo coberto (face-down) ===
-	// Carta virada só é permitida a partir da 2ª vaza e nunca na Mão de Ferro.
-	// Se está vencendo a vaza com folga e tem carta fraca, joga coberta pra esconder.
-	if s.CurrentHand.Round >= 2 && !s.CurrentHand.IsMaoDeFerro && hasTable && leadingTeam == team && len(cards) > 1 {
-		if CardPower(cards[weakest], manilha) < 5 && rand.Float64() < 0.40 {
-			return weakest, true
+	// Um empate nesta vaza vence a mão inteira se já vencemos a 1ª vaza.
+	tieWinsHand := ctx.round1Status == 0 && s.CurrentHand.Round >= 2
+	// Precisamos vencer (ou empatar se tieWinsHand) esta vaza para não perder a mão.
+	mustWinTrick := s.CurrentHand.Round == 3 || (s.CurrentHand.Round == 2 && (ctx.round1Status == 1 || ctx.round1Status == 2))
+
+	// === Caso de última carta (1 carta na mão) ===
+	if len(cards) == 1 {
+		if canFaceDown && hasTable {
+			// Se nosso time já está vencendo e ninguém mais joga depois de nós, esconde a carta.
+			if leadingTeam == team && ctx.remainingAfterMe == 0 {
+				return 0, true
+			}
+			// Se adversário está vencendo e nossa única carta não vence (nem empata quando empate ajuda), joga virada para não revelar blefe/fraqueza.
+			if leadingTeam != team {
+				canBeat := strongPower > tableBest
+				canTieToWin := tieWinsHand && strongPower == tableBest
+				if !canBeat && !canTieToWin && !ctx.partnerStillToPlay {
+					return 0, true
+				}
+			}
 		}
+		return 0, false
 	}
 
-	// === Sem cartas na mesa ===
+	// === Sem cartas na mesa (abrindo a vaza) ===
 	if !hasTable {
+		// Rodada 2 após vencer a 1ª ("fizemos a primeira"):
+		// Cenário clássico de jogar virado! Esconde a carta fraca na 2ª vaza para guardar
+		// a carta forte para a 3ª (ou deixar o parceiro forte decidir) e induzir blefe/truco.
+		if canFaceDown && s.CurrentHand.Round == 2 && ctx.round1Status == 0 {
+			partnerHasFirepower := ctx.hasPartnerSig && (ctx.partnerSig.Strength >= PartnerStrengthStrong || ctx.partnerSig.Intent == PartnerIntentFaceDown || ctx.partnerSig.Intent == PartnerIntentCover)
+			hasStrongBackup := strongPower >= 9 && weakPower <= 6
+			if partnerHasFirepower || (hasStrongBackup && (strongPower >= 100 || rand.Float64() < 0.65)) {
+				return weakest, true
+			}
+		}
+
+		// Rodada 2 após empate na 1ª ("cangou a primeira"): quem vence a 2ª leva a mão inteira!
+		// Joga a carta mais forte de cara (nunca virada).
+		if s.CurrentHand.Round == 2 && ctx.round1Status == 2 {
+			return strongest, false
+		}
+
+		// Rodada 2 após perder a 1ª: precisamos vencer esta vaza.
+		if s.CurrentHand.Round == 2 && ctx.round1Status == 1 {
+			if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthManilha && strongPower < 100 && weakPower <= 6 {
+				// Parceiro tem manilha e joga depois: podemos sair baixo para ele matar se precisar.
+				return weakest, false
+			}
+			return strongest, false
+		}
+
+		// Rodada 1: abertura estratégica
 		if s.CurrentHand.Round == 1 && len(cards) >= 3 {
-			// 70% meio, 20% mais fraca, 10% mais forte (surpresa)
+			// Se parceiro disse que está fraco e temos carta forte, tentar fazer a primeira!
+			if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthWeak && strongPower >= 9 {
+				return middleCardIndex(cards, manilha), false
+			}
 			r := rand.Float64()
-			if r < 0.10 {
+			if r < 0.12 {
 				return strongest, false
 			}
 			if r < 0.30 {
@@ -228,17 +402,91 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, g *Game, playerID int,
 		return weakest, false
 	}
 
-	// === Nosso time está vencendo a vaza ===
+	// === Nosso time já está vencendo a vaza ===
 	if leadingTeam == team {
+		// Se o parceiro está liderando com carta baixa/média e ainda há adversário para jogar,
+		// avaliar se vale "cobrir" com uma carta mais segura em vaza decisiva.
+		if ctx.opponentStillToPlay && tableBest <= 6 && mustWinTrick {
+			if cover := lowestWinningCardIndex(cards, manilha, tableBest); cover >= 0 && CardPower(cards[cover], manilha) >= 8 {
+				return cover, false
+			}
+		}
+
+		// Jogar virado quando o time já garantiu a vaza:
+		// - Se somos o último a jogar ("pé"): SEMPRE vale esconder a carta fraca (custo zero, esconde informação).
+		// - Se parceiro garantiu com manilha (>=100) ou 2/3 com 1ª vaza já ganha: esconde o descarte.
+		// - Se parceiro pediu explicitamente para jogar virada.
+		if canFaceDown {
+			if ctx.remainingAfterMe == 0 {
+				return weakest, true
+			}
+			if tableBest >= 100 || (tableBest >= 9 && ctx.round1Status == 0) {
+				return weakest, true
+			}
+			if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFaceDown {
+				return weakest, true
+			}
+			if weakPower <= 5 && rand.Float64() < 0.45 {
+				return weakest, true
+			}
+		}
 		return weakest, false
 	}
 
-	// === Adversário vencendo: tentar ganhar com menor carta possível ===
-	if winner := lowestWinningCardIndex(cards, manilha, tableBest); winner >= 0 {
-		// Mas se a carta necessária é muito forte e é só rodada 1, pensar 2x
-		power := CardPower(cards[winner], manilha)
-		if power >= 10 && s.CurrentHand.Round == 1 && len(cards) > 1 {
-			// 30% chance de não gastar manilha no início
+	// === Adversário está vencendo (ou empatado) na mesa ===
+	// Se fizemos a 1ª vaza, empatar na 2ª ou 3ª já ganha a mão!
+	winner := lowestWinningCardIndex(cards, manilha, tableBest)
+	tying := -1
+	if tieWinsHand {
+		tying = tyingCardIndex(cards, manilha, tableBest)
+	}
+
+	// Se somos o último a jogar ("pé") e temos carta que vence (ou empata vencendo a mão), usar imediatamente!
+	if ctx.remainingAfterMe == 0 {
+		if winner >= 0 {
+			return winner, false
+		}
+		if tying >= 0 {
+			return tying, false
+		}
+		// Não consegue vencer nem empatar: joga virada na rodada >= 2 para não entregar informação.
+		if canFaceDown {
+			return weakest, true
+		}
+		return weakest, false
+	}
+
+	// Ainda há jogadores depois de nós.
+	// Se parceiro ainda joga depois de nós e afirmou ter Manilha / cobrir:
+	// podemos economizar nossa carta forte (especialmente na rodada 1 ou rodada 2 quando já fizemos a 1ª).
+	if ctx.partnerStillToPlay && ctx.hasPartnerSig &&
+		(ctx.partnerSig.Strength == PartnerStrengthManilha || ctx.partnerSig.Intent == PartnerIntentCover) {
+		if s.CurrentHand.Round == 1 || (s.CurrentHand.Round == 2 && ctx.round1Status == 0) {
+			if winner < 0 || CardPower(cards[winner], manilha) >= 100 {
+				if canFaceDown {
+					return weakest, true
+				}
+				return weakest, false
+			}
+		}
+	}
+
+	// Se temos carta que empata e isso fecha a mão (fizemos a 1ª) e não temos vencedor barato, empatar é excelente.
+	if winner < 0 && tying >= 0 {
+		return tying, false
+	}
+
+	if winner >= 0 {
+		winPower := CardPower(cards[winner], manilha)
+		// Na rodada 2, se já fizemos a 1ª vaza e precisamos gastar uma manilha alta contra
+		// adversário que ainda joga depois, às vezes vale esconder a fraca virada para dominar a 3ª.
+		if canFaceDown && s.CurrentHand.Round == 2 && ctx.round1Status == 0 && ctx.opponentStillToPlay && winPower >= 103 && weakPower <= 6 {
+			if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFaceDown {
+				return weakest, true
+			}
+		}
+		// Rodada 1: evitar gastar manilha logo de cara se ainda temos opções (30% de chance)
+		if winPower >= 100 && s.CurrentHand.Round == 1 && !mustWinTrick && len(cards) > 1 {
 			if rand.Float64() < 0.30 {
 				return weakest, false
 			}
@@ -246,7 +494,11 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, g *Game, playerID int,
 		return winner, false
 	}
 
-	// Não pode ganhar: descartar mais fraca
+	// Não pode ganhar nem empatar para vencer:
+	// Na rodada >= 2, jogar virada esconde nossa carta fraca (e evita revelar o que sobrou).
+	if canFaceDown {
+		return weakest, true
+	}
 	return weakest, false
 }
 
@@ -348,4 +600,13 @@ func lowestWinningCardIndex(cards []Card, manilha Rank, minPower int) int {
 		}
 	}
 	return idx
+}
+
+func tyingCardIndex(cards []Card, manilha Rank, targetPower int) int {
+	for i, c := range cards {
+		if CardPower(c, manilha) == targetPower {
+			return i
+		}
+	}
+	return -1
 }

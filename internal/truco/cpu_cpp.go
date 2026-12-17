@@ -22,7 +22,11 @@ static void fill_ai_state(
     int my_id, int my_team, int turn_player, int can_ask_truco,
     const int* hand_suits, const int* hand_ranks, int hand_len,
     const int* tbl_suits, const int* tbl_ranks,
-    const int* tbl_pids, const int* tbl_teams, int tbl_len
+    const int* tbl_pids, const int* tbl_teams, const int* tbl_face_down, int tbl_len,
+    int is_mao_de_ferro,
+    int num_players, int round1_status, int remaining_after_me,
+    int partner_still_to_play, int opponent_still_to_play,
+    int partner_signal_strength, int partner_signal_intent
 ) {
     s->manilha = manilha;
     s->vira_suit = vira_suit;
@@ -48,7 +52,16 @@ static void fill_ai_state(
     s->table_ranks = tbl_ranks;
     s->table_player_ids = tbl_pids;
     s->table_teams = tbl_teams;
+    s->table_face_down = tbl_face_down;
     s->table_len = tbl_len;
+    s->is_mao_de_ferro = is_mao_de_ferro ? 1 : 0;
+    s->num_players = num_players;
+    s->round1_status = round1_status;
+    s->remaining_after_me = remaining_after_me;
+    s->partner_still_to_play = partner_still_to_play ? 1 : 0;
+    s->opponent_still_to_play = opponent_still_to_play ? 1 : 0;
+    s->partner_signal_strength = partner_signal_strength;
+    s->partner_signal_intent = partner_signal_intent;
 }
 */
 import "C"
@@ -127,20 +140,29 @@ func DecideCPUActionCpp(g *Game, playerID int) CPUAction {
 		handRanks[i] = C.int(rankToC(c.Rank))
 	}
 
-	// Build table card arrays (skip face-down cards, which have zero power and are masked).
+	// Build table card arrays (include face-down cards with flag so C++ knows the table is non-empty).
 	tableCards := snap.CurrentHand.RoundCards
 	tblSuits := make([]C.int, 0, len(tableCards))
 	tblRanks := make([]C.int, 0, len(tableCards))
 	tblPids := make([]C.int, 0, len(tableCards))
 	tblTeams := make([]C.int, 0, len(tableCards))
+	tblFaceDown := make([]C.int, 0, len(tableCards))
 	for _, pc := range tableCards {
-		if pc.FaceDown || pc.Card.Rank == "" {
-			continue
+		faceDown := pc.FaceDown || pc.Card.Rank == ""
+		suitVal := 0
+		rankVal := 0
+		fdFlag := 0
+		if faceDown {
+			fdFlag = 1
+		} else {
+			suitVal = suitToC(pc.Card.Suit)
+			rankVal = rankToC(pc.Card.Rank)
 		}
-		tblSuits = append(tblSuits, C.int(suitToC(pc.Card.Suit)))
-		tblRanks = append(tblRanks, C.int(rankToC(pc.Card.Rank)))
+		tblSuits = append(tblSuits, C.int(suitVal))
+		tblRanks = append(tblRanks, C.int(rankVal))
 		tblPids = append(tblPids, C.int(pc.PlayerID))
 		tblTeams = append(tblTeams, C.int(teamForPlayer(snap.Players, pc.PlayerID)))
+		tblFaceDown = append(tblFaceDown, C.int(fdFlag))
 	}
 
 	// cgo requires valid pointers; &slice[0] panics on empty slices, which is
@@ -169,11 +191,33 @@ func DecideCPUActionCpp(g *Game, playerID int) CPUAction {
 	defer C.free(unsafe.Pointer(tblPidsPtr))
 	tblTeamsPtr := cIntSlice(tblTeams)
 	defer C.free(unsafe.Pointer(tblTeamsPtr))
+	tblFaceDownPtr := cIntSlice(tblFaceDown)
+	defer C.free(unsafe.Pointer(tblFaceDownPtr))
 
-	// Determine truco_by_team
+	// Determine truco_by_team and refined trick/partner context
 	trucoByTeam := -1
 	if snap.CurrentHand.TrucoByTeam >= 0 && snap.CurrentHand.TrucoByTeam <= 1 {
 		trucoByTeam = snap.CurrentHand.TrucoByTeam
+	}
+	ctx := buildTrickContext(snap, g, playerID, team)
+	partnerStill := 0
+	if ctx.partnerStillToPlay {
+		partnerStill = 1
+	}
+	oppStill := 0
+	if ctx.opponentStillToPlay {
+		oppStill = 1
+	}
+	sigStrength := 0
+	sigIntent := 0
+	if ctx.hasPartnerSig {
+		sigStrength = int(ctx.partnerSig.Strength)
+		sigIntent = int(ctx.partnerSig.Intent)
+	}
+
+	isMaoDeFerro := 0
+	if snap.CurrentHand.IsMaoDeFerro {
+		isMaoDeFerro = 1
 	}
 
 	// Fill the C struct
@@ -204,7 +248,16 @@ func DecideCPUActionCpp(g *Game, playerID int) CPUAction {
 		tblRanksPtr,
 		tblPidsPtr,
 		tblTeamsPtr,
+		tblFaceDownPtr,
 		C.int(len(tblSuits)),
+		C.int(isMaoDeFerro),
+		C.int(ctx.numPlayers),
+		C.int(ctx.round1Status),
+		C.int(ctx.remainingAfterMe),
+		C.int(partnerStill),
+		C.int(oppStill),
+		C.int(sigStrength),
+		C.int(sigIntent),
 	)
 	cs.can_ask_truco = 0
 	if g.CanAskTrucoByPlayer(playerID) {

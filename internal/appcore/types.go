@@ -192,10 +192,12 @@ type ActionSnapshot struct {
 	LocalPlayerID   int  `json:"local_player_id"`
 	LocalTeam       int  `json:"local_team"`
 	CanPlayCard     bool `json:"can_play_card"`
+	CanPlayFaceDown bool `json:"can_play_face_down"`
 	CanAskOrRaise   bool `json:"can_ask_or_raise"`
 	MustRespond     bool `json:"must_respond"`
 	CanAccept       bool `json:"can_accept"`
 	CanRefuse       bool `json:"can_refuse"`
+	CanNewHand      bool `json:"can_new_hand"`
 	CanCloseSession bool `json:"can_close_session"`
 }
 

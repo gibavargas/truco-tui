@@ -90,7 +90,6 @@ var abusiveWords = map[string]struct{}{
 	"retardado":  {},
 	"retardada":  {},
 	"pau":        {},
-	"rola":       {},
 	"siririca":   {},
 	"punheta":    {},
 	"piranha":    {},
@@ -155,7 +154,8 @@ var abusivePhrases = []string{
 	"filha da puta",
 	"vai pra puta que pariu",
 	"puta que pariu",
-	"se mata",
+	"se mata logo",
+	"vai se matar",
 	"te matar",
 	"vou te matar",
 	"kill yourself",
@@ -191,6 +191,9 @@ func foldText(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
+		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Me, r) {
+			continue
+		}
 		b.WriteRune(foldRune(r))
 	}
 	return b.String()
@@ -236,10 +239,17 @@ func isAlphaRune(r rune) bool {
 func containsBlockedLink(s string) bool {
 	lower := foldText(s)
 	for _, prefix := range blockedLinkPrefixes {
-		if idx := strings.Index(lower, prefix); idx >= 0 {
+		start := 0
+		for start < len(lower) {
+			rel := strings.Index(lower[start:], prefix)
+			if rel < 0 {
+				break
+			}
+			idx := start + rel
 			if idx == 0 || !isDomainLabelRune(rune(lower[idx-1])) {
 				return true
 			}
+			start = idx + 1
 		}
 	}
 
@@ -252,13 +262,13 @@ func containsBlockedLink(s string) bool {
 		if i == 0 || i+1 >= n {
 			continue
 		}
-		// Check left label (>= 2 chars, alphanumeric/hyphen, starts/ends alphanumeric)
+		// Check left label (alphanumeric/hyphen, starts/ends alphanumeric)
 		l := i - 1
 		for l >= 0 && isDomainLabelRune(rune(lower[l])) {
 			l--
 		}
 		left := lower[l+1 : i]
-		if len(left) < 2 {
+		if len(left) == 0 {
 			continue
 		}
 		if left[0] == '-' || left[len(left)-1] == '-' {
@@ -277,8 +287,24 @@ func containsBlockedLink(s string) bool {
 		if r < n && (isDomainLabelRune(rune(lower[r])) || lower[r] == '_') {
 			continue
 		}
-		// Require either a path/port/query after TLD, or no space before dot and left has >=2 letters,
-		// and also handle compound TLDs like .com.br.
+		// Require either known single-char domain (x.com / t.me / g.co) or >= 2 chars with at least one letter (unless path follows)
+		hasLetter := false
+		for j := 0; j < len(left); j++ {
+			if isAlphaRune(rune(left[j])) {
+				hasLetter = true
+				break
+			}
+		}
+		hasPath := r < n && (lower[r] == '/' || lower[r] == '?' || lower[r] == ':')
+		if len(left) < 2 {
+			hostTLD := left + "." + tld
+			if hostTLD != "x.com" && hostTLD != "t.me" && hostTLD != "g.co" {
+				continue
+			}
+		} else if !hasLetter && !hasPath {
+			continue
+		}
+		// Handle compound TLDs like .com.br
 		if r < n && lower[r] == '.' {
 			r2 := r + 1
 			for r2 < n && isAlphaRune(rune(lower[r2])) {
@@ -289,10 +315,6 @@ func containsBlockedLink(s string) bool {
 				return true
 			}
 		}
-		// Single dot: must look like a real host (e.g. "site.com", "bit.ly", "jogo.com/abc")
-		// Note: left is already immediately before '.', and tld is in curated list.
-		// To avoid matching typos like "ok.co" only if really short? "t.me" is handled via prefix,
-		// and all blockedTLDs are well-known TLDs not used as ordinary Portuguese words.
 		return true
 	}
 	return false
@@ -359,6 +381,29 @@ func containsAbusiveLanguage(s string) bool {
 		if containsPhrase(joined, phrase) || containsPhrase(joinedCollapsed, phrase) {
 			return true
 		}
+	}
+
+	// Detect separator-obfuscated slurs from consecutive 1-letter tokens (e.g., "f.u.c.k", "p u t a", "f.d.p")
+	for i := 0; i < len(tokens); i++ {
+		if len(tokens[i]) != 1 {
+			continue
+		}
+		var run strings.Builder
+		j := i
+		for j < len(tokens) && len(tokens[j]) == 1 {
+			run.WriteString(tokens[j])
+			j++
+		}
+		if run.Len() >= 3 {
+			combined := run.String()
+			if _, bad := abusiveWords[combined]; bad {
+				return true
+			}
+			if _, bad := abusiveWordsCollapsed[collapseRepeats(combined)]; bad {
+				return true
+			}
+		}
+		i = j - 1
 	}
 	return false
 }

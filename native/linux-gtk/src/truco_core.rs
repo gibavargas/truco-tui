@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const REQUIRED_CORE_API_VERSION: i32 = 1;
+const REQUIRED_PROTOCOL_VERSION: i32 = 2;
 const REQUIRED_SNAPSHOT_SCHEMA_VERSION: i32 = 2;
 
 struct CoreInstance {
@@ -18,6 +19,9 @@ struct CoreInstance {
 
 impl Drop for CoreInstance {
     fn drop(&mut self) {
+        if self.handle == 0 {
+            return;
+        }
         unsafe {
             if let Ok(func) = self
                 .lib
@@ -40,6 +44,7 @@ pub enum CoreError {
     LibraryLoad(String),
     VersionUnavailable,
     IncompatibleVersion(CoreVersions),
+    InvalidHandle,
     InvalidUtf8,
     InvalidJson(String),
     SymbolMissing(&'static str),
@@ -61,14 +66,31 @@ impl fmt::Display for CoreError {
             Self::VersionUnavailable => write!(f, "runtime did not expose version metadata"),
             Self::IncompatibleVersion(v) => write!(
                 f,
-                "runtime version mismatch: core_api={} snapshot_schema={}",
-                v.core_api_version, v.snapshot_schema_version
+                "runtime version mismatch: core_api={} protocol={} snapshot_schema={}",
+                v.core_api_version, v.protocol_version, v.snapshot_schema_version
             ),
+            Self::InvalidHandle => write!(f, "runtime returned invalid instance handle"),
             Self::InvalidUtf8 => write!(f, "runtime returned invalid UTF-8"),
             Self::InvalidJson(err) => write!(f, "runtime returned invalid JSON: {err}"),
             Self::SymbolMissing(symbol) => write!(f, "runtime symbol missing: {symbol}"),
         }
     }
+}
+
+fn app_data_config_json() -> CString {
+    let dir = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|h| h.join(".config"))
+        })
+        .map(|base| base.join("Truco"))
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .unwrap_or_default();
+    let payload = serde_json::json!({ "app_data_dir": dir }).to_string();
+    CString::new(payload).unwrap_or_else(|_| CString::new("{}").expect("valid json"))
 }
 
 impl TrucoCore {
@@ -83,10 +105,20 @@ impl TrucoCore {
 
             let lib = Library::new(&library_path)
                 .map_err(|err| CoreError::LibraryLoad(err.to_string()))?;
-            let create: Symbol<unsafe extern "C" fn() -> usize> = lib
-                .get(b"TrucoCoreCreate")
-                .map_err(|_| CoreError::SymbolMissing("TrucoCoreCreate"))?;
-            let handle = create();
+            let handle = if let Ok(create_with_cfg) =
+                lib.get::<unsafe extern "C" fn(*const c_char) -> usize>(b"TrucoCoreCreateWithConfigJSON")
+            {
+                let cfg = app_data_config_json();
+                create_with_cfg(cfg.as_ptr())
+            } else {
+                let create: Symbol<unsafe extern "C" fn() -> usize> = lib
+                    .get(b"TrucoCoreCreate")
+                    .map_err(|_| CoreError::SymbolMissing("TrucoCoreCreate"))?;
+                create()
+            };
+            if handle == 0 {
+                return Err(CoreError::InvalidHandle);
+            }
             let core = Self {
                 inner: Arc::new(CoreInstance {
                     handle,
@@ -96,6 +128,7 @@ impl TrucoCore {
             };
             let versions = core.versions()?;
             if versions.core_api_version != REQUIRED_CORE_API_VERSION
+                || versions.protocol_version != REQUIRED_PROTOCOL_VERSION
                 || versions.snapshot_schema_version != REQUIRED_SNAPSHOT_SCHEMA_VERSION
             {
                 return Err(CoreError::IncompatibleVersion(versions));
@@ -166,18 +199,20 @@ impl TrucoCore {
             return Ok(None);
         }
         unsafe {
-            let c_str = CStr::from_ptr(ptr);
-            let result = c_str
+            let utf8_res = CStr::from_ptr(ptr)
                 .to_str()
-                .map_err(|_| CoreError::InvalidUtf8)?
-                .to_owned();
-            let free_str: Symbol<unsafe extern "C" fn(*mut c_char)> = self
+                .map(|s| s.to_owned())
+                .map_err(|_| CoreError::InvalidUtf8);
+            if let Ok(free_str) = self
                 .inner
                 .lib
-                .get(b"TrucoCoreFreeString")
-                .map_err(|_| CoreError::SymbolMissing("TrucoCoreFreeString"))?;
-            free_str(ptr);
-            Ok(Some(result))
+                .get::<unsafe extern "C" fn(*mut c_char)>(b"TrucoCoreFreeString")
+            {
+                free_str(ptr);
+            } else {
+                return Err(CoreError::SymbolMissing("TrucoCoreFreeString"));
+            }
+            utf8_res.map(Some)
         }
     }
 }

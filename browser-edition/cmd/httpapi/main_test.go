@@ -758,3 +758,65 @@ func TestStaticHandlerServesIndexAndAssets(t *testing.T) {
 		t.Fatalf("GET /favicon-missing.ico = %d, want 404", w.Code)
 	}
 }
+
+func TestOversizedPayloadReturns413AndMissingSlotReturns400(t *testing.T) {
+	srv := newAPIServer()
+	sid := createSession(t, srv)
+
+	// Exceed MaxBytesReader (64KiB) -> 413 payload_too_large.
+	huge := `{"message":"` + strings.Repeat("x", 70*1024) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/sendChat", strings.NewReader(huge))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Session-ID", sid)
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusRequestEntityTooLarge)
+	}
+	var res map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode 413 body: %v", err)
+	}
+	if res["error_code"] != "payload_too_large" {
+		t.Fatalf("error_code = %v, want payload_too_large", res["error_code"])
+	}
+
+	// Missing slot on sendHostVote / requestReplacementInvite -> 400 missing_slot (never silent slot 0).
+	for _, action := range []string{"sendHostVote", "requestReplacementInvite"} {
+		code, errBody := postActionHTTP(t, srv, action, sid, map[string]interface{}{})
+		if code != http.StatusBadRequest {
+			t.Fatalf("%s status = %d, want %d", action, code, http.StatusBadRequest)
+		}
+		if errBody["error_code"] != "missing_slot" {
+			t.Fatalf("%s error_code = %v, want missing_slot", action, errBody["error_code"])
+		}
+	}
+}
+
+func TestBrowserSessionsIsolateAndCleanUpAppDataDirs(t *testing.T) {
+	srv := newAPIServer()
+	defer srv.store.closeAll()
+
+	s1 := srv.store.create()
+	s2 := srv.store.create()
+	if s1 == "" || s2 == "" || s1 == s2 {
+		t.Fatalf("expected two distinct session IDs, got %q and %q", s1, s2)
+	}
+
+	dir1 := srv.store.get(s1).dataDir
+	dir2 := srv.store.get(s2).dataDir
+	if dir1 == "" || dir2 == "" || dir1 == dir2 {
+		t.Fatalf("expected distinct non-empty session dataDirs, got %q and %q", dir1, dir2)
+	}
+	if _, err := os.Stat(dir1); err != nil {
+		t.Fatalf("expected session 1 dataDir to exist: %v", err)
+	}
+
+	srv.store.delete(s1)
+	if _, err := os.Stat(dir1); !os.IsNotExist(err) {
+		t.Fatalf("expected session 1 dataDir to be removed after delete, stat err=%v", err)
+	}
+	if _, err := os.Stat(dir2); err != nil {
+		t.Fatalf("expected session 2 dataDir to remain intact, stat err=%v", err)
+	}
+}

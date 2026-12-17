@@ -592,7 +592,7 @@ func TestTransferredHostCanIssueReplacementInvite(t *testing.T) {
 	if err := b.RequestReplacementInvite(3); err != nil {
 		t.Fatalf("RequestReplacementInvite by transferred host: %v", err)
 	}
-	waitEventContains(t, b.Events(), 2*time.Second, "Convite de reposição (slot 4):")
+	waitEventContains(t, b.Events(), 2*time.Second, "[replacement_invite] 3 ")
 }
 
 func TestRotateFailoverSnapshot(t *testing.T) {

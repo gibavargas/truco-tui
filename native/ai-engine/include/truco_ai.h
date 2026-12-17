@@ -54,7 +54,18 @@ typedef struct {
     const int* table_ranks;
     const int* table_player_ids;
     const int* table_teams;
+    const int* table_face_down;
     int table_len;
+    int is_mao_de_ferro;
+
+    /* Refined tactical context & partner signaling */
+    int num_players;             /* 2 or 4 */
+    int round1_status;           /* -1=not played, 0=our team won, 1=they won, 2=tied */
+    int remaining_after_me;      /* players left to play in this trick after me */
+    int partner_still_to_play;   /* 1 if partner plays after me in this trick, else 0 */
+    int opponent_still_to_play;  /* 1 if an opponent plays after me in this trick, else 0 */
+    int partner_signal_strength; /* 0=unknown, 1=weak, 2=medium, 3=strong, 4=manilha */
+    int partner_signal_intent;   /* 0=none, 1=truco, 2=fold, 3=facedown, 4=cover */
 } TrucoAIState;
 
 /* Main entry point: decide what action the CPU should take */

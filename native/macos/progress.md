@@ -27,7 +27,8 @@ go test ./internal/appcore
 Then on macOS:
 
 ```bash
-xcodebuild -project native/macos/TrucoMac.xcodeproj -scheme TrucoMac -configuration Debug build
+make ffi-macos
+xcodebuild -project native/macos/Truco/Truco.xcodeproj -scheme Truco -configuration Debug CODE_SIGNING_ALLOWED=NO build
 ```
 
 If the app still uses a generated FFI or bridge target, verify the native library / module build step before opening the app.

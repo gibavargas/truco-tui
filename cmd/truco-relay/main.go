@@ -58,6 +58,8 @@ type relayServer struct {
 	rateBySession  map[string]rateState
 	quicAddr       string
 	tcpAddr        string
+	publicQuicAddr string
+	publicTCPAddr  string
 	ticketSecret   []byte
 	metrics        relayMetrics
 
@@ -145,6 +147,43 @@ func newRelayServer(quicAddr string) *relayServer {
 	}
 }
 
+func (s *relayServer) advertisedQuicAddr() string {
+	if strings.TrimSpace(s.publicQuicAddr) != "" {
+		return strings.TrimSpace(s.publicQuicAddr)
+	}
+	return s.quicAddr
+}
+
+func (s *relayServer) advertisedTCPAddr() string {
+	if strings.TrimSpace(s.publicTCPAddr) != "" {
+		return strings.TrimSpace(s.publicTCPAddr)
+	}
+	return s.tcpAddr
+}
+
+func (s *relayServer) clearTCPSignal(sessionID string) {
+	s.tcpMu.Lock()
+	if old, ok := s.tcpSignals[sessionID]; ok {
+		delete(s.tcpSignals, sessionID)
+		if old != nil {
+			_ = old.Close()
+		}
+	}
+	s.tcpMu.Unlock()
+}
+
+func (s *relayServer) decrementActiveTunnel(sessionID string) {
+	s.mu.Lock()
+	if cur, ok := s.activeTunnels[sessionID]; ok {
+		if cur <= 1 {
+			delete(s.activeTunnels, sessionID)
+		} else {
+			s.activeTunnels[sessionID] = cur - 1
+		}
+	}
+	s.mu.Unlock()
+}
+
 func (s *relayServer) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var req netrelay.CreateSessionRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
@@ -202,8 +241,8 @@ func (s *relayServer) handleCreateSession(w http.ResponseWriter, r *http.Request
 		HostPeerCredential: hostCredential,
 		AuthorityPeerID:    hostPeerID,
 		Epoch:              1,
-		QuicAddr:           s.quicAddr,
-		TCPAddr:            s.tcpAddr,
+		QuicAddr:           s.advertisedQuicAddr(),
+		TCPAddr:            s.advertisedTCPAddr(),
 		ExpiresAt:          sess.ExpiresAt,
 	})
 }
@@ -321,8 +360,8 @@ func (s *relayServer) handleJoinSession(w http.ResponseWriter, r *http.Request) 
 		PeerCredential:   cred,
 		AuthorityPeerID:  sess.AuthorityPeerID,
 		Epoch:            sess.Epoch,
-		QuicAddr:         s.quicAddr,
-		TCPAddr:          s.tcpAddr,
+		QuicAddr:         s.advertisedQuicAddr(),
+		TCPAddr:          s.advertisedTCPAddr(),
 		ExpiresAt:        exp,
 		SessionExpiresAt: sess.ExpiresAt,
 	})
@@ -368,13 +407,14 @@ func (s *relayServer) handlePublishAuthority(w http.ResponseWriter, r *http.Requ
 	sess.AuthorityPeerID = req.HostPeerID
 	sess.Epoch = req.Epoch
 	delete(s.authorityConns, req.SessionID)
+	s.clearTCPSignal(req.SessionID)
 	s.metrics.authorityPublishes.Add(1)
 	writeJSON(w, http.StatusOK, netrelay.PublishAuthorityResponse{
 		AuthorityPeerID:    req.HostPeerID,
 		Epoch:              req.Epoch,
 		HostPeerCredential: cred,
-		QuicAddr:           s.quicAddr,
-		TCPAddr:            s.tcpAddr,
+		QuicAddr:           s.advertisedQuicAddr(),
+		TCPAddr:            s.advertisedTCPAddr(),
 	})
 }
 
@@ -461,13 +501,29 @@ func (s *relayServer) handleQUICConn(conn quic.Connection) {
 	}
 }
 
+func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
+	var out []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		out = append(out, frag...)
+		if len(out) > maxBytes {
+			return nil, errors.New("linha excede limite")
+		}
+		if err != bufio.ErrBufferFull {
+			return out, err
+		}
+	}
+}
+
 func (s *relayServer) handleQUICStream(conn quic.Connection, stream quic.Stream) {
+	_ = stream.SetReadDeadline(time.Now().Add(10 * time.Second))
 	reader := bufio.NewReader(stream)
-	line, err := reader.ReadBytes('\n')
+	line, err := readBoundedLine(reader, 8192)
 	if err != nil {
 		_ = stream.Close()
 		return
 	}
+	_ = stream.SetReadDeadline(time.Time{})
 	var h netrelayHeartbeatTunnelHello
 	if err := json.Unmarshal(bytesTrimSpace(line), &h); err != nil {
 		_ = stream.Close()
@@ -515,7 +571,7 @@ func (s *relayServer) handleTCPConn(conn net.Conn) {
 		return
 	}
 	reader := bufio.NewReader(conn)
-	line, err := reader.ReadBytes('\n')
+	line, err := readBoundedLine(reader, 8192)
 	if err != nil {
 		return
 	}
@@ -571,6 +627,7 @@ func (s *relayServer) handleHostRegister(conn quic.Connection, stream quic.Strea
 		return errors.New("not authority")
 	}
 	s.authorityConns[h.SessionID] = conn
+	s.clearTCPSignal(h.SessionID)
 	_, _ = stream.Write([]byte("{\"ok\":true}\n"))
 	_ = stream.Close()
 	return nil
@@ -600,6 +657,7 @@ func (s *relayServer) handleTCPHostRegister(conn net.Conn, h netrelayHeartbeatTu
 		s.mu.Unlock()
 		return errors.New("not authority")
 	}
+	delete(s.authorityConns, h.SessionID)
 	s.mu.Unlock()
 
 	ack, _ := json.Marshal(map[string]any{"ok": true})
@@ -696,9 +754,7 @@ func (s *relayServer) handlePeerTunnel(downstreamReader io.Reader, downstream io
 	upstream, err := authorityConn.OpenStreamSync(context.Background())
 	if err != nil {
 		s.metrics.tunnelsFailed.Add(1)
-		s.mu.Lock()
-		s.activeTunnels[h.SessionID]--
-		s.mu.Unlock()
+		s.decrementActiveTunnel(h.SessionID)
 		return err
 	}
 	s.metrics.tunnelsOpened.Add(1)
@@ -715,9 +771,7 @@ func (s *relayServer) handlePeerTunnelTCP(downstreamReader io.Reader, downstream
 	if !ok {
 		s.tcpMu.Unlock()
 		s.metrics.tunnelsFailed.Add(1)
-		s.mu.Lock()
-		s.activeTunnels[h.SessionID]--
-		s.mu.Unlock()
+		s.decrementActiveTunnel(h.SessionID)
 		return errors.New("authority unavailable")
 	}
 	tunnelID := randomHex(16)
@@ -734,9 +788,7 @@ func (s *relayServer) handlePeerTunnelTCP(downstreamReader io.Reader, downstream
 		delete(s.tcpWaiting, tunnelID)
 		s.tcpMu.Unlock()
 		s.metrics.tunnelsFailed.Add(1)
-		s.mu.Lock()
-		s.activeTunnels[h.SessionID]--
-		s.mu.Unlock()
+		s.decrementActiveTunnel(h.SessionID)
 		return err
 	}
 	select {
@@ -749,11 +801,13 @@ func (s *relayServer) handlePeerTunnelTCP(downstreamReader io.Reader, downstream
 		delete(s.tcpWaiting, tunnelID)
 		s.tcpMu.Unlock()
 		s.metrics.tunnelsFailed.Add(1)
-		s.mu.Lock()
-		s.activeTunnels[h.SessionID]--
-		s.mu.Unlock()
+		s.decrementActiveTunnel(h.SessionID)
 		return errors.New("authority dial timeout")
 	}
+}
+
+type readCanceler interface {
+	CancelRead(quic.StreamErrorCode)
 }
 
 // bridgeTunnel copia bytes nas duas direções e contabiliza o túnel.
@@ -770,13 +824,21 @@ func (s *relayServer) bridgeTunnel(downstreamReader io.Reader, downstream io.Wri
 		errc <- e
 	}()
 	<-errc
+	if rc, ok := upstream.(readCanceler); ok {
+		rc.CancelRead(0)
+	}
+	if rc, ok := downstreamReader.(readCanceler); ok {
+		rc.CancelRead(0)
+	}
+	if rc, ok := downstream.(readCanceler); ok {
+		rc.CancelRead(0)
+	}
 	_ = upstream.Close()
 	if closer, ok := downstream.(io.Closer); ok {
 		_ = closer.Close()
 	}
-	s.mu.Lock()
-	s.activeTunnels[sessionID]--
-	s.mu.Unlock()
+	<-errc
+	s.decrementActiveTunnel(sessionID)
 }
 
 func (s *relayServer) cleanupConn(conn quic.Connection) {
@@ -826,6 +888,16 @@ func (s *relayServer) gcOnce(now time.Time) {
 		if t.ExpiresAt.Before(now) {
 			delete(s.tickets, tid)
 			s.metrics.ticketsExpired.Add(1)
+		}
+	}
+	for k, rs := range s.rateByIP {
+		if now.Sub(rs.WindowStart) >= rateWindow {
+			delete(s.rateByIP, k)
+		}
+	}
+	for k, rs := range s.rateBySession {
+		if now.Sub(rs.WindowStart) >= rateWindow {
+			delete(s.rateBySession, k)
 		}
 	}
 }
@@ -1027,6 +1099,8 @@ func main() {
 
 	server := newRelayServer(quicAddr)
 	server.tcpAddr = tcpAddr
+	server.publicQuicAddr = strings.TrimSpace(os.Getenv("TRUCO_RELAY_PUBLIC_QUIC_ADDR"))
+	server.publicTCPAddr = strings.TrimSpace(os.Getenv("TRUCO_RELAY_PUBLIC_TCP_ADDR"))
 	server.tcpSignals = map[string]net.Conn{}
 	server.tcpWaiting = map[string]chan net.Conn{}
 	mux := http.NewServeMux()

@@ -31,6 +31,8 @@ rm -rf "$DIST_DIR"/*
 echo "Installing browser edition dependencies from lockfile..."
 npm ci --prefix "$ROOT_DIR/browser-edition"
 
+echo "Typechecking TypeScript browser client..."
+npx --prefix "$ROOT_DIR/browser-edition" tsc -p "$ROOT_DIR/browser-edition/tsconfig.json" --noEmit
 echo "Bundling TypeScript browser client..."
 TRUCO_BROWSER_OUTDIR="$DIST_DIR" npm run build --prefix "$ROOT_DIR/browser-edition"
 

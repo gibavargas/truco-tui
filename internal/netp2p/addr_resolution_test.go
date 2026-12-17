@@ -44,7 +44,7 @@ func TestInviteDialAddrsExpandWildcard(t *testing.T) {
 
 func TestRelayAddrFromURLPortDerivation(t *testing.T) {
 	cases := []struct{ url, wantQUIC, wantTCP string }{
-		{"https://relay.example.com", "relay.example.com", "relay.example.com"},
+		{"https://relay.example.com", "relay.example.com:9444", "relay.example.com:9445"},
 		{"https://relay.example.com:443", "relay.example.com:9444", "relay.example.com:9445"},
 		{"https://relay.example.com:8443", "relay.example.com:8443", "relay.example.com:8443"},
 		{"https://relay.example.com:9443", "relay.example.com:9443", "relay.example.com:9443"},
