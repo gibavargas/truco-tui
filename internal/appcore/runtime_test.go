@@ -2,6 +2,7 @@ package appcore
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"truco-tui/internal/netp2p"
@@ -373,5 +374,59 @@ func TestRuntimeTickDoesNotLetCPUPartnerStealPendingTrucoFromHuman(t *testing.T)
 	refusePayload, _ := json.Marshal(GameActionPayload{Action: "refuse"})
 	if err := rt.DispatchIntent(AppIntent{Kind: IntentGameAction, Payload: refusePayload}); err != nil {
 		t.Fatalf("refuse after tick failed: %v", err)
+	}
+}
+
+func TestRuntimeOfflineChatGuardrails(t *testing.T) {
+	rt := NewRuntime()
+	defer func() { _ = rt.Close() }()
+
+	startPayload, _ := json.Marshal(NewOfflineGamePayload{
+		PlayerNames: []string{"Jogador", "CPU-1"},
+		CPUFlags:    []bool{false, true},
+	})
+	if err := rt.DispatchIntent(AppIntent{Kind: IntentNewOfflineGame, Payload: startPayload}); err != nil {
+		t.Fatalf("NewOfflineGame: %v", err)
+	}
+
+	send := func(text string) error {
+		p, _ := json.Marshal(SendChatPayload{Text: text})
+		return rt.DispatchIntent(AppIntent{Kind: IntentSendChat, Payload: p})
+	}
+
+	// Normal message with ANSI codes should be sanitized and succeed.
+	if err := send("\x1b[32mBoa jogada!\x1b[0m"); err != nil {
+		t.Fatalf("valid chat failed: %v", err)
+	}
+	foundSanitized := false
+	for {
+		ev, ok := rt.PollEvent()
+		if !ok {
+			break
+		}
+		if ev.Kind == EventChat {
+			if m, ok := ev.Payload.(map[string]any); ok && m["text"] == "Boa jogada!" {
+				foundSanitized = true
+			}
+		}
+	}
+	if !foundSanitized {
+		t.Fatalf("expected sanitized EventChat for Boa jogada!")
+	}
+
+	// Links and abusive content must be rejected.
+	if err := send("https://spam.example"); err == nil {
+		t.Fatal("expected link in chat to fail")
+	}
+	if err := send("vai tomar no cu"); err == nil {
+		t.Fatal("expected abusive language in chat to fail")
+	}
+
+	// Flood/rate limit must reject excess messages.
+	for i := 0; i < 4; i++ {
+		_ = send(fmt.Sprintf("msg %d", i))
+	}
+	if err := send("msg extra"); err == nil {
+		t.Fatal("expected rate-limited chat to fail")
 	}
 }

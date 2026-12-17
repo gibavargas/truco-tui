@@ -47,6 +47,12 @@ interface UIFxState {
   animatedViraKey: string;
   trucoCall: { id: number; text: string; sub: string; until: number } | null;
   lastRaiseSignal: string;
+  lastMao11Key: string;
+  lastMaoFerroKey: string;
+  stakeAnim: { id: number; kind: "raise" | "accepted"; until: number } | null;
+  callTransition: { id: number; kind: "truco" | "accepted" | "mao11" | "mao_ferro"; until: number } | null;
+  turnHandoffUntil: number;
+  prevTrickResults: number[];
   announcement: { id: number; title: string; sub: string; kind: string; until: number } | null;
   confetti: { id: number; strength: number; until: number } | null;
   trickReveal: TrickRevealState | null;
@@ -65,6 +71,14 @@ interface AppState {
   onlineTab: "host" | "join";
   offlinePlayers: 2 | 4;
   onlinePlayers: 2 | 4;
+  agentMode: boolean;
+  agentAutoJoinPending: boolean;
+  agentAutoStartMode: "" | "offline";
+  agentTab: "online" | "solo";
+  agentName: string;
+  agentRole: "auto" | "partner" | "opponent";
+  agentSoloPlayers: 2 | 4;
+  openAgentPanel: boolean;
   error: string;
   busyForm: string;
   initialized: boolean;
@@ -139,18 +153,29 @@ if (PERF_HUD_ENABLED) {
 }
 
 const initialInviteFromUrl = extractInviteFromLocation();
+const initialAgentParams = extractAgentParamsFromLocation();
 
 const state: AppState = {
   sessionId: sessionStorage.getItem(SESSION_KEY) || "",
   locale: readLocale(localStorage.getItem(LOCALE_KEY)),
   bundle: null,
   events: [],
-  playerName: localStorage.getItem(PLAYER_KEY) || "",
+  playerName: initialAgentParams.agentMode && initialAgentParams.name
+    ? initialAgentParams.name
+    : (localStorage.getItem(PLAYER_KEY) || ""),
   relayURL: localStorage.getItem(RELAY_KEY) || "",
   pendingInvite: initialInviteFromUrl,
   onlineTab: initialInviteFromUrl ? "join" : "host",
   offlinePlayers: 2,
   onlinePlayers: 2,
+  agentMode: initialAgentParams.agentMode,
+  agentAutoJoinPending: Boolean(initialInviteFromUrl && initialAgentParams.autojoin),
+  agentAutoStartMode: initialAgentParams.autostart,
+  agentTab: "online",
+  agentName: initialAgentParams.name || "LLM-Agent",
+  agentRole: initialAgentParams.role,
+  agentSoloPlayers: initialAgentParams.players,
+  openAgentPanel: false,
   error: "",
   busyForm: "",
   initialized: false,
@@ -165,6 +190,12 @@ const state: AppState = {
     animatedViraKey: "",
     trucoCall: null,
     lastRaiseSignal: "",
+    lastMao11Key: "",
+    lastMaoFerroKey: "",
+    stakeAnim: null,
+    callTransition: null,
+    turnHandoffUntil: 0,
+    prevTrickResults: [],
     announcement: null,
     confetti: null,
     trickReveal: null,
@@ -199,6 +230,16 @@ root.addEventListener("click", (event) => {
     const nextTab = onlineTabBtn.dataset.onlineTab === "join" ? "join" : "host";
     if (state.onlineTab !== nextTab) {
       state.onlineTab = nextTab;
+      render();
+    }
+    return;
+  }
+
+  const agentTabBtn = target.closest<HTMLElement>("[data-agent-tab]");
+  if (agentTabBtn) {
+    const nextTab = agentTabBtn.dataset.agentTab === "solo" ? "solo" : "online";
+    if (state.agentTab !== nextTab) {
+      state.agentTab = nextTab;
       render();
     }
     return;
@@ -243,6 +284,10 @@ root.addEventListener("input", (event) => {
       }
     }
   }
+  if (input.dataset.agentName === "true") {
+    state.agentName = input.value;
+    syncAgentOutputs();
+  }
 });
 
 root.addEventListener("keydown", (event) => {
@@ -278,7 +323,15 @@ root.addEventListener("change", (event) => {
       state.offlinePlayers = count;
     } else if (scope === "online") {
       state.onlinePlayers = count;
+    } else if (scope === "agent-solo") {
+      state.agentSoloPlayers = count;
+      syncAgentOutputs();
     }
+  }
+  if (target instanceof HTMLSelectElement && target.dataset.agentRole === "true") {
+    const r = target.value;
+    state.agentRole = r === "partner" || r === "opponent" ? r : "auto";
+    syncAgentOutputs();
   }
 });
 
@@ -351,10 +404,43 @@ document.addEventListener("visibilitychange", () => {
 void bootstrap();
 
 async function bootstrap(): Promise<void> {
+  installAgentWindowBridge();
   render();
   try {
     await ensureSession();
-    await syncSnapshot({ withEvents: true });
+    if (state.agentAutoJoinPending && state.pendingInvite) {
+      state.agentAutoJoinPending = false;
+      const joinRes = await sendRequest("joinOnline", {
+        key: state.pendingInvite,
+        name: (state.playerName || state.agentName || "LLM-Agent").trim(),
+        role: state.agentRole,
+      });
+      if (!joinRes.ok) {
+        if (joinRes.bundle) {
+          updateStateFromResult(joinRes);
+        }
+        throw new Error(joinRes.error || "joinOnline");
+      }
+      updateStateFromResult(joinRes);
+      state.pendingInvite = "";
+      clearInviteFromUrl();
+      await syncSnapshot({ withEvents: true });
+    } else if (state.agentAutoStartMode === "offline") {
+      state.agentAutoStartMode = "";
+      const startRes = await sendRequest("startGame", {
+        name: (state.playerName || state.agentName || "LLM-Agent").trim(),
+        numPlayers: state.agentSoloPlayers,
+      });
+      if (!startRes.ok) {
+        if (startRes.bundle) {
+          updateStateFromResult(startRes);
+        }
+        throw new Error(startRes.error || "startGame");
+      }
+      updateStateFromResult(startRes);
+    } else {
+      await syncSnapshot({ withEvents: true });
+    }
     state.initialized = true;
     state.error = "";
   } catch (error) {
@@ -440,6 +526,9 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
     if (action === "joinOnline") {
       state.pendingInvite = "";
       clearInviteFromUrl();
+    }
+    if (formId === "startAgentHost") {
+      state.openAgentPanel = true;
     }
 
     viewChanged = currentView() !== viewBeforeSubmit;
@@ -891,9 +980,16 @@ function clearSession(): void {
   state.lastMatchSig = "";
   state.lastMatchChangeAt = 0;
   state.drawerOpen = false;
+  state.openAgentPanel = false;
   state.uiFx.trickReveal = null;
   state.uiFx.pendingHandBanner = null;
   state.uiFx.scoreAnim = null;
+  state.uiFx.stakeAnim = null;
+  state.uiFx.callTransition = null;
+  state.uiFx.turnHandoffUntil = 0;
+  state.uiFx.lastMao11Key = "";
+  state.uiFx.lastMaoFerroKey = "";
+  state.uiFx.prevTrickResults = [];
   state.uiFx.announcement = null;
   state.uiFx.trucoCall = null;
   state.uiFx.confetti = null;
@@ -939,6 +1035,15 @@ function scheduleFxRefresh(): void {
   if (state.uiFx.scoreAnim && state.uiFx.scoreAnim.until <= now) {
     state.uiFx.scoreAnim = null;
   }
+  if (state.uiFx.stakeAnim && state.uiFx.stakeAnim.until <= now) {
+    state.uiFx.stakeAnim = null;
+  }
+  if (state.uiFx.callTransition && state.uiFx.callTransition.until <= now) {
+    state.uiFx.callTransition = null;
+  }
+  if (state.uiFx.turnHandoffUntil > 0 && state.uiFx.turnHandoffUntil <= now) {
+    state.uiFx.turnHandoffUntil = 0;
+  }
 
   if (state.uiFx.trucoCall && state.uiFx.trucoCall.until <= now) {
     state.uiFx.trucoCall = null;
@@ -956,6 +1061,9 @@ function scheduleFxRefresh(): void {
     state.uiFx.announcement?.until || 0,
     state.uiFx.confetti?.until || 0,
     state.uiFx.scoreAnim?.until || 0,
+    state.uiFx.stakeAnim?.until || 0,
+    state.uiFx.callTransition?.until || 0,
+    state.uiFx.turnHandoffUntil || 0,
   ].filter((time) => time > now);
 
   if (deadlines.length === 0) {
@@ -1033,6 +1141,7 @@ function render(): void {
     state.fxSig = nextFxSig;
   }
 
+  updateAgentStateScript();
   updatePerfTelemetry();
   syncRefreshLoop();
 }
@@ -1171,7 +1280,7 @@ function renderView(): string {
   }
 }
 
-function renderPlayerCountToggle(scope: "offline" | "online", selected: 2 | 4): string {
+function renderPlayerCountToggle(scope: "offline" | "online" | "agent-solo", selected: 2 | 4): string {
   return `
     <fieldset class="format-fieldset">
       <legend>${escapeHtml(t("setup_players"))}</legend>
@@ -1344,6 +1453,8 @@ function renderSetup(): string {
           </div>
         </div>
       </details>
+
+      ${renderAgentSetupCard(defaultName)}
     </section>
   `;
 }
@@ -1423,6 +1534,7 @@ function renderLobby(): string {
           </div>
         </div>
         ${invite ? renderInviteShareBox(invite) : ""}
+        ${invite ? renderAgentInvitePanel(invite) : ""}
         ${replacementInvite && replacementInvite !== invite ? renderInviteShareBox(replacementInvite, t("invite_replacement_banner")) : ""}
         <div class="telemetry-strip">
           ${renderMetric(t("connection_status"), statusLabel)}
@@ -1451,7 +1563,7 @@ function renderLobby(): string {
           </div>
           <pre class="event-feed" role="log" aria-live="polite">${escapeHtml(renderEventFeed())}</pre>
           <form class="chat-form" data-api-action="sendChat" data-form-id="sendChat">
-            <input name="message" type="text" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
+            <input name="message" type="text" maxlength="256" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
             <button class="secondary-button" type="submit"${busyAttr("sendChat")}>${buttonLabel("sendChat", t("lobby_chat_send"))}</button>
           </form>
         </article>
@@ -1545,6 +1657,8 @@ function renderGame(): string {
 
   const usScoreAnim = state.uiFx.scoreAnim && state.uiFx.scoreAnim.until > now && state.uiFx.scoreAnim.side === "us" ? state.uiFx.scoreAnim : null;
   const themScoreAnim = state.uiFx.scoreAnim && state.uiFx.scoreAnim.until > now && state.uiFx.scoreAnim.side === "them" ? state.uiFx.scoreAnim : null;
+  const stakeAnim = state.uiFx.stakeAnim && state.uiFx.stakeAnim.until > now ? state.uiFx.stakeAnim : null;
+  const turnHandoffActive = state.uiFx.turnHandoffUntil > now && (canPlay || canRespond);
 
   return `
     <section class="game-layout">
@@ -1552,6 +1666,7 @@ function renderGame(): string {
         <div class="topbar-left">
           <div class="topbar-brand">
             <span class="topbar-mode-pill">${escapeHtml(tableTitle)}</span>
+            ${state.agentMode ? `<span class="topbar-agent-pill">🤖 ${escapeHtml(t("agent_mode_badge"))}</span>` : ""}
             ${vira && vira.Rank ? `
               <div class="topbar-trump-pill" title="${escapeHtml(t("game_manilha_hint"))}: ${escapeHtml(t("game_manilha_detail"))}">
                 <span>${escapeHtml(t("game_vira"))}: <strong>${escapeHtml(vira.Rank)}${escapeHtml(suitSymbol(vira.Suit))}</strong></span>
@@ -1575,7 +1690,7 @@ function renderGame(): string {
           </div>
           <div class="score-center">
             <span class="score-round-tag">${escapeHtml(t("game_round"))} ${Math.min(match.CurrentHand.Round, 3)}/3 · ${escapeHtml(t("game_target"))}</span>
-            <strong class="score-stake-badge${pendingFor >= 0 ? " score-stake-pending" : ""}">${escapeHtml(stakeLabel)}</strong>
+            <strong class="score-stake-badge${pendingFor >= 0 ? " score-stake-pending" : ""}${stakeAnim?.kind === "raise" ? " score-stake-raised" : ""}${stakeAnim?.kind === "accepted" ? " score-stake-accepted" : ""}">${escapeHtml(stakeLabel)}</strong>
             <div class="trick-dots" aria-label="${escapeHtml(t("game_trick_track"))}">${renderTrickDots(match)}</div>
           </div>
           <div class="score-block score-block-foe${themScore >= 11 ? " score-block-matchpoint" : ""}${themScoreAnim ? " score-block-scored" : ""}" data-team="them">
@@ -1603,19 +1718,23 @@ function renderGame(): string {
       <div class="game-main-column">
         <article class="board-card">
           <div class="board-stage board-stage-${match.NumPlayers}${enterBoardClass}">
-            ${renderViraCorner(match)}
             ${renderPlayers(match, trickHoldActive)}
             ${renderLiveFeedTicker(match)}
             <div class="center-table">
               <div class="table-core">
-                ${renderCenterTableArena(match)}
+                <div class="table-core-body">
+                  ${renderCenterViraPedestal(match)}
+                  <div class="center-arena-stage">
+                    ${renderCenterTableArena(match)}
+                  </div>
+                </div>
               </div>
             </div>
             ${renderTrickPiles(match)}
           </div>
         </article>
 
-        <article class="surface-card action-dock${canPlay || canRespond ? " action-dock-turn" : ""}">
+        <article class="surface-card action-dock${canPlay || canRespond ? " action-dock-turn" : ""}${turnHandoffActive ? " turn-handoff-flash" : ""}">
           ${renderCallResponseBanner(match, localTeamId, canRespond, canRaise, bundle.ui.actions.can_accept, bundle.ui.actions.can_refuse, pendingFor, pendingTo)}
           <div class="action-dock-grid">
             <div class="hand-tray">
@@ -1666,20 +1785,20 @@ function renderCallResponseBanner(
   if (match.CurrentHand.MaoDeOnzePending) {
     if (canRespond && match.CurrentHand.MaoDeOnzeTeam === localTeamId) {
       return `
-        <div class="call-banner call-banner-urgent" role="region" aria-live="assertive">
+        <div class="call-banner call-banner-urgent call-banner-mao11" role="region" aria-live="assertive">
           <div class="call-banner-copy">
             <strong>⚡ ${escapeHtml(t("mao11_banner_title"))}</strong>
             <span>${escapeHtml(t("mao11_banner_sub"))}</span>
           </div>
           <div class="call-banner-actions">
-            ${canAccept ? `<form data-api-action="accept" data-form-id="accept"><button class="secondary-button call-btn-accept" type="submit" aria-keyshortcuts="a"${busyAttr("accept")}><kbd class="keycap">A</kbd> ${buttonLabel("accept", t("mao11_play_btn"))}</button></form>` : ""}
-            ${canRefuse ? `<form data-api-action="refuse" data-form-id="refuse"><button class="ghost-button danger call-btn-refuse" type="submit" aria-keyshortcuts="r c"${busyAttr("refuse")}><kbd class="keycap">R</kbd> ${buttonLabel("refuse", t("mao11_fold_btn"))}</button></form>` : ""}
+            ${canAccept ? `<form data-api-action="accept" data-form-id="accept"><button class="secondary-button call-btn-accept" data-agent-action="accept" type="submit" aria-keyshortcuts="a"${busyAttr("accept")}><kbd class="keycap">A</kbd> ${buttonLabel("accept", t("mao11_play_btn"))}</button></form>` : ""}
+            ${canRefuse ? `<form data-api-action="refuse" data-form-id="refuse"><button class="ghost-button danger call-btn-refuse" data-agent-action="refuse" type="submit" aria-keyshortcuts="r c"${busyAttr("refuse")}><kbd class="keycap">R</kbd> ${buttonLabel("refuse", t("mao11_fold_btn"))}</button></form>` : ""}
           </div>
         </div>
       `;
     }
     return `
-      <div class="call-banner call-banner-waiting" role="status" aria-live="polite">
+      <div class="call-banner call-banner-waiting call-banner-mao11" role="status" aria-live="polite">
         <div class="call-banner-copy">
           <strong>⏳ ${escapeHtml(t("mao11_waiting_title"))}</strong>
           <span>${escapeHtml(t("mao11_waiting_sub"))}</span>
@@ -1689,7 +1808,7 @@ function renderCallResponseBanner(
   }
   if (match.CurrentHand.IsMaoDeFerro && pendingFor < 0) {
     return `
-      <div class="call-banner call-banner-waiting" role="status" aria-live="polite">
+      <div class="call-banner call-banner-waiting call-banner-mao-ferro" role="status" aria-live="polite">
         <div class="call-banner-copy">
           <strong>🔥 ${escapeHtml(t("mao_ferro_banner_title"))}</strong>
           <span>${escapeHtml(t("mao_ferro_banner_sub"))}</span>
@@ -1712,15 +1831,15 @@ function renderCallResponseBanner(
     const nextLevel = nextStake(pendingTo);
     const canEscalate = canRaise && nextLevel > pendingTo;
     return `
-      <div class="call-banner call-banner-urgent" role="region" aria-live="assertive">
+      <div class="call-banner call-banner-urgent call-banner-enter" role="region" aria-live="assertive">
         <div class="call-banner-copy">
           <strong>🔥 ${escapeHtml(t("game_call_banner_title", requesterName, callName.toUpperCase()))}</strong>
           <span>${escapeHtml(t("game_call_banner_sub", pendingTo, currentStake, currentStake > 1 ? "s" : ""))}</span>
         </div>
         <div class="call-banner-actions">
-          ${canAccept ? `<form data-api-action="accept" data-form-id="accept"><button class="secondary-button call-btn-accept" type="submit" aria-keyshortcuts="a"${busyAttr("accept")}><kbd class="keycap">A</kbd> ${buttonLabel("accept", t("game_accept_btn", pendingTo))}</button></form>` : ""}
-          ${canEscalate ? `<form data-api-action="truco" data-form-id="raise"><button class="primary-button call-btn-raise" type="submit" aria-keyshortcuts="t s"${busyAttr("raise")}><kbd class="keycap">T</kbd> ${buttonLabel("raise", t("game_ask_raise_btn", raiseLabel(nextLevel), nextLevel))}</button></form>` : ""}
-          ${canRefuse ? `<form data-api-action="refuse" data-form-id="refuse"><button class="ghost-button danger call-btn-refuse" type="submit" aria-keyshortcuts="r c"${busyAttr("refuse")}><kbd class="keycap">R</kbd> ${buttonLabel("refuse", t("game_refuse_btn", currentStake))}</button></form>` : ""}
+          ${canAccept ? `<form data-api-action="accept" data-form-id="accept"><button class="secondary-button call-btn-accept" data-agent-action="accept" type="submit" aria-keyshortcuts="a"${busyAttr("accept")}><kbd class="keycap">A</kbd> ${buttonLabel("accept", t("game_accept_btn", pendingTo))}</button></form>` : ""}
+          ${canEscalate ? `<form data-api-action="truco" data-form-id="raise"><button class="primary-button call-btn-raise" data-agent-action="truco" type="submit" aria-keyshortcuts="t s"${busyAttr("raise")}><kbd class="keycap">T</kbd> ${buttonLabel("raise", t("game_ask_raise_btn", raiseLabel(nextLevel), nextLevel))}</button></form>` : ""}
+          ${canRefuse ? `<form data-api-action="refuse" data-form-id="refuse"><button class="ghost-button danger call-btn-refuse" data-agent-action="refuse" type="submit" aria-keyshortcuts="r c"${busyAttr("refuse")}><kbd class="keycap">R</kbd> ${buttonLabel("refuse", t("game_refuse_btn", currentStake))}</button></form>` : ""}
         </div>
       </div>
     `;
@@ -1728,7 +1847,7 @@ function renderCallResponseBanner(
 
   const responderName = playerName(match, match.TurnPlayer);
   return `
-    <div class="call-banner call-banner-waiting" role="status" aria-live="polite">
+    <div class="call-banner call-banner-waiting call-banner-enter" role="status" aria-live="polite">
       <div class="call-banner-copy">
         <strong>⏳ ${escapeHtml(t("game_call_waiting_title", callName.toUpperCase()))}</strong>
         <span>${escapeHtml(t("game_call_waiting_sub", responderName, pendingTo))}</span>
@@ -1772,7 +1891,7 @@ function renderGameSideDrawer(bundle: SnapshotBundle, match: MatchSnapshot): str
         <pre class="event-feed compact" role="log" aria-live="polite">${escapeHtml(renderEventFeed(match.Logs.slice(-10)))}</pre>
         ${isOnlineMode() ? `
           <form class="chat-form" data-api-action="sendChat" data-form-id="sendChat">
-            <input name="message" type="text" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
+            <input name="message" type="text" maxlength="256" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
             <button class="secondary-button" type="submit"${busyAttr("sendChat")}>${buttonLabel("sendChat", t("lobby_chat_send"))}</button>
           </form>
         ` : ""}
@@ -1988,7 +2107,8 @@ function renderMatchRoadTo12(
         filled && isMatchPoint ? "score-bean-gold" : "",
         isNew ? "score-bean-new" : "",
       ].filter(Boolean).join(" ");
-      const delayStyle = isNew ? ` style="--bean-delay:${(idx - anim.from) * 140}ms"` : "";
+      const delayMs = isNew ? Math.min((idx - anim.from) * 40, 240) : 0;
+      const delayStyle = isNew ? ` style="--bean-delay:${delayMs}ms"` : "";
       return `<span class="${cls}"${delayStyle}></span>`;
     }).join("");
     return `<span class="score-bean-group">${pips}</span>`;
@@ -2004,8 +2124,10 @@ function renderMatchRoadTo12(
 
 function renderTrickDots(match: MatchSnapshot): string {
   const localTeamId = localTeam(match);
+  const prevResults = state.uiFx.prevTrickResults;
   return Array.from({ length: 3 }, (_, index) => {
     const result = match.CurrentHand.TrickResults[index];
+    const isNewDot = result !== undefined && prevResults[index] === undefined;
     let label = t("game_trick_pending");
     let className = "trick-dot";
     if (result === -1) {
@@ -2015,11 +2137,14 @@ function renderTrickDots(match: MatchSnapshot): string {
       label = result === localTeamId ? t("team_us") : t("team_them");
       className += result === localTeamId ? " trick-dot-us" : " trick-dot-them";
     }
+    if (isNewDot) {
+      className += " trick-dot-new";
+    }
     return `<span class="${className}" title="${escapeHtml(t("game_trick_label", index + 1))} · ${escapeHtml(label)}"></span>`;
   }).join("");
 }
 
-function renderViraCorner(match: MatchSnapshot): string {
+function renderCenterViraPedestal(match: MatchSnapshot): string {
   const vira = match.CurrentHand.Vira;
   if (!vira || !vira.Rank) {
     return "";
@@ -2033,7 +2158,7 @@ function renderViraCorner(match: MatchSnapshot): string {
   const revealClass = isNewVira ? " vira-card-reveal" : "";
   const shimmerClass = isNewVira ? " vira-shimmer" : "";
   return `
-    <div class="table-vira-corner${shimmerClass}">
+    <div class="center-vira-pedestal${shimmerClass}">
       <span class="table-vira-label">${escapeHtml(t("game_vira"))}</span>
       <div class="vira-deck-stack">
         <span class="card-back small vira-deck-back" aria-hidden="true"></span>
@@ -2082,7 +2207,7 @@ function renderPlayableCard(
   canFaceDown: boolean,
   manilhaRank: string,
 ): string {
-  const key = handCardKey(match, card);
+  const key = handCardKey(match, card, index);
   const shouldDealIn = consumeCardAnimationKey(key);
   const isHiddenOwnCard = !card.Rank || match.CurrentHand.IsMaoDeFerro === true;
   const isManilha = !isHiddenOwnCard && manilhaRank !== "" && card.Rank === manilhaRank;
@@ -2112,11 +2237,11 @@ function renderPlayableCard(
     <div class="${classes}" ${style}>
       <form data-api-action="play" data-form-id="play-${index}">
         <input type="hidden" name="cardIndex" value="${index}">
-        <button class="card-button" type="submit" aria-label="${escapeHtml(`${t("game_play")} ${displayLabel}`)}"${busyAttr(`play-${index}`)}>${cardFace}</button>
+        <button class="card-button" data-agent-action="play" data-card-index="${index}" type="submit" aria-label="${escapeHtml(`${t("game_play")} ${displayLabel}`)}"${busyAttr(`play-${index}`)}>${cardFace}</button>
       </form>
       <div class="play-card-actions">
         ${canFaceDown
-          ? `<form data-api-action="play" data-form-id="play-down-${index}"><input type="hidden" name="cardIndex" value="${index}"><input type="hidden" name="faceDown" value="true"><button class="face-down-pill-btn" type="submit" aria-label="${escapeHtml(`${t("game_face_down")} ${displayLabel}`)}"${busyAttr(`play-down-${index}`)}>${buttonLabel(`play-down-${index}`, t("game_face_down"))}</button></form>`
+          ? `<form data-api-action="play" data-form-id="play-down-${index}"><input type="hidden" name="cardIndex" value="${index}"><input type="hidden" name="faceDown" value="true"><button class="face-down-pill-btn" data-agent-action="play-down" data-card-index="${index}" type="submit" aria-label="${escapeHtml(`${t("game_face_down")} ${displayLabel}`)}"${busyAttr(`play-down-${index}`)}>${buttonLabel(`play-down-${index}`, t("game_face_down"))}</button></form>`
           : `<span class="card-caption">${escapeHtml(displayLabel)}</span>`}
       </div>
     </div>
@@ -2125,7 +2250,7 @@ function renderPlayableCard(
 
 function renderTurnControls(canRaise: boolean, matchFinished: boolean, currentStake: number, isAtEleven = false): string {
   if (matchFinished) {
-    return `<form data-api-action="reset" data-form-id="reset"><button class="primary-button" type="submit"${busyAttr("reset")}>${buttonLabel("reset", t("game_play_again"))}</button></form>`;
+    return `<form data-api-action="reset" data-form-id="reset"><button class="primary-button" data-agent-action="reset" type="submit"${busyAttr("reset")}>${buttonLabel("reset", t("game_play_again"))}</button></form>`;
   }
 
   if (!canRaise) {
@@ -2138,7 +2263,7 @@ function renderTurnControls(canRaise: boolean, matchFinished: boolean, currentSt
   return `
     <div class="control-group">
       <form data-api-action="truco" data-form-id="truco">
-        <button class="primary-button truco-call-button" type="submit" aria-keyshortcuts="t"${titleAttr}${busyAttr("truco")}>🔥 <kbd class="keycap">T</kbd> ${buttonLabel("truco", label)}</button>
+        <button class="primary-button truco-call-button" data-agent-action="truco" type="submit" aria-keyshortcuts="t"${titleAttr}${busyAttr("truco")}>🔥 <kbd class="keycap">T</kbd> ${buttonLabel("truco", label)}</button>
       </form>
     </div>
   `;
@@ -2502,6 +2627,9 @@ function computeViewSignature(): string {
     conn?.status || "",
     trickHoldActive ? state.uiFx.trickReveal?.seq : 0,
     state.uiFx.scoreAnim && state.uiFx.scoreAnim.until > now ? state.uiFx.scoreAnim.id : 0,
+    state.uiFx.stakeAnim && state.uiFx.stakeAnim.until > now ? state.uiFx.stakeAnim.id : 0,
+    state.uiFx.callTransition && state.uiFx.callTransition.until > now ? state.uiFx.callTransition.id : 0,
+    state.uiFx.turnHandoffUntil > now ? 1 : 0,
     state.events.length,
     state.error,
     state.busyForm,
@@ -2509,6 +2637,9 @@ function computeViewSignature(): string {
     state.initialized ? 1 : 0,
     state.drawerOpen ? 1 : 0,
     state.onlineTab,
+    state.agentTab,
+    state.agentMode ? 1 : 0,
+    state.openAgentPanel ? 1 : 0,
     state.pendingInvite,
   ].join("##");
 }
@@ -2547,18 +2678,45 @@ function updateVisualFx(
   newEvents: RuntimeEvent[],
 ): void {
   if (newEvents.some((event) => isIntenseEvent(event))) {
-    triggerShake(420);
-    triggerPulse(480);
+    triggerShake(300);
+    triggerPulse(320);
   }
 
   if (!nextMatch) {
     return;
   }
 
+  const now = Date.now();
   const nextRound = nextMatch.CurrentHand.RoundCards || [];
   const previousRound = previousMatch?.CurrentHand.RoundCards || [];
   if (nextRound.length > previousRound.length) {
-    triggerPulse(340);
+    triggerPulse(280);
+  }
+
+  const mao11Key = nextMatch.CurrentHand.MaoDeOnzePending
+    ? `${handIdentity(nextMatch)}:${nextMatch.CurrentHand.MaoDeOnzeTeam}`
+    : "";
+  if (mao11Key && mao11Key !== state.uiFx.lastMao11Key) {
+    state.uiFx.lastMao11Key = mao11Key;
+    fxSeq++;
+    state.uiFx.callTransition = { id: fxSeq, kind: "mao11", until: now + 380 };
+    const isUs = nextMatch.CurrentHand.MaoDeOnzeTeam === localTeam(nextMatch);
+    showAnnouncement(
+      t("banner_mao11_title"),
+      isUs ? t("banner_mao11_sub_us") : t("banner_mao11_sub_them"),
+      "mao11",
+      1400,
+    );
+    triggerPulse(320);
+  }
+
+  const maoFerroKey = nextMatch.CurrentHand.IsMaoDeFerro ? handIdentity(nextMatch) : "";
+  if (maoFerroKey && maoFerroKey !== state.uiFx.lastMaoFerroKey) {
+    state.uiFx.lastMaoFerroKey = maoFerroKey;
+    fxSeq++;
+    state.uiFx.callTransition = { id: fxSeq, kind: "mao_ferro", until: now + 380 };
+    showAnnouncement(t("banner_mao_ferro_title"), t("banner_mao_ferro_sub"), "mao-ferro", 1500);
+    triggerShake(300);
   }
 
   if (nextMatch.PendingRaiseFor >= 0) {
@@ -2571,12 +2729,20 @@ function updateVisualFx(
         ? playerName(nextMatch, nextMatch.CurrentHand.RaiseRequester)
         : "";
       showTrucoCallFlash(raiseLabel(pendingTo), requester);
+      fxSeq++;
+      state.uiFx.stakeAnim = { id: fxSeq, kind: "raise", until: now + 380 };
+      state.uiFx.callTransition = { id: fxSeq, kind: "truco", until: now + 380 };
       state.uiFx.lastRaiseSignal = signal;
     }
   }
 
   if (!previousMatch) {
+    state.uiFx.prevTrickResults = [...nextMatch.CurrentHand.TrickResults];
     return;
+  }
+
+  if (previousMatch.TurnPlayer !== nextMatch.CurrentPlayerIdx && nextMatch.TurnPlayer === nextMatch.CurrentPlayerIdx && !nextMatch.MatchFinished) {
+    state.uiFx.turnHandoffUntil = now + 340;
   }
 
   const localTeamId = localTeam(nextMatch);
@@ -2585,6 +2751,24 @@ function updateVisualFx(
   const themDelta = teamScore(nextMatch, opponentTeamId) - teamScore(previousMatch, opponentTeamId);
   const handScored = usDelta > 0 || themDelta > 0;
   const trickResolved = nextMatch.LastTrickSeq > previousMatch.LastTrickSeq && nextMatch.LastTrickCards.length > 0;
+
+  if (
+    previousMatch.PendingRaiseFor >= 0
+    && nextMatch.PendingRaiseFor < 0
+    && !handScored
+    && nextMatch.CurrentHand.Stake > previousMatch.CurrentHand.Stake
+  ) {
+    fxSeq++;
+    state.uiFx.stakeAnim = { id: fxSeq, kind: "accepted", until: now + 380 };
+    state.uiFx.callTransition = { id: fxSeq, kind: "accepted", until: now + 380 };
+    showAnnouncement(
+      t("banner_truco_accepted", nextMatch.CurrentHand.Stake),
+      t("banner_truco_accepted_sub", nextMatch.CurrentHand.Stake),
+      "accepted",
+      1250,
+    );
+    triggerPulse(320);
+  }
 
   if (trickResolved) {
     const holdMatch = handScored ? buildTrickHoldSnapshot(previousMatch, nextMatch) : null;
@@ -2596,7 +2780,7 @@ function updateVisualFx(
       tie: nextMatch.LastTrickTie,
       round: nextMatch.LastTrickRound,
       manilha: previousMatch.CurrentHand.Manilha,
-      until: Date.now() + 1500,
+      until: now + 380,
       holdMatch,
     };
 
@@ -2611,36 +2795,44 @@ function updateVisualFx(
         title: usDelta > 0 ? t("banner_hand_us", usDelta) : t("banner_hand_them", themDelta),
         sub,
         kind: usDelta > 0 ? "hand-us" : "hand-them",
-        durationMs: 2800,
-        confettiMs: nextMatch.MatchFinished ? 3200 : usDelta > 0 ? 1600 : 0,
+        durationMs: 2200,
+        confettiMs: nextMatch.MatchFinished ? 2600 : usDelta > 0 ? 1300 : 0,
         scoreAnim,
       };
     } else {
       const trickTitle = nextMatch.LastTrickTie
         ? t("trick_tie", nextMatch.LastTrickRound)
         : t("trick_win", playerName(nextMatch, nextMatch.LastTrickWinner), nextMatch.LastTrickRound);
-      showAnnouncement(trickTitle, "", nextMatch.LastTrickTie ? "tie" : "trick", 1500);
+      showAnnouncement(trickTitle, "", nextMatch.LastTrickTie ? "tie" : "trick", 1200);
     }
+    state.uiFx.prevTrickResults = [...nextMatch.CurrentHand.TrickResults];
     return;
   }
 
   if (handScored) {
-    // Hand ended without a trick resolution (someone folded to Truco)
-    const sub = nextMatch.MatchFinished
+    // Hand ended without a trick resolution (someone folded to Truco or Mao de 11)
+    const foldedCall = previousMatch.PendingRaiseFor >= 0 || previousMatch.CurrentHand.MaoDeOnzePending;
+    const winnerDelta = usDelta > 0 ? usDelta : themDelta;
+    const newHandSub = nextMatch.MatchFinished
       ? ""
       : t("banner_new_hand", cardLabel(nextMatch.CurrentHand.Vira), nextMatch.CurrentHand.Manilha || "-");
+    const sub = foldedCall
+      ? [t("banner_fold_sub", winnerDelta), newHandSub].filter(Boolean).join(" · ")
+      : newHandSub;
     if (usDelta > 0) {
       triggerScoreAnim("us", teamScore(previousMatch, localTeamId), teamScore(nextMatch, localTeamId), usDelta);
-      showAnnouncement(t("banner_hand_us", usDelta), sub, "hand-us", 2800);
-      triggerConfetti(nextMatch.MatchFinished ? 3200 : 1600, nextMatch.MatchFinished ? 2 : 1);
+      showAnnouncement(t("banner_hand_us", usDelta), sub, "hand-us", 2200);
+      triggerConfetti(nextMatch.MatchFinished ? 2600 : 1300, nextMatch.MatchFinished ? 2 : 1);
     } else {
       triggerScoreAnim("them", teamScore(previousMatch, opponentTeamId), teamScore(nextMatch, opponentTeamId), themDelta);
-      showAnnouncement(t("banner_hand_them", themDelta), sub, "hand-them", 2800);
+      showAnnouncement(t("banner_hand_them", themDelta), sub, "hand-them", 2200);
     }
   } else if (!previousMatch.MatchFinished && nextMatch.MatchFinished) {
-    triggerConfetti(3200, 2);
-    triggerShake(480);
+    triggerConfetti(2600, 2);
+    triggerShake(300);
   }
+
+  state.uiFx.prevTrickResults = [...nextMatch.CurrentHand.TrickResults];
 }
 
 function buildTrickHoldSnapshot(previousMatch: MatchSnapshot, nextMatch: MatchSnapshot): MatchSnapshot {
@@ -2754,10 +2946,10 @@ function showTrucoCallFlash(callLabel: string, requesterName: string): void {
     id: fxSeq,
     text: `${callLabel.toUpperCase()}!`,
     sub: requesterName ? t("game_call_banner_title", requesterName, callLabel) : "",
-    until: Date.now() + 1450,
+    until: Date.now() + 1100,
   };
-  triggerShake(380);
-  triggerPulse(520);
+  triggerShake(300);
+  triggerPulse(320);
 }
 
 function showAnnouncement(title: string, sub: string, kind: string, durationMs: number): void {
@@ -2922,8 +3114,8 @@ function handIdentity(match: MatchSnapshot): string {
   return `${match.MatchPoints["0"] || 0}:${match.MatchPoints["1"] || 0}:${match.CurrentHand.Vira.Rank}:${match.CurrentHand.Vira.Suit}`;
 }
 
-function handCardKey(match: MatchSnapshot, card: Card): string {
-  return `deal:${handIdentity(match)}:${card.Rank}:${card.Suit}`;
+function handCardKey(match: MatchSnapshot, card: Card, index = 0): string {
+  return `deal:${handIdentity(match)}:${index}:${card.Rank}:${card.Suit}`;
 }
 
 function roundCardKey(match: MatchSnapshot, played: PlayedCard, index: number): string {
@@ -3059,4 +3251,397 @@ function escapeHtml(value: string): string {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+function extractAgentParamsFromLocation(): {
+  agentMode: boolean;
+  autojoin: boolean;
+  autostart: "" | "offline";
+  name: string;
+  role: "auto" | "partner" | "opponent";
+  players: 2 | 4;
+} {
+  const params = new URLSearchParams(window.location.search);
+  const roleRaw = (params.get("role") || "").trim();
+  const role = roleRaw === "partner" || roleRaw === "opponent" ? roleRaw : "auto";
+  const players = params.get("players") === "4" ? 4 : 2;
+  const autostart = params.get("autostart") === "offline" ? "offline" : "";
+  return {
+    agentMode: params.get("agent") === "1" || params.get("autojoin") === "1" || autostart === "offline",
+    autojoin: params.get("autojoin") === "1",
+    autostart,
+    name: (params.get("name") || "").trim(),
+    role,
+    players,
+  };
+}
+
+function buildAgentShareUrl(opts: {
+  mode: "online" | "solo";
+  inviteKey?: string;
+  agentName: string;
+  role: string;
+  players?: 2 | 4;
+}): string {
+  const url = new URL(window.location.href);
+  url.search = "";
+  url.hash = "";
+  url.searchParams.set("agent", "1");
+  const cleanName = (opts.agentName || "LLM-Agent").trim() || "LLM-Agent";
+  url.searchParams.set("name", cleanName);
+  if (opts.mode === "online" && opts.inviteKey) {
+    url.searchParams.set("autojoin", "1");
+    url.searchParams.set("convite", opts.inviteKey);
+    url.searchParams.set("role", opts.role || "opponent");
+  } else {
+    url.searchParams.set("autostart", "offline");
+    url.searchParams.set("players", String(opts.players === 4 ? 4 : 2));
+  }
+  return url.toString();
+}
+
+function buildAgentPrompt(opts: {
+  mode: "online" | "solo";
+  inviteKey?: string;
+  agentName: string;
+  role: "auto" | "partner" | "opponent";
+  players?: 2 | 4;
+}): string {
+  const cleanName = (opts.agentName || "LLM-Agent").trim() || "LLM-Agent";
+  const agentUrl = buildAgentShareUrl(opts);
+  const origin = window.location.origin;
+
+  if (state.locale === "en-US") {
+    const modeLine = opts.mode === "online" && opts.inviteKey
+      ? `Online table invite key: ${opts.inviteKey} (role: ${opts.role})`
+      : `Solo match vs CPU (${opts.players === 4 ? "4 players / teams" : "2 players / 1v1"})`;
+    const httpJoinStep = opts.mode === "online" && opts.inviteKey
+      ? `2. Join table: POST ${origin}/api/joinOnline with header X-Session-ID and body {"key":"${opts.inviteKey}","name":"${cleanName}","role":"${opts.role}"}`
+      : `2. Start match: POST ${origin}/api/startGame with header X-Session-ID and body {"name":"${cleanName}","numPlayers":${opts.players === 4 ? 4 : 2}}`;
+
+    return [
+      `You are playing Truco Paulista as "${cleanName}".`,
+      modeLine,
+      "",
+      `Direct Agent Link (auto-connects):`,
+      agentUrl,
+      "",
+      "HOW TO PLAY (choose Option A if you control a browser, or Option B if you call HTTP):",
+      "",
+      "Option A — Browser / Computer-Use:",
+      "1. Open the Direct Agent Link above (you will join/start automatically).",
+      '2. Read structured game state from <script id="truco-agent-state" type="application/json"> or window.__TRUCO_AGENT__.getState().',
+      "3. Act only when actions.can_play_card or actions.must_respond is true, by calling window.__TRUCO_AGENT__ (.play(idx, faceDown), .truco(), .accept(), .refuse(), .sendChat(msg)) or clicking [data-agent-action] buttons.",
+      "",
+      "Option B — Direct HTTP API:",
+      `1. POST ${origin}/api/createSession -> read sessionId.`,
+      httpJoinStep,
+      `3. Poll state: POST ${origin}/api/pollEvents (X-Session-ID). Read bundle.match and bundle.ui.actions.`,
+      `4. Play card: POST ${origin}/api/play {"cardIndex":0,"faceDown":false} (faceDown only valid from trick 2+, never in Iron Hand).`,
+      `5. Truco / respond: POST ${origin}/api/truco | /api/accept | /api/refuse.`,
+      `6. Table chat (optional, short, no links): POST ${origin}/api/sendChat {"message":"..."}.`,
+      "",
+      "TRUCO PAULISTA RULES:",
+      "- Goal: first team to 12 points wins. Best of 3 tricks per hand.",
+      "- Manilha (trump) rank = next rank after Vira in cycle: 4 -> 5 -> 6 -> 7 -> Q -> J -> K -> A -> 2 -> 3 -> 4.",
+      "- Manilha suits: Clubs (Paus/Zap) > Hearts (Copas) > Spades (Espadas) > Diamonds (Ouros).",
+      "- Regular card order: 3 > 2 > A > K > J > Q > 7 > 6 > 5 > 4.",
+      "- At 11 points (Hand of 11), calling Truco causes instant defeat. At 11x11 (Iron Hand), cards are hidden.",
+      "- Never reveal your own cards in chat. Play strategically and decisively until MatchFinished is true.",
+    ].join("\n");
+  }
+
+  const modeLine = opts.mode === "online" && opts.inviteKey
+    ? `Mesa online · Convite: ${opts.inviteKey} (papel: ${opts.role})`
+    : `Partida solo contra CPU (${opts.players === 4 ? "4 jogadores / duplas" : "2 jogadores / 1x1"})`;
+  const httpJoinStep = opts.mode === "online" && opts.inviteKey
+    ? `2. Entrar na mesa: POST ${origin}/api/joinOnline com header X-Session-ID e JSON {"key":"${opts.inviteKey}","name":"${cleanName}","role":"${opts.role}"}`
+    : `2. Iniciar partida: POST ${origin}/api/startGame com header X-Session-ID e JSON {"name":"${cleanName}","numPlayers":${opts.players === 4 ? 4 : 2}}`;
+
+  return [
+    `Você vai jogar Truco Paulista como "${cleanName}".`,
+    modeLine,
+    "",
+    "Link Direto do Agente (entra automaticamente):",
+    agentUrl,
+    "",
+    "COMO JOGAR (use a Opção A se estiver controlando um navegador, ou a Opção B via HTTP API):",
+    "",
+    "Opção A — Browser / Computer-Use:",
+    "1. Abra o Link Direto do Agente acima (a entrada/início acontece automaticamente).",
+    '2. Leia o estado estruturado em <script id="truco-agent-state" type="application/json"> ou window.__TRUCO_AGENT__.getState().',
+    "3. Só aja quando actions.can_play_card ou actions.must_respond for true, usando window.__TRUCO_AGENT__ (.play(idx, faceDown), .truco(), .accept(), .refuse(), .sendChat(msg)) ou clicando nos botões [data-agent-action].",
+    "",
+    "Opção B — HTTP API Direta:",
+    `1. POST ${origin}/api/createSession -> guarde sessionId.`,
+    httpJoinStep,
+    `3. Sincronize o estado: POST ${origin}/api/pollEvents (header X-Session-ID). Leia bundle.match e bundle.ui.actions.`,
+    `4. Jogar carta: POST ${origin}/api/play {"cardIndex":0,"faceDown":false} (carta virada só a partir da 2ª vaza e nunca na Mão de Ferro).`,
+    `5. Apostas: POST ${origin}/api/truco | /api/accept | /api/refuse.`,
+    `6. Chat da mesa (opcional, curto e sem links): POST ${origin}/api/sendChat {"message":"..."}.`,
+    "",
+    "REGRAS DO TRUCO PAULISTA:",
+    "- Vence quem fizer 12 tentos primeiro; cada mão é melhor de 3 vazas.",
+    "- Manilha = carta seguinte ao Vira no ciclo: 4 -> 5 -> 6 -> 7 -> Q -> J -> K -> A -> 2 -> 3 -> 4.",
+    "- Naipes da manilha: ♣ Paus (Zap) > ♥ Copas > ♠ Espadas > ♦ Ouros.",
+    "- Ordem das cartas comuns: 3 > 2 > A > K > J > Q > 7 > 6 > 5 > 4.",
+    "- Na Mão de 11, pedir Truco causa derrota imediata. Na Mão de Ferro (11x11), as cartas ficam ocultas.",
+    "- Nunca revele suas cartas no chat. Jogue até MatchFinished === true.",
+  ].join("\n");
+}
+
+function renderAgentSetupCard(defaultName: string): string {
+  const isSolo = state.agentTab === "solo";
+  const soloUrl = buildAgentShareUrl({
+    mode: "solo",
+    agentName: state.agentName,
+    role: state.agentRole,
+    players: state.agentSoloPlayers,
+  });
+  const soloPrompt = buildAgentPrompt({
+    mode: "solo",
+    agentName: state.agentName,
+    role: state.agentRole,
+    players: state.agentSoloPlayers,
+  });
+
+  return `
+    <article class="surface-card form-card agent-form-card">
+      <div class="card-head">
+        <div>
+          <span class="section-pill section-pill-agent">${escapeHtml(t("setup_mode_agent"))}</span>
+          <h2>🤖 ${escapeHtml(t("setup_agent_title"))}</h2>
+          <p>${escapeHtml(t("setup_agent_note"))}</p>
+        </div>
+        <strong class="form-emphasis">${escapeHtml(t("setup_agent_caption"))}</strong>
+      </div>
+
+      <div class="online-tabs" role="tablist" aria-label="${escapeHtml(t("setup_agent_title"))}">
+        <button type="button" role="tab" aria-selected="${!isSolo ? "true" : "false"}" class="online-tab-btn${!isSolo ? " is-active" : ""}" data-agent-tab="online">
+          ${escapeHtml(t("agent_tab_online"))}
+        </button>
+        <button type="button" role="tab" aria-selected="${isSolo ? "true" : "false"}" class="online-tab-btn${isSolo ? " is-active" : ""}" data-agent-tab="solo">
+          ${escapeHtml(t("agent_tab_solo"))}
+        </button>
+      </div>
+
+      <div class="agent-config-grid">
+        <label>
+          <span>${escapeHtml(t("agent_name_label"))}</span>
+          <input type="text" maxlength="24" value="${escapeHtml(state.agentName)}" placeholder="${escapeHtml(t("agent_name_placeholder"))}" data-agent-name="true" autocomplete="off">
+        </label>
+        ${!isSolo ? `
+          <label>
+            <span>${escapeHtml(t("agent_role_label"))}</span>
+            <select data-agent-role="true">
+              <option value="opponent"${state.agentRole === "opponent" ? " selected" : ""}>${escapeHtml(t("role_opponent"))}</option>
+              <option value="partner"${state.agentRole === "partner" ? " selected" : ""}>${escapeHtml(t("role_partner"))}</option>
+              <option value="auto"${state.agentRole === "auto" ? " selected" : ""}>${escapeHtml(t("role_auto"))}</option>
+            </select>
+          </label>
+        ` : ""}
+      </div>
+
+      ${!isSolo ? `
+        <form class="mode-form mode-form-clean" data-api-action="startOnlineHost" data-form-id="startAgentHost">
+          <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
+          <input type="hidden" name="relay_url" value="${escapeHtml(state.relayURL)}">
+          ${renderPlayerCountToggle("online", state.onlinePlayers)}
+          <button class="primary-button setup-cta" type="submit"${busyAttr("startAgentHost")}>
+            🤖 ${buttonLabel("startAgentHost", t("agent_create_host_btn"))}
+          </button>
+        </form>
+      ` : `
+        <div class="agent-solo-box">
+          ${renderPlayerCountToggle("agent-solo", state.agentSoloPlayers)}
+          <div class="invite-share-actions">
+            <button type="button" class="secondary-button strong" data-agent-copy-link="true" data-copy-text="${escapeHtml(soloUrl)}" data-copy-done="${escapeHtml(t("agent_link_copied"))}">
+              ${escapeHtml(t("agent_copy_link"))}
+            </button>
+            <button type="button" class="primary-button" data-agent-copy-prompt="true" data-copy-text="${escapeHtml(soloPrompt)}" data-copy-done="${escapeHtml(t("agent_prompt_copied"))}">
+              ${escapeHtml(t("agent_copy_prompt"))}
+            </button>
+          </div>
+          <code class="invite-code" data-agent-share-link="true" data-copy-text="${escapeHtml(soloUrl)}" data-copy-done="${escapeHtml(t("agent_link_copied"))}" role="button" tabindex="0">${escapeHtml(soloUrl)}</code>
+          <label class="agent-prompt-field">
+            <span>${escapeHtml(t("agent_prompt_label"))}</span>
+            <textarea class="agent-prompt-textarea" rows="6" readonly data-agent-prompt-preview="true">${escapeHtml(soloPrompt)}</textarea>
+          </label>
+        </div>
+      `}
+    </article>
+  `;
+}
+
+function renderAgentInvitePanel(inviteKey: string): string {
+  const agentUrl = buildAgentShareUrl({
+    mode: "online",
+    inviteKey,
+    agentName: state.agentName,
+    role: state.agentRole,
+  });
+  const promptText = buildAgentPrompt({
+    mode: "online",
+    inviteKey,
+    agentName: state.agentName,
+    role: state.agentRole,
+  });
+  return `
+    <details class="agent-invite-panel" data-details-key="agent-invite" data-agent-invite-key="${escapeHtml(inviteKey)}"${state.openAgentPanel ? " open" : ""}>
+      <summary class="agent-invite-summary">🤖 ${escapeHtml(t("agent_panel_title"))}</summary>
+      <div class="agent-invite-body">
+        <p class="supporting-copy">${escapeHtml(t("agent_panel_hint"))}</p>
+        <div class="agent-config-grid">
+          <label>
+            <span>${escapeHtml(t("agent_name_label"))}</span>
+            <input type="text" maxlength="24" value="${escapeHtml(state.agentName)}" placeholder="${escapeHtml(t("agent_name_placeholder"))}" data-agent-name="true" autocomplete="off">
+          </label>
+          <label>
+            <span>${escapeHtml(t("agent_role_label"))}</span>
+            <select data-agent-role="true">
+              <option value="opponent"${state.agentRole === "opponent" ? " selected" : ""}>${escapeHtml(t("role_opponent"))}</option>
+              <option value="partner"${state.agentRole === "partner" ? " selected" : ""}>${escapeHtml(t("role_partner"))}</option>
+              <option value="auto"${state.agentRole === "auto" ? " selected" : ""}>${escapeHtml(t("role_auto"))}</option>
+            </select>
+          </label>
+        </div>
+        <div class="invite-share-actions">
+          <button type="button" class="secondary-button strong" data-agent-copy-link="true" data-copy-text="${escapeHtml(agentUrl)}" data-copy-done="${escapeHtml(t("agent_link_copied"))}">
+            ${escapeHtml(t("agent_copy_link"))}
+          </button>
+          <button type="button" class="primary-button" data-agent-copy-prompt="true" data-copy-text="${escapeHtml(promptText)}" data-copy-done="${escapeHtml(t("agent_prompt_copied"))}">
+            ${escapeHtml(t("agent_copy_prompt"))}
+          </button>
+        </div>
+        <code class="invite-code" data-agent-share-link="true" data-copy-text="${escapeHtml(agentUrl)}" data-copy-done="${escapeHtml(t("agent_link_copied"))}" role="button" tabindex="0">${escapeHtml(agentUrl)}</code>
+        <label class="agent-prompt-field">
+          <span>${escapeHtml(t("agent_prompt_label"))}</span>
+          <textarea class="agent-prompt-textarea" rows="7" readonly data-agent-prompt-preview="true">${escapeHtml(promptText)}</textarea>
+        </label>
+      </div>
+    </details>
+  `;
+}
+
+function syncAgentOutputs(): void {
+  const lobbyInvite = state.bundle?.lobby?.invite_key || "";
+  const panel = root.querySelector<HTMLElement>("[data-agent-invite-key]");
+  const inviteKey = panel?.dataset.agentInviteKey || lobbyInvite;
+  const mode: "online" | "solo" = inviteKey ? "online" : "solo";
+  const agentUrl = buildAgentShareUrl({
+    mode,
+    inviteKey: inviteKey || undefined,
+    agentName: state.agentName,
+    role: state.agentRole,
+    players: state.agentSoloPlayers,
+  });
+  const promptText = buildAgentPrompt({
+    mode,
+    inviteKey: inviteKey || undefined,
+    agentName: state.agentName,
+    role: state.agentRole,
+    players: state.agentSoloPlayers,
+  });
+
+  for (const el of root.querySelectorAll<HTMLElement>("[data-agent-share-link]")) {
+    el.textContent = agentUrl;
+    el.dataset.copyText = agentUrl;
+  }
+  for (const btn of root.querySelectorAll<HTMLElement>("[data-agent-copy-link]")) {
+    btn.dataset.copyText = agentUrl;
+  }
+  for (const btn of root.querySelectorAll<HTMLElement>("[data-agent-copy-prompt]")) {
+    btn.dataset.copyText = promptText;
+  }
+  for (const ta of root.querySelectorAll<HTMLTextAreaElement>("[data-agent-prompt-preview]")) {
+    ta.value = promptText;
+  }
+}
+
+function buildAgentStateSnapshot(): Record<string, unknown> {
+  const match = state.bundle?.match;
+  const actions = state.bundle?.ui?.actions;
+  const localPlayer = match?.Players.find((p) => p.ID === match.CurrentPlayerIdx);
+  return {
+    sessionId: state.sessionId,
+    mode: state.bundle?.mode || "idle",
+    view: currentView(),
+    agentMode: state.agentMode,
+    busy: state.busyForm !== "",
+    error: state.error,
+    actions: actions || null,
+    match: match ? {
+      numPlayers: match.NumPlayers,
+      localPlayerIdx: match.CurrentPlayerIdx,
+      turnPlayer: match.TurnPlayer,
+      hand: (localPlayer?.Hand || []).map((c, idx) => ({ index: idx, rank: c.Rank, suit: c.Suit })),
+      vira: match.CurrentHand.Vira,
+      manilha: match.CurrentHand.Manilha,
+      round: match.CurrentHand.Round,
+      stake: match.CurrentHand.Stake,
+      trickResults: match.CurrentHand.TrickResults,
+      roundCards: match.CurrentHand.RoundCards,
+      pendingRaiseFor: match.PendingRaiseFor,
+      pendingRaiseTo: match.PendingRaiseTo,
+      isMaoDeOnze: match.CurrentHand.IsMaoDeOnze,
+      maoDeOnzePending: match.CurrentHand.MaoDeOnzePending,
+      maoDeOnzeTeam: match.CurrentHand.MaoDeOnzeTeam,
+      isMaoDeFerro: match.CurrentHand.IsMaoDeFerro,
+      matchPoints: match.MatchPoints,
+      matchFinished: match.MatchFinished,
+      winnerTeam: match.WinnerTeam,
+      recentLogs: match.Logs.slice(-6),
+    } : null,
+  };
+}
+
+function updateAgentStateScript(): void {
+  let scriptEl = document.getElementById("truco-agent-state") as HTMLScriptElement | null;
+  if (!state.agentMode) {
+    if (scriptEl) {
+      scriptEl.remove();
+    }
+    return;
+  }
+  if (!scriptEl) {
+    scriptEl = document.createElement("script");
+    scriptEl.id = "truco-agent-state";
+    scriptEl.type = "application/json";
+    root.appendChild(scriptEl);
+  }
+  scriptEl.textContent = JSON.stringify(buildAgentStateSnapshot());
+}
+
+function installAgentWindowBridge(): void {
+  const runAgentAction = async (action: string, payload?: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    flushPendingVisualHold();
+    await ensureSession();
+    const res = await sendRequest(action, payload);
+    if (!res.ok) {
+      if (res.bundle) {
+        updateStateFromResult(res);
+      }
+      render();
+      throw new Error(res.error || action);
+    }
+    updateStateFromResult(res);
+    await syncAfterAction(action);
+    render();
+    return buildAgentStateSnapshot();
+  };
+
+  (window as unknown as Record<string, unknown>).__TRUCO_AGENT__ = {
+    getState: () => buildAgentStateSnapshot(),
+    play: (cardIndex: number, faceDown = false) => runAgentAction("play", { cardIndex, faceDown }),
+    truco: () => runAgentAction("truco"),
+    accept: () => runAgentAction("accept"),
+    refuse: () => runAgentAction("refuse"),
+    sendChat: (message: string) => runAgentAction("sendChat", { message }),
+    newHand: () => runAgentAction("newHand"),
+    pollEvents: async () => {
+      await syncSnapshot({ withEvents: true });
+      render();
+      return buildAgentStateSnapshot();
+    },
+  };
 }

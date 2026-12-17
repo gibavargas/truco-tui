@@ -1193,6 +1193,18 @@ button:disabled {
   white-space: nowrap;
 }
 
+.topbar-agent-pill {
+  padding: 0.2rem 0.56rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: rgba(114, 198, 255, 0.16);
+  border: 1px solid rgba(114, 198, 255, 0.45);
+  color: #cbeaff;
+  white-space: nowrap;
+}
+
 .topbar-trump-pill {
   display: inline-flex;
   align-items: center;
@@ -1451,6 +1463,17 @@ button:disabled {
   animation: pulse-border 1.2s ease-in-out infinite;
 }
 
+.score-stake-raised {
+  animation: stake-pop 320ms var(--ease-spring);
+}
+
+.score-stake-accepted {
+  background: rgba(79, 209, 149, 0.22);
+  border-color: rgba(79, 209, 149, 0.58);
+  color: #d6ffec;
+  animation: stake-pop 320ms var(--ease-spring);
+}
+
 .trick-dots {
   display: flex;
   align-items: center;
@@ -1465,6 +1488,10 @@ button:disabled {
   background: rgba(255, 255, 255, 0.18);
   border: 1px solid rgba(255, 255, 255, 0.28);
   transition: transform 220ms var(--ease-spring), background-color 220ms ease;
+}
+
+.trick-dot-new {
+  animation: trick-dot-pop 240ms var(--ease-spring);
 }
 
 .trick-dot-us {
@@ -1550,25 +1577,27 @@ button:disabled {
 }
 
 .board-fade-in {
-  animation: board-enter 420ms var(--ease-out-expo);
+  animation: board-enter 280ms var(--ease-out-expo);
 }
 
-/* Cell (1,1): Vira & Manilha Deck Stack */
-.table-vira-corner {
-  grid-column: 1;
-  grid-row: 1;
-  align-self: start;
-  justify-self: start;
-  z-index: 2;
+/* Central Vira & Manilha Pedestal (inside .table-core-body) */
+.center-vira-pedestal {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 0.28rem;
-  padding: 0.42rem 0.58rem;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.48rem 0.68rem;
   border-radius: var(--radius-md);
-  background: rgba(6, 18, 13, 0.68);
-  border: 1px solid rgba(229, 184, 92, 0.24);
-  backdrop-filter: blur(6px);
+  background: rgba(6, 20, 14, 0.78);
+  border: 1px solid rgba(229, 184, 92, 0.38);
+  box-shadow:
+    0 8px 20px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 217, 125, 0.14);
+}
+
+.center-vira-pedestal.vira-shimmer {
+  animation: vira-pedestal-glow 360ms var(--ease-out-expo);
 }
 
 .table-vira-label {
@@ -1602,7 +1631,7 @@ button:disabled {
 }
 
 .vira-card-reveal {
-  animation: vira-flip-in 480ms var(--ease-out-expo);
+  animation: vira-flip-in 360ms var(--ease-out-expo);
 }
 
 .manilha-badge {
@@ -1781,12 +1810,30 @@ button:disabled {
 }
 
 .table-core {
-  width: min(560px, 100%);
-  min-height: 150px;
-  padding: 0.55rem 0.85rem;
+  width: min(680px, 100%);
+  min-height: 156px;
+  padding: 0.6rem 0.9rem;
   border-radius: var(--radius-xl);
-  background: radial-gradient(ellipse at center, rgba(8, 28, 20, 0.56), rgba(5, 18, 13, 0.26));
-  border: 1px solid rgba(229, 184, 92, 0.16);
+  background: radial-gradient(ellipse at center, rgba(8, 28, 20, 0.62), rgba(5, 18, 13, 0.3));
+  border: 1px solid rgba(229, 184, 92, 0.2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+}
+
+.table-core-body {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(0.85rem, 2vw, 1.45rem);
+}
+
+.center-arena-stage {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1889,7 +1936,7 @@ button:disabled {
 }
 
 .played-card-enter {
-  animation: played-glide-in 420ms var(--ease-out-expo) both;
+  animation: played-glide-in 260ms var(--ease-out-expo) both;
 }
 
 .played-card-leading,
@@ -2019,12 +2066,31 @@ button:disabled {
   background: linear-gradient(90deg, rgba(132, 39, 20, 0.94), rgba(88, 24, 12, 0.96));
   border: 1px solid rgba(255, 184, 108, 0.64);
   box-shadow: 0 10px 26px rgba(132, 39, 20, 0.45);
-  animation: badge-pop 280ms var(--ease-spring);
+  animation: call-banner-enter 260ms var(--ease-spring);
 }
 
 .call-banner-waiting {
   background: rgba(229, 184, 92, 0.14);
   border: 1px solid rgba(229, 184, 92, 0.38);
+}
+
+.call-banner-enter {
+  animation: call-banner-enter 260ms var(--ease-spring);
+}
+
+.call-banner-mao11 {
+  border-color: rgba(255, 217, 125, 0.68);
+  animation: mao11-glow 360ms var(--ease-out-expo);
+}
+
+.call-banner-mao-ferro {
+  background: linear-gradient(90deg, rgba(84, 24, 18, 0.88), rgba(45, 12, 10, 0.92));
+  border-color: rgba(244, 124, 99, 0.68);
+  animation: mao-ferro-glow 360ms var(--ease-out-expo);
+}
+
+.turn-handoff-flash {
+  animation: turn-handoff 280ms var(--ease-out-expo);
 }
 
 .call-banner-copy {
@@ -2197,8 +2263,8 @@ button:disabled {
 }
 
 .play-card.deal-in {
-  animation: deal-card-in 540ms var(--ease-out-expo) both;
-  animation-delay: calc(var(--card-index, 0) * 110ms);
+  animation: deal-card-in 260ms var(--ease-out-expo) both;
+  animation-delay: calc(var(--card-index, 0) * 50ms);
 }
 
 .card-button {
@@ -2423,7 +2489,7 @@ button:disabled {
 }
 
 .card-back-flip-in {
-  animation: vira-flip-in 380ms var(--ease-out-expo);
+  animation: vira-flip-in 300ms var(--ease-out-expo);
 }
 
 /* ==========================================================================
@@ -2568,7 +2634,7 @@ button:disabled {
   background: linear-gradient(180deg, rgba(138, 36, 17, 0.96), rgba(68, 16, 7, 0.98));
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
   text-align: center;
-  animation: truco-slam 360ms var(--ease-spring);
+  animation: truco-slam 300ms var(--ease-spring);
 }
 
 .truco-flash-text {
@@ -2607,7 +2673,7 @@ button:disabled {
   background: rgba(9, 26, 19, 0.95);
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.52);
   text-align: center;
-  animation: banner-float-in 320ms var(--ease-out-expo);
+  animation: banner-float-in 260ms var(--ease-out-expo);
 }
 
 .announcement-card strong {
@@ -2620,20 +2686,29 @@ button:disabled {
   color: var(--ink-muted);
 }
 
-.announcement-hand-us {
+.announcement-hand-us,
+.announcement-accepted {
   border-color: rgba(79, 209, 149, 0.65);
   background: linear-gradient(180deg, rgba(16, 56, 39, 0.96), rgba(8, 28, 20, 0.98));
 }
 
-.announcement-hand-us strong {
+.announcement-hand-us strong,
+.announcement-accepted strong {
   color: #c2ffe0;
 }
 
+.announcement-mao11 {
+  border-color: rgba(255, 217, 125, 0.72);
+  background: linear-gradient(180deg, rgba(58, 43, 12, 0.96), rgba(26, 19, 6, 0.98));
+}
+
+.announcement-mao-ferro,
 .announcement-hand-them {
   border-color: rgba(244, 124, 99, 0.65);
   background: linear-gradient(180deg, rgba(66, 23, 16, 0.96), rgba(33, 11, 8, 0.98));
 }
 
+.announcement-mao-ferro strong,
 .announcement-hand-them strong {
   color: #ffd3c8;
 }
@@ -2658,7 +2733,11 @@ button:disabled {
 }
 
 .fx-shake {
-  animation: table-shake 360ms ease-in-out;
+  animation: table-shake 300ms ease-in-out;
+}
+
+.fx-pulse .board-stage {
+  animation: table-pulse 320ms var(--ease-out-expo);
 }
 
 /* ==========================================================================
@@ -2865,6 +2944,189 @@ button:disabled {
   }
 }
 
+@keyframes call-banner-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes stake-pop {
+  0% {
+    transform: scale(0.82);
+  }
+  55% {
+    transform: scale(1.18);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes trick-dot-pop {
+  0% {
+    transform: scale(0.5);
+  }
+  60% {
+    transform: scale(1.45);
+  }
+  100% {
+    transform: scale(1.14);
+  }
+}
+
+@keyframes mao11-glow {
+  0% {
+    opacity: 0;
+    box-shadow: 0 0 0 0 rgba(255, 217, 125, 0.55);
+    transform: translateY(6px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    box-shadow: 0 10px 26px rgba(132, 39, 20, 0.45);
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mao-ferro-glow {
+  0% {
+    opacity: 0;
+    box-shadow: 0 0 0 0 rgba(244, 124, 99, 0.65);
+    transform: scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(244, 124, 99, 0);
+    transform: scale(1);
+  }
+}
+
+@keyframes turn-handoff {
+  0% {
+    box-shadow: 0 0 0 0 rgba(79, 209, 149, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(79, 209, 149, 0.25);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(79, 209, 149, 0);
+  }
+}
+
+@keyframes vira-pedestal-glow {
+  0% {
+    box-shadow: 0 0 0 0 rgba(255, 217, 125, 0.65);
+  }
+  55% {
+    box-shadow: 0 0 22px 2px rgba(255, 217, 125, 0.42);
+  }
+  100% {
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 217, 125, 0.14);
+  }
+}
+
+@keyframes table-pulse {
+  0% {
+    box-shadow: inset 0 0 0 0 rgba(229, 184, 92, 0.25);
+  }
+  50% {
+    box-shadow: inset 0 0 26px rgba(229, 184, 92, 0.2);
+  }
+  100% {
+    box-shadow: inset 0 0 0 0 rgba(229, 184, 92, 0);
+  }
+}
+
+/* ==========================================================================
+   Agentic LLM Setup Card & Invite Panel
+   ========================================================================== */
+
+.section-pill-agent {
+  background: rgba(114, 198, 255, 0.16);
+  border-color: rgba(114, 198, 255, 0.42);
+  color: #cbeaff;
+}
+
+.agent-form-card {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.agent-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.75rem;
+}
+
+.agent-config-grid label,
+.agent-prompt-field {
+  display: grid;
+  gap: 0.32rem;
+}
+
+.agent-config-grid span,
+.agent-prompt-field span {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.agent-config-grid input,
+.agent-config-grid select {
+  width: 100%;
+  padding: 0.56rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: rgba(4, 13, 9, 0.84);
+  color: var(--ink);
+}
+
+.agent-solo-box,
+.agent-invite-body {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.agent-invite-panel {
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(114, 198, 255, 0.28);
+  background: rgba(8, 24, 30, 0.48);
+  padding: 0.72rem 0.88rem;
+}
+
+.agent-invite-summary {
+  cursor: pointer;
+  font-weight: 800;
+  font-size: 0.88rem;
+  color: #cbeaff;
+  list-style: none;
+}
+
+.agent-invite-summary::-webkit-details-marker {
+  display: none;
+}
+
+.agent-invite-panel[open] .agent-invite-summary {
+  margin-bottom: 0.65rem;
+}
+
+.agent-prompt-textarea {
+  width: 100%;
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(235, 206, 152, 0.22);
+  background: rgba(4, 12, 9, 0.9);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  line-height: 1.45;
+  resize: vertical;
+}
+
 /* ==========================================================================
    Responsive Breakpoints (Laptops, Tablets & Mobile — iPhone & Android)
    ========================================================================== */
@@ -2930,7 +3192,6 @@ button:disabled {
   /* Disable heavy GPU backdrop-filter blurs on mobile to save 10-25MB compositor RAM */
   .surface-card,
   .hero-card,
-  .table-vira-corner,
   .table-live-ticker,
   .game-drawer-backdrop,
   .overlay-layer {
@@ -3157,14 +3418,17 @@ button:disabled {
     border-radius: 14px;
   }
 
-  /* Horizontal compact Vira corner on mobile */
-  .table-vira-corner {
-    grid-column: 1;
-    grid-row: 1;
+  /* Compact central Vira pedestal on mobile */
+  .table-core-body {
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .center-vira-pedestal {
     flex-direction: row;
     align-items: center;
-    gap: 0.35rem;
-    padding: 0.22rem 0.38rem;
+    gap: 0.38rem;
+    padding: 0.22rem 0.45rem;
     border-radius: var(--radius-sm);
     max-width: 100%;
     min-width: 0;
@@ -3183,8 +3447,8 @@ button:disabled {
     top: 2px;
   }
 
-  .table-vira-corner .card-face-small,
-  .table-vira-corner .card-back.small {
+  .center-vira-pedestal .card-face-small,
+  .center-vira-pedestal .card-back.small {
     width: 2.2rem;
     min-height: 3.05rem;
     height: 3.05rem;
@@ -3192,15 +3456,15 @@ button:disabled {
     border-radius: 6px;
   }
 
-  .table-vira-corner .card-face-small .card-corner {
+  .center-vira-pedestal .card-face-small .card-corner {
     font-size: 0.56rem;
   }
 
-  .table-vira-corner .card-face-small .card-center {
+  .center-vira-pedestal .card-face-small .card-center {
     font-size: 0.86rem;
   }
 
-  .table-vira-corner .card-face-small .card-corner-bottom {
+  .center-vira-pedestal .card-face-small .card-corner-bottom {
     display: none;
   }
 
@@ -3623,8 +3887,8 @@ button:disabled {
     border-radius: 16px;
   }
 
-  .table-vira-corner .card-face-small,
-  .table-vira-corner .card-back.small {
+  .center-vira-pedestal .card-face-small,
+  .center-vira-pedestal .card-back.small {
     width: 1.85rem;
     min-height: 2.55rem;
     height: 2.55rem;
@@ -3681,7 +3945,9 @@ button:disabled {
     display: none;
   }
 
-  .fx-shake {
+  .fx-shake,
+  .fx-pulse .board-stage,
+  .turn-handoff-flash {
     animation: none;
   }
 
@@ -3690,7 +3956,15 @@ button:disabled {
   .vira-card-reveal,
   .board-fade-in,
   .announcement-card,
-  .truco-flash-card {
+  .truco-flash-card,
+  .call-banner-enter,
+  .call-banner-mao11,
+  .call-banner-mao-ferro,
+  .score-stake-raised,
+  .score-stake-accepted,
+  .trick-dot-new,
+  .center-vira-pedestal.vira-shimmer {
     animation-duration: 140ms;
+    animation-delay: 0ms;
   }
 }

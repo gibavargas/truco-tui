@@ -3,8 +3,11 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"truco-tui/internal/chatguard"
 )
 
 func (m *UIModel) clampChatCursor() {
@@ -64,7 +67,23 @@ func (m *UIModel) handleChatInputKey(msg tea.KeyMsg) (submitted string, handled 
 
 	if len(msg.Runes) > 0 {
 		rs := []rune(m.chatInput)
-		in := msg.Runes
+		remaining := chatguard.MaxMessageLen - len(rs)
+		if remaining <= 0 {
+			return "", true
+		}
+		in := make([]rune, 0, len(msg.Runes))
+		for _, r := range msg.Runes {
+			if unicode.IsControl(r) {
+				continue
+			}
+			in = append(in, r)
+			if len(in) >= remaining {
+				break
+			}
+		}
+		if len(in) == 0 {
+			return "", true
+		}
 		out := make([]rune, 0, len(rs)+len(in))
 		out = append(out, rs[:m.chatCursor]...)
 		out = append(out, in...)

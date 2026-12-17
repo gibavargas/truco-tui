@@ -208,7 +208,9 @@ func (m *onlineLobbyModel) handleSubmit(line string) tea.Cmd {
 			return tea.Quit
 		}
 		if strings.HasPrefix(lower, "chat ") {
-			m.host.SendHostChat(strings.TrimSpace(line[len("chat "):]))
+			if err := m.host.SendHostChat(strings.TrimSpace(line[len("chat "):])); err != nil {
+				m.err = err
+			}
 			return nil
 		}
 		if strings.HasPrefix(lower, "vote ") {

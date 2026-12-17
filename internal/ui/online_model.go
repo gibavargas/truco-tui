@@ -370,10 +370,14 @@ func (m *onlineMatchModel) handleKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 				return false, nil
 			}
 			if m.mode == onlineModeHost && m.host != nil {
-				m.host.SendHostChat(submitted)
+				if err := m.host.SendHostChat(submitted); err != nil {
+					return false, m.setTransientError(err)
+				}
 			}
 			if m.mode == onlineModeClient && m.cli != nil {
-				_ = m.cli.SendChat(submitted)
+				if err := m.cli.SendChat(submitted); err != nil {
+					return false, m.setTransientError(err)
+				}
 			}
 		}
 		return false, nil

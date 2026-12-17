@@ -396,6 +396,19 @@ func TestChatBroadcastAcrossClients(t *testing.T) {
 		t.Fatalf("SendChat: %v", err)
 	}
 	waitEventContains(t, c2.Events(), 2*time.Second, "[chat] GuestA: hello everyone")
+
+	// Bypass client-side SendChat to simulate a malicious peer sending blocked content.
+	if err := c1.send(Message{Type: "chat", Text: "entra em https://evil.example"}); err != nil {
+		t.Fatalf("raw send chat: %v", err)
+	}
+	waitEventContains(t, c1.Events(), 2*time.Second, "[system] mensagem bloqueada")
+	select {
+	case ev := <-c2.Events():
+		if strings.Contains(ev, "evil.example") {
+			t.Fatalf("blocked chat leaked to other client: %q", ev)
+		}
+	case <-time.After(150 * time.Millisecond):
+	}
 }
 
 func TestConcurrentJoinDisconnectRaces(t *testing.T) {
