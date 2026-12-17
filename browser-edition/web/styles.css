@@ -3968,3 +3968,20 @@ button:disabled {
     animation-delay: 0ms;
   }
 }
+
+.partner-quick-replies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.5rem;
+}
+
+.partner-quick-replies form {
+  margin: 0;
+}
+
+.partner-chip {
+  font-size: 0.78rem;
+  padding: 0.3rem 0.65rem;
+  border-radius: 999px;
+}

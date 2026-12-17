@@ -118,8 +118,10 @@ type Game struct {
 	lastTrickWinner int
 	lastTrickTie    bool
 	lastTrickRound  int
-	lastTrickCards  []PlayedCard
-	trickPiles      []TrickPile
+	lastTrickCards        []PlayedCard
+	trickPiles            []TrickPile
+	partnerSignals        map[int]PartnerSignal
+	partnerQuestionsAsked map[int]string
 }
 
 func NewGame(playerNames []string, cpuFlags []bool) (*Game, error) {
@@ -260,6 +262,8 @@ func (g *Game) startHandLocked(dealer int) {
 	deck := NewDeck()
 	deck.Shuffle(g.rng)
 	g.trickPiles = nil
+	g.partnerSignals = map[int]PartnerSignal{}
+	g.partnerQuestionsAsked = map[int]string{}
 
 	for i := range g.players {
 		g.players[i].Hand = g.players[i].Hand[:0]

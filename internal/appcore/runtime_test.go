@@ -430,3 +430,55 @@ func TestRuntimeOfflineChatGuardrails(t *testing.T) {
 		t.Fatal("expected rate-limited chat to fail")
 	}
 }
+
+
+func TestRuntimeOfflinePartnerQA(t *testing.T) {
+	rt := NewRuntime()
+	defer func() { _ = rt.Close() }()
+
+	startPayload, _ := json.Marshal(NewOfflineGamePayload{
+		PlayerNames: []string{"Você", "CPU-1", "Parceiro-CPU", "CPU-2"},
+		CPUFlags:    []bool{false, true, true, true},
+	})
+	if err := rt.DispatchIntent(AppIntent{Kind: IntentNewOfflineGame, Payload: startPayload}); err != nil {
+		t.Fatalf("NewOfflineGame: %v", err)
+	}
+
+	// Ao iniciar partida 2v2 offline, o parceiro CPU deve perguntar no chat.
+	foundQuestion := false
+	for {
+		ev, ok := rt.PollEvent()
+		if !ok {
+			break
+		}
+		if ev.Kind == EventChat {
+			if m, ok := ev.Payload.(map[string]any); ok && m["author"] == "Parceiro-CPU" {
+				foundQuestion = true
+			}
+		}
+	}
+	if !foundQuestion {
+		t.Fatalf("expected initial EventChat question from Parceiro-CPU in 4p offline match")
+	}
+
+	// Usuário responde "tenho manilha" e recebe confirmação do parceiro CPU.
+	chatPayload, _ := json.Marshal(SendChatPayload{Text: "tenho manilha"})
+	if err := rt.DispatchIntent(AppIntent{Kind: IntentSendChat, Payload: chatPayload}); err != nil {
+		t.Fatalf("SendChat: %v", err)
+	}
+	foundReply := false
+	for {
+		ev, ok := rt.PollEvent()
+		if !ok {
+			break
+		}
+		if ev.Kind == EventChat {
+			if m, ok := ev.Payload.(map[string]any); ok && m["author"] == "Parceiro-CPU" {
+				foundReply = true
+			}
+		}
+	}
+	if !foundReply {
+		t.Fatalf("expected EventChat reply from Parceiro-CPU after partner claim")
+	}
+}

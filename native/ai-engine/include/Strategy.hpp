@@ -64,8 +64,14 @@ protected:
     // Find the lowest card that beats minPower, or -1
     int lowestWinningCard(const std::vector<Card>& hand, Rank manilha, int minPower) const;
 
-    // Default play when no special condition applies
-    Decision defaultPlay(const GameState& state);
+    // Find a card that ties targetPower, or -1
+    int tyingCard(const std::vector<Card>& hand, Rank manilha, int targetPower) const;
+
+    // Combine own hand quality with partner's claimed strength
+    HandQuality effectiveTeamQuality(const GameState& state, const HandQuality& own) const;
+
+    // Default play with refined Truco Paulista face-down & partner-aware heuristics
+    Decision defaultPlay(const GameState& state, double faceDownAggression = 0.55);
 
     // Check if we should respond to truco (accept/refuse)
     // Returns the raise decision. Each strategy customizes thresholds.
