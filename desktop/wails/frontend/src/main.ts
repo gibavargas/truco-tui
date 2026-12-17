@@ -62,8 +62,9 @@ const PLAYER_KEY = "truco-wails-player-name";
 const RELAY_KEY = "truco-wails-relay-url";
 const TRANSPORT_KEY = "truco-wails-transport-mode";
 const EVENT_LIMIT = 80;
-const ACTION_TIMEOUT_MS = 4000;
-const SNAPSHOT_TIMEOUT_MS = 2500;
+const ACTION_TIMEOUT_MS = 15000;
+const SNAPSHOT_TIMEOUT_MS = 4000;
+let localeSeq = 0;
 const rootElement = document.querySelector<HTMLElement>("#app");
 
 if (!rootElement) {
@@ -215,10 +216,12 @@ async function bootstrap(): Promise<void> {
 
 async function refreshSnapshot(): Promise<void> {
   const bundle = await snapshot();
+  state.lastRenderError = "";
   applyBundle(bundle, "snapshot");
 }
 
 function applyRuntimeUpdate(update: RuntimeUpdate): void {
+  state.lastRenderError = "";
   if (!applyBundle(update.bundle, "event")) {
     return;
   }
@@ -229,6 +232,7 @@ function applyRuntimeUpdate(update: RuntimeUpdate): void {
 }
 
 async function applyLocale(locale: LocaleCode): Promise<void> {
+  const mySeq = ++localeSeq;
   state.locale = locale;
   localStorage.setItem(LOCALE_KEY, locale);
   document.documentElement.lang = locale === "en-US" ? "en" : "pt-BR";
@@ -236,16 +240,23 @@ async function applyLocale(locale: LocaleCode): Promise<void> {
 
   try {
     const result = await invoke("setLocale", { locale });
+    if (mySeq !== localeSeq) {
+      return;
+    }
     if (result?.message) {
       await refreshSnapshot();
-      throw new Error(result.message);
+      throw new Error(result.code ? `${result.code}: ${result.message}` : result.message);
     }
     state.error = "";
   } catch (error) {
-    state.error = errorMessage(error);
+    if (mySeq === localeSeq) {
+      state.error = errorMessage(error);
+    }
   }
 
-  render();
+  if (mySeq === localeSeq) {
+    render();
+  }
 }
 
 async function submitForm(form: HTMLFormElement): Promise<void> {
@@ -276,7 +287,10 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
     );
     if (result?.message) {
       await reconcileSnapshot(action, expectation, true);
-      throw new Error(result.message);
+      throw new Error(result.code ? `${result.code}: ${result.message}` : result.message);
+    }
+    if (action === "closeSession" || action === "reset" || action === "startGame" || action === "startOnlineHost" || action === "joinOnline") {
+      state.events = [];
     }
     await reconcileSnapshot(action, expectation, false);
     state.error = "";
@@ -510,9 +524,12 @@ function renderRuntimeBanner(): string {
   } else if (state.lastRenderError) {
     classes.push("runtime-banner-warning");
     message = `${t("status_render_recovery")} ${state.lastRenderError}`;
-  } else if (activeError()) {
+  } else if (state.error) {
     classes.push("runtime-banner-danger");
-    message = activeError() || "";
+    message = state.error;
+  } else if (runtimeLastError()) {
+    classes.push("runtime-banner-danger");
+    message = runtimeLastError() || "";
   } else if (state.lastRefreshState === "stale") {
     classes.push("runtime-banner-warning");
     message = t("status_refresh_stale", formatExpectedModes(state.lastExpectedModes));
@@ -650,64 +667,6 @@ function renderGame(): string {
   });
 }
 
-function renderPlayers(match: MatchSnapshot, bundle: SnapshotBundle): string {
-  const localPlayerID = bundle.ui.actions.local_player_id >= 0 ? bundle.ui.actions.local_player_id : match.CurrentPlayerIdx;
-  const positions = seatPositions(match, bundle);
-  const localTeamId = localTeam(match, bundle);
-  return (match.Players || [])
-    .filter((player) => player.ID !== localPlayerID)
-    .map((player) => {
-      const position = positions.get(player.ID) || "top";
-      const relation = player.Team === localTeamId ? t("game_partner") : t("game_opponent");
-      const isTurn = player.ID === match.TurnPlayer;
-
-      return `
-        <div class="player-seat seat-${position}${isTurn ? " seat-turn" : ""}">
-          <div class="player-head">
-            <strong>${escapeHtml(player.Name)}</strong>
-            <span>${escapeHtml(relation)}${player.CPU ? ` · ${escapeHtml(t("game_cpu"))}` : ""}</span>
-          </div>
-          <div class="player-cards">
-            ${(player.Hand || []).map(() => `<span class="card-back tiny"></span>`).join("")}
-          </div>
-        </div>
-      `;
-    })
-    .join("");
-}
-
-function renderRoundCards(match: MatchSnapshot): string {
-  const roundCards = match.CurrentHand?.RoundCards || [];
-  if (roundCards.length === 0) {
-    return `<div class="round-card-placeholder">${escapeHtml(t("game_table_waiting"))}</div>`;
-  }
-  return roundCards
-    .map((played) => `
-      <div class="played-card">
-        <span>${escapeHtml(playerName(match, played.PlayerID))}</span>
-        ${played.FaceDown ? `<span class="card-back small"></span>` : renderCard(played.Card, "small")}
-      </div>
-    `)
-    .join("");
-}
-
-function renderTrickTrack(match: MatchSnapshot): string {
-  const trickResults = match.CurrentHand?.TrickResults || [];
-  return Array.from({ length: 3 }, (_, index) => {
-    const result = trickResults[index];
-    let label = t("game_trick_pending");
-    let className = "trick-pill";
-    if (result === -1) {
-      label = t("game_trick_draw");
-      className += " trick-pill-draw";
-    } else if (result === 0 || result === 1) {
-      label = t("game_trick_team", result + 1);
-      className += ` trick-pill-team-${result + 1}`;
-    }
-    return `<span class="${className}">${escapeHtml(t("game_trick_label", index + 1))} · ${escapeHtml(label)}</span>`;
-  }).join("");
-}
-
 function renderStateRecoveryCard(title: string, copy: string): string {
   return `
     <section class="surface-card loading-card">
@@ -728,86 +687,6 @@ function renderStateRecoveryCard(title: string, copy: string): string {
 
 function renderRenderRecoveryCard(): string {
   return renderStateRecoveryCard(t("game_runtime_stale_title"), t("status_render_recovery_copy"));
-}
-
-function renderPlayableCard(card: Card, index: number, canPlay: boolean, canFaceDown: boolean): string {
-  if (!canPlay) {
-    return `<div class="play-card lock-card">${renderCard(card)}<span class="card-caption">${escapeHtml(cardLabel(card))}</span></div>`;
-  }
-
-  return `
-    <div class="play-card">
-      <form data-api-action="play" data-form-id="play-${index}">
-        <input type="hidden" name="cardIndex" value="${index}">
-        <button class="card-button" type="submit"${busyAttr(`play-${index}`)}>${renderCard(card)}</button>
-      </form>
-      <div class="play-card-actions">
-        <span class="card-caption">${escapeHtml(cardLabel(card))}</span>
-        ${canFaceDown ? `<form data-api-action="play" data-form-id="play-down-${index}"><input type="hidden" name="cardIndex" value="${index}"><input type="hidden" name="faceDown" value="true"><button class="ghost-button" type="submit"${busyAttr(`play-down-${index}`)}>${buttonLabel(`play-down-${index}`, t("game_face_down"))}</button></form>` : ""}
-      </div>
-    </div>
-  `;
-}
-
-function renderTurnControls(canRaise: boolean, matchFinished: boolean): string {
-  if (matchFinished) {
-    return `<form data-api-action="reset" data-form-id="reset"><button class="primary-button" type="submit"${busyAttr("reset")}>${buttonLabel("reset", t("game_play_again"))}</button></form>`;
-  }
-
-  return `
-    <div class="control-group">
-      ${canRaise ? `<form data-api-action="truco" data-form-id="truco"><button class="primary-button" type="submit"${busyAttr("truco")}>${buttonLabel("truco", t("game_truco"))}</button></form>` : ""}
-    </div>
-  `;
-}
-
-function renderRespondControls(canRaise: boolean, canAccept: boolean, canRefuse: boolean, pendingTo: number): string {
-  return `
-    <div class="control-group">
-      ${canRaise ? `<form data-api-action="truco" data-form-id="raise"><button class="primary-button" type="submit"${busyAttr("raise")}>${buttonLabel("raise", `${t("game_raise")} ${raiseLabel(nextStake(pendingTo))}`)}</button></form>` : ""}
-      ${canAccept ? `<form data-api-action="accept" data-form-id="accept"><button class="secondary-button" type="submit"${busyAttr("accept")}>${buttonLabel("accept", t("game_accept"))}</button></form>` : ""}
-      ${canRefuse ? `<form data-api-action="refuse" data-form-id="refuse"><button class="ghost-button danger" type="submit"${busyAttr("refuse")}>${buttonLabel("refuse", t("game_refuse"))}</button></form>` : ""}
-    </div>
-  `;
-}
-
-function renderNetworkPanel(bundle: SnapshotBundle): string {
-  const network = bundle.connection.network;
-  return `
-    <article class="surface-card telemetry-card">
-      <div class="card-head">
-        <h3>${escapeHtml(t("game_network"))}</h3>
-      </div>
-      <div class="telemetry-grid">
-        ${renderMetric(t("connection_status"), bundle.connection.status)}
-        ${renderMetric(t("connection_mode"), bundle.connection.is_online ? t("connection_online") : t("connection_offline"))}
-        ${renderMetric(t("connection_transport"), network?.transport || "-")}
-        ${renderMetric(t("connection_protocol"), protocolLabel(network))}
-        ${renderMetric(t("connection_backlog"), String(bundle.diagnostics.event_backlog || 0))}
-        ${bundle.lobby?.role ? renderMetric(t("connection_role"), bundle.lobby.role) : ""}
-      </div>
-      <form class="chat-form" data-api-action="sendChat" data-form-id="sendChat">
-        <input name="message" type="text" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
-        <button class="secondary-button" type="submit"${busyAttr("sendChat")}>${buttonLabel("sendChat", t("lobby_chat"))}</button>
-      </form>
-    </article>
-  `;
-}
-
-function renderOverlay(match: MatchSnapshot, localTeamId: number): string {
-  const youWon = match.WinnerTeam === localTeamId;
-  return `
-    <div class="overlay-layer">
-      <div class="overlay-card">
-        <p class="eyebrow">${escapeHtml(t("game_status"))}</p>
-        <h3>${escapeHtml(youWon ? t("overlay_win") : t("overlay_loss"))}</h3>
-        <p>${escapeHtml(t("overlay_score", teamScore(match, 0), teamScore(match, 1)))}</p>
-        <form data-api-action="reset" data-form-id="reset">
-          <button class="primary-button" type="submit"${busyAttr("reset")}>${buttonLabel("reset", t("game_play_again"))}</button>
-        </form>
-      </div>
-    </div>
-  `;
 }
 
 function renderDiagnostics(): string {
@@ -876,8 +755,19 @@ function renderMetric(label: string, value: string): string {
   return `<div class="metric"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`;
 }
 
+const HIDDEN_EVENT_KINDS = new Set([
+  "match_updated",
+  "lobby_updated",
+  "tick",
+  "session_ready",
+  "session_closed",
+  "locale_changed",
+]);
+
 function renderEventFeed(extraLines: string[] = []): string {
-  const fromEvents = state.events.map(formatEventLine);
+  const fromEvents = state.events
+    .filter((event) => !HIDDEN_EVENT_KINDS.has(event.kind))
+    .map(formatEventLine);
   const localizedExtra = extraLines.map((line) => localizeLogLine(line));
   const lines = localizedExtra.length > 0 ? [...localizedExtra, ...fromEvents.slice(-8)] : fromEvents;
   if (lines.length === 0) {
@@ -894,7 +784,10 @@ function formatEventLine(event: RuntimeEvent): string {
   const text = typeof payload.text === "string" ? payload.text : "";
   const message = typeof payload.message === "string" ? payload.message : "";
   const invite = typeof payload.invite_key === "string" ? payload.invite_key : "";
-  const detail = [author && text ? `${author}: ${text}` : "", text && !author ? text : "", message, invite]
+  const code = typeof payload.code === "string" ? payload.code : "";
+  const seatTag = typeof payload.seat === "number" ? t("event_seat_tag", payload.seat + 1) : "";
+  const hostSeatTag = typeof payload.host_seat === "number" ? t("event_host_seat_tag", payload.host_seat + 1) : "";
+  const detail = [author && text ? `${author}: ${text}` : "", text && !author ? text : "", code, message, seatTag, hostSeatTag, invite]
     .filter(Boolean)
     .join(" · ");
   return `[${time}] ${kindLabel}${detail ? ` · ${detail}` : ""}`;
@@ -924,6 +817,35 @@ function localizeLogLine(line: string): string {
   const foldedRaise = line.match(/^(.+) correu do truco\.$/);
   if (foldedRaise) {
     return t("game_log_fold", foldedRaise[1]);
+  }
+
+  const callRaise = line.match(/^(.+) pediu (truco|seis|nove|doze)!$/i);
+  if (callRaise) {
+    return t("game_log_call_raise", callRaise[1], localizeRaiseText(callRaise[2]));
+  }
+
+  const trickWin = line.match(/^(.+) venceu a (\d+)ª vaza\.$/);
+  if (trickWin) {
+    return t("game_log_trick_win", trickWin[1], trickWin[2]);
+  }
+
+  const trickTie = line.match(/^(\d+)ª vaza empatada\.$/);
+  if (trickTie) {
+    return t("game_log_trick_tie", trickTie[1]);
+  }
+
+  if (line.includes("Mão de Ferro")) {
+    return t("game_log_mao_ferro");
+  }
+
+  const mao11 = line.match(/^Mão de 11 para (.+)\.$/);
+  if (mao11) {
+    return t("game_log_mao11", mao11[1]);
+  }
+
+  const handWin = line.match(/^(.+) venceu a mão \(\+(\d+)\)\.$/);
+  if (handWin) {
+    return t("game_log_hand_win", handWin[1], handWin[2]);
   }
 
   return line;
@@ -977,6 +899,7 @@ function applyBundle(bundle: SnapshotBundle, source: "snapshot" | "event"): bool
 
   if (state.lastMode === "idle") {
     state.pendingAction = "";
+    state.events = [];
   }
 
   return true;
@@ -1111,15 +1034,11 @@ function formPayload(form: HTMLFormElement): Record<string, unknown> {
     if (typeof value !== "string") {
       return;
     }
-    if (value === "true") {
-      payload[key] = true;
+    if (key === "faceDown") {
+      payload[key] = value === "true";
       return;
     }
-    if (value === "false") {
-      payload[key] = false;
-      return;
-    }
-    if (/^-?\d+$/.test(value)) {
+    if ((key === "cardIndex" || key === "numPlayers" || key === "slot" || key === "maxSteps") && /^-?\d+$/.test(value)) {
       payload[key] = Number.parseInt(value, 10);
       return;
     }
@@ -1148,12 +1067,18 @@ async function copyInvite(button: HTMLElement): Promise<void> {
   if (!value) {
     return;
   }
-  await copyText(value);
-  const label = button.textContent || t("invite_copy");
-  button.textContent = t("copy_done");
-  window.setTimeout(() => {
-    button.textContent = label;
-  }, 1000);
+  try {
+    await copyText(value);
+    const orig = button.dataset.origLabel || button.textContent || t("invite_copy");
+    button.dataset.origLabel = orig;
+    button.textContent = t("copy_done");
+    window.setTimeout(() => {
+      button.textContent = button.dataset.origLabel || orig;
+    }, 1000);
+  } catch (error) {
+    state.error = errorMessage(error);
+    render();
+  }
 }
 
 function busyAttr(formId: string): string {
@@ -1164,15 +1089,16 @@ function buttonLabel(formId: string, label: string): string {
   return state.busyForm === formId ? t("button_busy") : label;
 }
 
-function activeError(): string | null {
-  if (state.error) {
-    return state.error;
-  }
+function runtimeLastError(): string | null {
   const runtimeError = state.bundle?.connection.last_error;
   if (!runtimeError?.message) {
     return null;
   }
   return runtimeError.code ? `${runtimeError.code}: ${runtimeError.message}` : runtimeError.message;
+}
+
+function activeError(): string | null {
+  return state.error || runtimeLastError();
 }
 
 function lastTrickCopy(match: MatchSnapshot): string {

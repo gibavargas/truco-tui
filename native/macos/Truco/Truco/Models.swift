@@ -72,14 +72,26 @@ struct TrucoCopy {
         case "replacement_invite":
             let key = event.payload?.invite_key ?? "-"
             return text("Convite de substituição: \(key)", "Replacement invite: \(key)")
+        case "failover_promoted":
+            return text("Novo anfitrião assumiu a mesa.", "New host promoted for the table.")
+        case "failover_rejoined":
+            return text("Reconectado ao anfitrião atual.", "Rejoined current host.")
         case "error":
-            return event.payload?.message ?? event.payload?.text ?? text("Erro", "Error")
+            let base = event.payload?.message ?? event.payload?.text ?? text("Erro", "Error")
+            if let code = event.payload?.code, !code.isEmpty {
+                return "\(code): \(base)"
+            }
+            return base
         case "lobby_updated":
             return text("Lobby atualizado", "Lobby updated")
         case "match_updated":
             return text("Partida atualizada", "Match updated")
         default:
-            return event.payload?.text ?? event.kind
+            var parts: [String] = []
+            if let t = event.payload?.text, !t.isEmpty { parts.append(t) }
+            if let seat = event.payload?.seat { parts.append(seatLabel(seat)) }
+            if let hostSeat = event.payload?.host_seat { parts.append("\(hostTag) #\(hostSeat + 1)") }
+            return parts.isEmpty ? event.kind : parts.joined(separator: " · ")
         }
     }
 }
@@ -173,10 +185,12 @@ struct ActionSnapshot: Codable {
     let local_player_id: Int
     let local_team: Int
     let can_play_card: Bool
+    let can_play_face_down: Bool?
     let can_ask_or_raise: Bool
     let must_respond: Bool
     let can_accept: Bool
     let can_refuse: Bool
+    let can_new_hand: Bool?
     let can_close_session: Bool
 }
 
@@ -303,6 +317,8 @@ struct EventPayload: Codable {
     let text: String?
     let author: String?
     let target_seat: Int?
+    let seat: Int?
+    let host_seat: Int?
     let invite_key: String?
     let code: String?
     let message: String?
@@ -332,11 +348,15 @@ struct MatchSnapshot: Codable {
     let LastTrickTie: Bool?
     let LastTrickRound: Int?
     
-    /// Helper to get team scores
+    /// Helper to get team scores relative to local team
+    func teamScores(localTeam: Int) -> (us: Int, them: Int) {
+        let usKey = "\(localTeam)"
+        let themKey = "\(localTeam == 0 ? 1 : 0)"
+        return (MatchPoints?[usKey] ?? 0, MatchPoints?[themKey] ?? 0)
+    }
+
     var teamScore: (us: Int, them: Int) {
-        let us = MatchPoints?["0"] ?? 0
-        let them = MatchPoints?["1"] ?? 0
-        return (us, them)
+        teamScores(localTeam: 0)
     }
 }
 
@@ -372,14 +392,14 @@ struct HandState: Codable {
     // Derived property to calculate the highest card played so far
     var winningCardId: String? {
         guard let cards = RoundCards, !cards.isEmpty else { return nil }
-        if cards.contains(where: { $0.FaceDown == true }) {
-            return nil
-        }
         var bestId: String? = nil
         var bestPower = -1
         var isTie = false
         
         for pc in cards {
+            if pc.FaceDown == true || pc.Card.Rank.isEmpty {
+                continue
+            }
             let p = pc.Card.power(manilha: Manilha)
             if p > bestPower {
                 bestPower = p
@@ -399,6 +419,7 @@ struct Player: Codable, Identifiable {
     let playerID: Int
     let Name: String
     let CPU: Bool?
+    let ProvisionalCPU: Bool?
     let Team: Int
     let Hand: [Card]?
     
@@ -406,7 +427,7 @@ struct Player: Codable, Identifiable {
     
     enum CodingKeys: String, CodingKey {
         case playerID = "ID"
-        case Name, CPU, Team, Hand
+        case Name, CPU, ProvisionalCPU, Team, Hand
     }
 }
 

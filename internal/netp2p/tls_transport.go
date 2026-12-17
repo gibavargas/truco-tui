@@ -63,7 +63,11 @@ func buildTLSConfig(tlsSeed string) (*tls.Config, string, time.Time, error) {
 		Certificate: [][]byte{der},
 		PrivateKey:  priv,
 	}
-	sum := sha256.Sum256(der)
+	spki, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	if err != nil {
+		return nil, "", time.Time{}, err
+	}
+	sum := sha256.Sum256(spki)
 	fingerprint := hex.EncodeToString(sum[:])
 	cfg := &tls.Config{
 		MinVersion:       tls.VersionTLS13,
@@ -151,7 +155,11 @@ func tlsClientConfig(inv InviteKey) (*tls.Config, error) {
 			if len(rawCerts) == 0 {
 				return errors.New("certificado TLS ausente")
 			}
-			got := sha256.Sum256(rawCerts[0])
+			parsed, err := x509.ParseCertificate(rawCerts[0])
+			if err != nil {
+				return errors.New("certificado TLS inválido")
+			}
+			got := sha256.Sum256(parsed.RawSubjectPublicKeyInfo)
 			if hex.EncodeToString(got[:]) != want {
 				return errors.New("fingerprint TLS inválido")
 			}
@@ -269,9 +277,11 @@ func wrapTLSClient(raw net.Conn, inv InviteKey) (net.Conn, error) {
 		return nil, err
 	}
 	tconn := tls.Client(raw, cfg)
+	_ = tconn.SetDeadline(time.Now().Add(5 * time.Second))
 	if err := tconn.Handshake(); err != nil {
 		closeConnWithLog(raw, "tls client handshake")
 		return nil, err
 	}
+	_ = tconn.SetDeadline(time.Time{})
 	return tconn, nil
 }

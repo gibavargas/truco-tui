@@ -342,7 +342,7 @@
                                 <Border Style="{StaticResource MacScoreBadge}">
                                     <StackPanel Spacing="6" VerticalAlignment="Center">
                                         <Grid>
-                                            <TextBlock Text="NÓS" FontSize="11" FontWeight="Bold" Foreground="#FF9BF0C7" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding UsTeamLabel}" FontSize="11" FontWeight="Bold" Foreground="#FF9BF0C7" VerticalAlignment="Center" />
                                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="2">
                                                 <TextBlock Text="{Binding UsScore}" FontSize="26" FontWeight="Black" Foreground="{StaticResource MacTextPrimary}" />
                                                 <TextBlock Text="/12" FontSize="12" FontWeight="Bold" Foreground="{StaticResource MacTextMuted}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
@@ -380,7 +380,7 @@
                                 <Border Style="{StaticResource MacScoreBadge}">
                                     <StackPanel Spacing="6" VerticalAlignment="Center">
                                         <Grid>
-                                            <TextBlock Text="ELES" FontSize="11" FontWeight="Bold" Foreground="#FFFFB6A6" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding ThemTeamLabel}" FontSize="11" FontWeight="Bold" Foreground="#FFFFB6A6" VerticalAlignment="Center" />
                                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="2">
                                                 <TextBlock Text="{Binding ThemScore}" FontSize="26" FontWeight="Black" Foreground="{StaticResource MacTextPrimary}" />
                                                 <TextBlock Text="/12" FontSize="12" FontWeight="Bold" Foreground="{StaticResource MacTextMuted}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
@@ -414,7 +414,7 @@
                             </Grid.RowDefinitions>
 
                             <!-- Opponent -->
-                            <StackPanel Grid.Row="0" HorizontalAlignment="Center" Margin="0,110,0,0" Spacing="16">
+                            <StackPanel Grid.Row="0" HorizontalAlignment="Center" Margin="0,92,0,0" Spacing="10">
                                 <Border Style="{StaticResource MacPillText}">
                                     <TextBlock Text="{Binding TopSeat.Name}"
                                                FontSize="14"
@@ -423,6 +423,18 @@
                                                CharacterSpacing="10"
                                                AutomationProperties.Name="{Binding TopSeat.AccessibilityLabel}"/>
                                 </Border>
+                                <ItemsControl ItemsSource="{Binding TopSeat.HandCards}" HorizontalAlignment="Center" AutomationProperties.Name="{Binding TopSeat.HiddenHandAccessibilityLabel}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="-22"/>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource GameCardTemplate}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                                 <!-- Opponent played card summary if any -->
                                 <ContentControl Content="{Binding TopSeat.PlayedCardViewModel}"
                                                 ContentTemplate="{StaticResource GameCardTemplate}"
@@ -470,7 +482,7 @@
                                         <Ellipse Width="160" Height="160" Fill="#0AFFFFFF"/>
                                         <TextBlock Text="{Binding HandSummary}" Foreground="{StaticResource MacTextMuted}" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         <TextBlock Text="{Binding WinnerText}" Foreground="{StaticResource MacTextMuted}" FontSize="14" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,20" TextWrapping="Wrap"/>
-                                        <ContentControl Content="{Binding BottomSeat.PlayedCardViewModel}" ContentTemplate="{StaticResource GameCardTemplate}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,-60" />
+                                        <ContentControl Content="{Binding BottomSeat.PlayedCardViewModel}" ContentTemplate="{StaticResource GameCardTemplate}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,-24" />
                                     </Grid>
 
                                     <!-- Manilha -->
@@ -486,7 +498,7 @@
 
                                 <Grid>
                                     <Border Background="{StaticResource MacTextYellow}" CornerRadius="12" Padding="16,6" HorizontalAlignment="Center" Visibility="{Binding BottomSeat.IsCurrentTurn, Converter={StaticResource BoolToVisibilityConverter}}" AutomationProperties.LiveSetting="Assertive">
-                                        <TextBlock Text="SUA VEZ" FontSize="11" FontWeight="Bold" Foreground="{StaticResource MacTextDark}" CharacterSpacing="15"/>
+                                        <TextBlock Text="{Binding TurnYourLabel}" FontSize="11" FontWeight="Bold" Foreground="{StaticResource MacTextDark}" CharacterSpacing="15"/>
                                     </Border>
                                 </Grid>
 
@@ -533,7 +545,7 @@
                                                         AutomationProperties.Name="{Binding PlayAutomationLabel}">
                                                     <ContentControl Content="{Binding}" ContentTemplate="{StaticResource GameCardTemplate}" />
                                                 </Button>
-                                                <Button Content="Virada"
+                                                <Button Content="{Binding ElementName=RootPanel, Path=DataContext.FaceDownButtonLabel}"
                                                         Command="{Binding ElementName=RootPanel, Path=DataContext.PlayFaceDownCardCommand}"
                                                         CommandParameter="{Binding Card}"
                                                         IsEnabled="{Binding ElementName=RootPanel, Path=DataContext.CanPlayFaceDown}"
@@ -548,6 +560,24 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+
+                                <!-- Mão de 11 / Mão de Ferro Banner -->
+                                <Border Visibility="{Binding MaoBannerVisibility}"
+                                        Background="#E6522A12"
+                                        BorderBrush="#CCFFD54F"
+                                        BorderThickness="1.5"
+                                        CornerRadius="12"
+                                        Padding="14,8"
+                                        HorizontalAlignment="Center"
+                                        AutomationProperties.LiveSetting="Assertive">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="{Binding MaoBannerTitle}" FontSize="12" FontWeight="Black" Foreground="{StaticResource MacTextYellow}" HorizontalAlignment="Center" />
+                                        <TextBlock Text="{Binding MaoBannerSubtitle}" FontSize="12" Foreground="{StaticResource MacTextPrimary}" HorizontalAlignment="Center" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Truco at 11 Warning -->
+                                <TextBlock Text="{Binding Truco11WarningText}" Visibility="{Binding Truco11WarningVisibility}" FontSize="11" FontWeight="SemiBold" Foreground="#FFFFB74D" HorizontalAlignment="Center" TextWrapping="Wrap" />
 
                                 <!-- Truco Dispute Banner -->
                                 <Border Visibility="{Binding DisputeBannerVisibility}"
@@ -581,7 +611,7 @@
                                             <KeyboardAccelerator Key="R" Modifiers="Control" />
                                         </Button.KeyboardAccelerators>
                                     </Button>
-                                    <Button Content="Nova mão" Command="{Binding NewHandCommand}" IsEnabled="{Binding CanStartNewHand}" Background="#33FFFFFF" Foreground="White" FontWeight="Bold" Padding="20,10" CornerRadius="8" BorderThickness="0" AutomationProperties.Name="Iniciar nova mao" AutomationProperties.HelpText="Atalho Control N">
+                                    <Button Content="{Binding NewHandButtonLabel}" Command="{Binding NewHandCommand}" IsEnabled="{Binding CanStartNewHand}" Background="#33FFFFFF" Foreground="White" FontWeight="Bold" Padding="20,10" CornerRadius="8" BorderThickness="0" AutomationProperties.Name="Iniciar nova mao" AutomationProperties.HelpText="Atalho Control N">
                                         <Button.KeyboardAccelerators>
                                             <KeyboardAccelerator Key="N" Modifiers="Control" />
                                         </Button.KeyboardAccelerators>
@@ -774,9 +804,53 @@
                                 </StackPanel>
                             </Border>
 
+                            <Border Background="#1AFFFFFF" BorderBrush="#66FFD54F" BorderThickness="1" CornerRadius="12" Padding="12" Visibility="{Binding ReplacementInviteVisibility}">
+                                <StackPanel Spacing="6">
+                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <TextBlock Text="Convite substituto:" Foreground="{StaticResource MacTextMuted}" FontSize="12" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding ReplacementInviteKey}" Foreground="{StaticResource MacTextYellow}" FontFamily="Consolas" FontSize="13" VerticalAlignment="Center"/>
+                                        <Button Content="Copiar" Command="{Binding CopyReplacementInviteCommand}" Background="#33FFFFFF" Foreground="White" BorderThickness="0" CornerRadius="8" Padding="8,4" FontSize="11"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <StackPanel Spacing="6" Visibility="{Binding MidMatchSeatsVisibility}">
+                                <TextBlock Text="Assentos da Mesa" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource MacTextPrimary}"/>
+                                <ItemsControl ItemsSource="{Binding LobbySeats}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="#1AFFFFFF" BorderBrush="{StaticResource MacPanelBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="8" Margin="0,0,0,6">
+                                                <StackPanel Spacing="4">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <TextBlock Text="{Binding DisplayLabel}" Foreground="{StaticResource MacTextPrimary}" FontSize="12" FontWeight="SemiBold"/>
+                                                        <TextBlock Text="{Binding ConnectionBadge}" Foreground="{StaticResource MacTextMuted}" FontSize="11"/>
+                                                    </StackPanel>
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Button Content="Votar host" Command="{Binding ElementName=RootPanel, Path=DataContext.VoteHostForSeatCommand}" CommandParameter="{Binding}" Visibility="{Binding CanVoteHost, Converter={StaticResource BoolToVisibilityConverter}}" Background="#33FFFFFF" Foreground="White" BorderThickness="0" CornerRadius="6" FontSize="11" Padding="8,4"/>
+                                                        <Button Content="Substituto" Command="{Binding ElementName=RootPanel, Path=DataContext.RequestReplacementInviteForSeatCommand}" CommandParameter="{Binding}" Visibility="{Binding CanRequestReplacement, Converter={StaticResource BoolToVisibilityConverter}}" Background="#33FFD54F" Foreground="{StaticResource MacTextDark}" BorderThickness="0" CornerRadius="6" FontSize="11" Padding="8,4"/>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+
                             <StackPanel Spacing="8">
                                 <TextBlock Text="Chat" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource MacTextPrimary}"/>
                                 <TextBlock Text="{Binding ChatHintText}" Foreground="{StaticResource MacTextMuted}" TextWrapping="Wrap" FontSize="12"/>
+                                <ItemsControl ItemsSource="{Binding PartnerQuickReplies}" Visibility="{Binding PartnerQuickRepliesVisibility}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" Spacing="6"/>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Content="{Binding}" Command="{Binding ElementName=RootPanel, Path=DataContext.SendQuickChatCommand}" CommandParameter="{Binding}" Background="#26FFFFFF" Foreground="White" FontSize="11" Padding="8,4" CornerRadius="8" BorderThickness="0"/>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                                 <Border Background="#0AFFFFFF" CornerRadius="8" MaxHeight="300" Padding="8">
                                     <ScrollViewer>
                                         <StackPanel Spacing="8">

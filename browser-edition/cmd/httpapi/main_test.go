@@ -758,3 +758,37 @@ func TestStaticHandlerServesIndexAndAssets(t *testing.T) {
 		t.Fatalf("GET /favicon-missing.ico = %d, want 404", w.Code)
 	}
 }
+
+func TestOversizedPayloadReturns413AndMissingSlotReturns400(t *testing.T) {
+	srv := newAPIServer()
+	sid := createSession(t, srv)
+
+	// Exceed MaxBytesReader (64KiB) -> 413 payload_too_large.
+	huge := `{"message":"` + strings.Repeat("x", 70*1024) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/sendChat", strings.NewReader(huge))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Session-ID", sid)
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusRequestEntityTooLarge)
+	}
+	var res map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode 413 body: %v", err)
+	}
+	if res["error_code"] != "payload_too_large" {
+		t.Fatalf("error_code = %v, want payload_too_large", res["error_code"])
+	}
+
+	// Missing slot on sendHostVote / requestReplacementInvite -> 400 missing_slot (never silent slot 0).
+	for _, action := range []string{"sendHostVote", "requestReplacementInvite"} {
+		code, errBody := postActionHTTP(t, srv, action, sid, map[string]interface{}{})
+		if code != http.StatusBadRequest {
+			t.Fatalf("%s status = %d, want %d", action, code, http.StatusBadRequest)
+		}
+		if errBody["error_code"] != "missing_slot" {
+			t.Fatalf("%s error_code = %v, want missing_slot", action, errBody["error_code"])
+		}
+	}
+}

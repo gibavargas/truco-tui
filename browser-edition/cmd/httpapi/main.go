@@ -2,23 +2,29 @@ package main
 
 import (
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"truco-tui/internal/appcore"
 )
+
+const maxBrowserSessions = 256
 
 type browserSession struct {
 	rt       *appcore.Runtime
@@ -43,12 +49,59 @@ func (s *sessionStore) get(id string) *browserSession {
 	return s.sessions[id]
 }
 
+func resolveAppDataDir() string {
+	dir, err := os.UserConfigDir()
+	if err != nil || strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	return filepath.Join(dir, "Truco")
+}
+
 func (s *sessionStore) create() string {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var expired []*appcore.Runtime
+	if len(s.sessions) >= maxBrowserSessions {
+		for id, bs := range s.sessions {
+			if bs == nil || time.Since(bs.lastSeen) > 30*time.Minute {
+				if bs != nil && bs.rt != nil {
+					expired = append(expired, bs.rt)
+				}
+				delete(s.sessions, id)
+			}
+		}
+	}
+	if len(s.sessions) >= maxBrowserSessions {
+		s.mu.Unlock()
+		for _, rt := range expired {
+			_ = rt.Close()
+		}
+		return ""
+	}
 	id := randomKey()
-	s.sessions[id] = &browserSession{rt: appcore.NewRuntime(), lastSeen: time.Now()}
+	s.sessions[id] = &browserSession{
+		rt:       appcore.NewRuntimeWithConfig(appcore.RuntimeConfig{AppDataDir: resolveAppDataDir()}),
+		lastSeen: time.Now(),
+	}
+	s.mu.Unlock()
+	for _, rt := range expired {
+		_ = rt.Close()
+	}
 	return id
+}
+
+func (s *sessionStore) closeAll() {
+	s.mu.Lock()
+	var all []*appcore.Runtime
+	for id, bs := range s.sessions {
+		if bs != nil && bs.rt != nil {
+			all = append(all, bs.rt)
+		}
+		delete(s.sessions, id)
+	}
+	s.mu.Unlock()
+	for _, rt := range all {
+		_ = rt.Close()
+	}
 }
 
 // sweep removes sessions that have been idle for longer than maxIdle and
@@ -126,7 +179,12 @@ func (srv *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&body); err != nil && err.Error() != "EOF" {
+		if err := decoder.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeJSON(w, http.StatusRequestEntityTooLarge, errResult("payload_too_large", "request body too large"))
+				return
+			}
 			writeJSON(w, http.StatusBadRequest, errResult("invalid_json_body", "invalid JSON body"))
 			return
 		}
@@ -142,6 +200,9 @@ func (srv *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (srv *apiServer) dispatch(action, sessionID string, body map[string]interface{}) (int, map[string]interface{}) {
 	if action == "createSession" {
 		id := srv.store.create()
+		if id == "" {
+			return http.StatusServiceUnavailable, errResult("session_limit_reached", "maximum concurrent browser sessions reached")
+		}
 		return http.StatusOK, map[string]interface{}{"ok": true, "sessionId": id}
 	}
 
@@ -260,16 +321,24 @@ func (srv *apiServer) dispatch(action, sessionID string, body map[string]interfa
 		return http.StatusOK, runtimeResult(bs.rt, true)
 
 	case "sendHostVote":
+		slot, ok := requireIntVal(body, "slot")
+		if !ok {
+			return http.StatusBadRequest, errResult("missing_slot", "missing or invalid slot")
+		}
 		if err := dispatchIntent(bs.rt, appcore.IntentVoteHost, appcore.HostVotePayload{
-			CandidateSeat: intVal(body, "slot", 0),
+			CandidateSeat: slot,
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "vote_host_failed", err)
 		}
 		return http.StatusOK, runtimeResult(bs.rt, true)
 
 	case "requestReplacementInvite":
+		slot, ok := requireIntVal(body, "slot")
+		if !ok {
+			return http.StatusBadRequest, errResult("missing_slot", "missing or invalid slot")
+		}
 		if err := dispatchIntent(bs.rt, appcore.IntentRequestReplacementInvite, appcore.ReplacementInvitePayload{
-			TargetSeat: intVal(body, "slot", 0),
+			TargetSeat: slot,
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "request_replacement_invite_failed", err)
 		}
@@ -548,6 +617,27 @@ func boolVal(body map[string]interface{}, key string, fallback bool) bool {
 	return fallback
 }
 
+func requireIntVal(body map[string]interface{}, key string) (int, bool) {
+	v, ok := body[key]
+	if !ok || v == nil {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(n))
+		if err != nil {
+			return 0, false
+		}
+		return parsed, true
+	default:
+		return 0, false
+	}
+}
+
 func randomKey() string {
 	var b [6]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -569,12 +659,20 @@ func main() {
 	srv := newAPIServer()
 	staticRoot := resolveStaticRoot()
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	go func() {
 		sweeper := time.NewTicker(5 * time.Minute)
 		defer sweeper.Stop()
-		for range sweeper.C {
-			if n := srv.store.sweep(2 * time.Hour); n > 0 {
-				log.Printf("expired %d idle browser session(s)", n)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-sweeper.C:
+				if n := srv.store.sweep(2 * time.Hour); n > 0 {
+					log.Printf("expired %d idle browser session(s)", n)
+				}
 			}
 		}
 	}()
@@ -596,7 +694,14 @@ func main() {
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       30 * time.Second,
 	}
-	if err := httpSrv.ListenAndServe(); err != nil {
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutdownCtx)
+		srv.store.closeAll()
+	}()
+	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}
 }

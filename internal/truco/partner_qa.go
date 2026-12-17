@@ -2,6 +2,7 @@ package truco
 
 import (
 	"strings"
+	"unicode"
 )
 
 // PartnerStrength representa a força da mão afirmada pelo parceiro.
@@ -145,22 +146,64 @@ type ParsedPartnerMessage struct {
 	Matched    bool
 }
 
+func stripCombiningAndFold(r rune) rune {
+	switch r {
+	case 'á', 'à', 'â', 'ã', 'ä', 'å':
+		return 'a'
+	case 'é', 'è', 'ê', 'ë':
+		return 'e'
+	case 'í', 'ì', 'î', 'ï':
+		return 'i'
+	case 'ó', 'ò', 'ô', 'õ', 'ö':
+		return 'o'
+	case 'ú', 'ù', 'û', 'ü':
+		return 'u'
+	case 'ç':
+		return 'c'
+	case 'ñ':
+		return 'n'
+	case 'ý', 'ÿ':
+		return 'y'
+	default:
+		return r
+	}
+}
+
 func normalizePartnerText(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
-	replacer := strings.NewReplacer(
-		"á", "a", "à", "a", "â", "a", "ã", "a",
-		"é", "e", "ê", "e",
-		"í", "i",
-		"ó", "o", "ô", "o", "õ", "o",
-		"ú", "u",
-		"ç", "c",
-	)
-	return replacer.Replace(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Me, r) {
+			continue
+		}
+		b.WriteRune(stripCombiningAndFold(r))
+	}
+	return b.String()
 }
 
 func containsAny(s string, patterns ...string) bool {
 	for _, p := range patterns {
 		if strings.Contains(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsPhrase(s string, patterns ...string) bool {
+	fields := strings.FieldsFunc(s, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	joined := " " + strings.Join(fields, " ") + " "
+	for _, p := range patterns {
+		pFields := strings.FieldsFunc(p, func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+		})
+		if len(pFields) == 0 {
+			continue
+		}
+		if strings.Contains(joined, " "+strings.Join(pFields, " ")+" ") {
 			return true
 		}
 	}
@@ -192,33 +235,37 @@ func ParsePartnerMessage(text string, hasPendingQuestion bool) ParsedPartnerMess
 
 	// 1. Detectar pergunta dirigida ao parceiro
 	hasQuestionMark := strings.Contains(norm, "?")
-	if containsAny(norm,
+	if containsPhrase(norm,
 		"tem algo", "tem alguma", "tem carta", "tem manilha", "tem zap", "tem jogo",
 		"ta forte", "esta forte", "como ta", "como esta", "e ai",
 		"da pra pedir", "da pra trucar", "pode trucar", "voce tem", "vc tem",
 		"got anything", "have anything", "anything good", "are you strong", "got manilha", "should we truco",
-	) || (hasQuestionMark && containsAny(norm, "manilha", "zap", "forte", "truco", "virada", "algo", "carta", "strong", "good", "hand")) {
+	) || (hasQuestionMark && containsPhrase(norm, "manilha", "zap", "forte", "truco", "virada", "algo", "carta", "strong", "good", "hand")) {
 		out.IsQuestion = true
 		out.Matched = true
 	}
 
-	// Se for puramente uma pergunta ("tem manilha?"), não interpretar como afirmação do próprio jogador
-	if out.IsQuestion {
-		return out
-	}
-
-	// 2. Detectar afirmação de força na mão
+	// 2. Detectar afirmação de força na mão (negações antes de afirmações positivas;
+	// se for pergunta, exigir afirmação explícita do próprio remetente).
 	switch {
-	case containsAny(norm,
+	case containsPhrase(norm,
+		"nao tenho manilha", "sem manilha", "nao tenho zap", "sem zap",
+		"nao to forte", "nao estou forte", "nao to bem", "nao estou bem",
+		"no manilha", "dont have manilha", "don t have manilha", "not strong",
+	):
+		out.Strength = PartnerStrengthWeak
+		out.Matched = true
+
+	case containsPhrase(norm,
 		"tenho zap", "to com zap", "com o zap", "tenho o zap", "zap aqui", "tenho manilha",
 		"to com manilha", "duas manilha", "2 manilha", "copas aqui", "tenho copas",
-		"7 de copas", "4 de paus", "espadilha", "pica fumo", "pica-fumo", "manilha",
-		"i have zap", "have manilha", "got manilha", "got zap",
-	) || containsWord(norm, "zap"):
+		"7 de copas", "4 de paus", "espadilha", "pica fumo", "pica-fumo",
+		"i have zap", "i have manilha", "have manilha",
+	) || (!out.IsQuestion && (containsWord(norm, "manilha") || containsWord(norm, "zap"))):
 		out.Strength = PartnerStrengthManilha
 		out.Matched = true
 
-	case containsAny(norm,
+	case containsPhrase(norm,
 		"nao tenho", "sem nada", "to fraco", "estou fraco", "to seco", "estou seco",
 		"mao ruim", "mao fraca", "to ruim", "so lixo", "nada aqui", "nada bom",
 		"tenho nada", "fraco aqui", "sem jogo", "zero aqui",
@@ -227,16 +274,16 @@ func ParsePartnerMessage(text string, hasPendingQuestion bool) ParsedPartnerMess
 		out.Strength = PartnerStrengthWeak
 		out.Matched = true
 
-	case containsAny(norm,
+	case containsPhrase(norm,
 		"to forte", "estou forte", "mao boa", "mao forte", "to bem", "estou bem",
 		"tenho 3", "tenho tres", "dois 3", "tenho jogo", "pode confiar", "eu garanto",
 		"to armado", "muito forte", "forte aqui", "boa aqui",
 		"im strong", "i am strong", "strong hand", "good hand", "got threes", "trust me",
-	) || containsWord(norm, "forte") || containsWord(norm, "strong"):
+	) || (!out.IsQuestion && (containsWord(norm, "forte") || containsWord(norm, "strong"))):
 		out.Strength = PartnerStrengthStrong
 		out.Matched = true
 
-	case containsAny(norm,
+	case containsPhrase(norm,
 		"mais ou menos", "meio termo", "carta media", "mao media", "razoavel",
 		"da pro gasto", "tenho 2", "tenho dois", "tenho as", "so um 3", "so um 2",
 		"so-so", "medium", "okay hand", "decent", "average",
@@ -245,30 +292,40 @@ func ParsePartnerMessage(text string, hasPendingQuestion bool) ParsedPartnerMess
 		out.Matched = true
 	}
 
-	// 3. Detectar intenção tática
+	// 3. Detectar intenção tática (checar negações primeiro)
 	switch {
-	case containsAny(norm,
+	case containsPhrase(norm,
+		"nao joga virada", "nao joga virado", "nao jogue virada", "nao jogue virado",
+		"nao vira", "nao cobre", "dont play facedown", "don t play facedown", "dont hide card",
+	):
+		// Negação explícita de jogar virada — não classificar como FaceDown.
+
+	case containsPhrase(norm,
 		"joga virada", "joga virado", "jogue virada", "pode virar", "vira a carta",
 		"esconde", "joga coberta", "coberta", "play facedown", "face down", "hide card",
-	) || containsWord(norm, "virada") || containsWord(norm, "virado"):
+	) || (!out.IsQuestion && (containsWord(norm, "virada") || containsWord(norm, "virado"))):
 		out.Intent = PartnerIntentFaceDown
 		out.Matched = true
 
-	case containsAny(norm,
-		"corre", "foge", "nao pede", "nao truca", "vai devagar", "calma", "segura o truco",
-		"fold", "dont truco", "don't truco", "play safe", "hold back",
-	):
+	case containsPhrase(norm, "nao corre", "nao foge", "dont fold", "don t fold"):
+		// Negação explícita de correr — não classificar como Fold.
+
+	case containsPhrase(norm,
+		"nao chama truco", "nao pede truco", "nao pede", "nao truca",
+		"corre", "foge", "vai devagar", "calma", "segura o truco",
+		"fold", "dont truco", "don t truco", "play safe", "hold back",
+	) || containsWord(norm, "corre") || containsWord(norm, "foge"):
 		out.Intent = PartnerIntentFold
 		out.Matched = true
 
-	case containsAny(norm,
+	case !out.IsQuestion && (containsPhrase(norm,
 		"pede truco", "chama truco", "pode pedir", "pode trucar", "sobe", "aumenta",
 		"truca", "chama seis", "pede seis", "call truco", "ask truco", "raise",
-	) || containsWord(norm, "truco") || containsWord(norm, "truca"):
+	) || containsWord(norm, "truco") || containsWord(norm, "truca")):
 		out.Intent = PartnerIntentTruco
 		out.Matched = true
 
-	case containsAny(norm,
+	case containsPhrase(norm,
 		"deixa comigo", "pode deixar", "eu cubro", "eu mato", "eu garanto", "fica tranquilo",
 		"i got it", "leave it to me", "i will cover",
 	):
@@ -294,6 +351,9 @@ func ParsePartnerMessage(text string, hasPendingQuestion bool) ParsedPartnerMess
 // GenerateCPUQuestion decide se o parceiro CPU deve fazer uma pergunta estratégica ao usuário
 // na mão atual (ex: "Tem algo aí, parceiro?"). Retorna (autor, pergunta, devePerguntar).
 func GenerateCPUQuestion(g *Game, humanID int, locale string) (string, string, bool) {
+	if g == nil {
+		return "", "", false
+	}
 	cpuID, cpuName, ok := g.CPUPartnerOf(humanID)
 	if !ok {
 		return "", "", false
@@ -401,32 +461,40 @@ func HandlePartnerChat(g *Game, humanID int, text string, locale string) (replyA
 	strong, medium := countStrongCards(cards, snap.CurrentHand.Manilha)
 	hq := evaluateHand(cards, snap.CurrentHand.Manilha)
 
-	// 1. Usuário perguntou ao CPU ("tem algo?", "tá forte?")
+	// 1. Usuário informou força da mão ou intenção tática (inclusive em mensagens mistas como "Tenho zap! Truco?")
+	if parsed.Strength != PartnerStrengthUnknown || parsed.Intent != PartnerIntentNone {
+		prev, hadPrev := g.PartnerSignalFor(cpuID)
+		sig := PartnerSignal{
+			FromPlayerID: humanID,
+			Strength:     parsed.Strength,
+			Intent:       parsed.Intent,
+			RawMessage:   strings.TrimSpace(text),
+			Round:        snap.CurrentHand.Round,
+		}
+		// Preserva informação anterior se o usuário só complementou (ex: antes disse "tenho manilha", agora disse "joga virada")
+		if hadPrev {
+			if sig.Strength == PartnerStrengthUnknown {
+				sig.Strength = prev.Strength
+			}
+			if sig.Intent == PartnerIntentNone {
+				if !(sig.Strength == PartnerStrengthWeak && prev.Intent == PartnerIntentTruco) {
+					sig.Intent = prev.Intent
+				}
+			}
+		}
+		g.SetPartnerSignal(humanID, sig)
+		if parsed.IsQuestion {
+			return cpuName, describeCPUHandReply(strong, medium, hq, isEN), true
+		}
+		return cpuName, acknowledgePartnerSignalReply(sig, strong, medium, hq, isEN), true
+	}
+
+	// 2. Usuário perguntou ao CPU ("tem algo?", "tá forte?")
 	if parsed.IsQuestion {
 		return cpuName, describeCPUHandReply(strong, medium, hq, isEN), true
 	}
 
-	// 2. Usuário informou força da mão ou intenção tática
-	prev, hadPrev := g.PartnerSignalFor(cpuID)
-	sig := PartnerSignal{
-		FromPlayerID: humanID,
-		Strength:     parsed.Strength,
-		Intent:       parsed.Intent,
-		RawMessage:   strings.TrimSpace(text),
-		Round:        snap.CurrentHand.Round,
-	}
-	// Preserva informação anterior se o usuário só complementou (ex: antes disse "tenho manilha", agora disse "joga virada")
-	if hadPrev {
-		if sig.Strength == PartnerStrengthUnknown {
-			sig.Strength = prev.Strength
-		}
-		if sig.Intent == PartnerIntentNone {
-			sig.Intent = prev.Intent
-		}
-	}
-	g.SetPartnerSignal(humanID, sig)
-
-	return cpuName, acknowledgePartnerSignalReply(sig, strong, medium, hq, isEN), true
+	return "", "", false
 }
 
 func describeCPUHandReply(strong, medium int, hq float64, isEN bool) string {

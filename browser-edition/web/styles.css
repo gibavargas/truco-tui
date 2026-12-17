@@ -1526,6 +1526,34 @@ button:disabled {
   min-height: 2.1rem;
   padding: 0.34rem 0.72rem;
   font-size: 0.78rem;
+  position: relative;
+}
+
+.drawer-unread-dot {
+  display: inline-block;
+  width: 0.52rem;
+  height: 0.52rem;
+  border-radius: 999px;
+  background: var(--accent-gold, #e5b85c);
+  margin-left: 0.38rem;
+  vertical-align: middle;
+  box-shadow: 0 0 0 2px rgba(229, 184, 92, 0.25);
+}
+
+.drawer-error-banner {
+  margin: 0;
+}
+
+.drawer-seats-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.drawer-seats-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
 }
 
 /* Row 2 & 3 Container: Board Stage + Action Dock */
@@ -2480,6 +2508,11 @@ button:disabled {
 .card-back.small {
   width: clamp(3.75rem, 4.5vw, 4.35rem);
   height: clamp(5.25rem, 6.2vw, 6.05rem);
+}
+
+.card-back.regular {
+  width: clamp(5rem, 6.2vw, 5.95rem);
+  height: clamp(7rem, 8.6vw, 8.35rem);
 }
 
 .card-back.tiny {
@@ -3745,6 +3778,17 @@ button:disabled {
     border-radius: 9px;
   }
 
+  .card-back.regular {
+    width: clamp(3.95rem, 21.5vw, 4.95rem);
+    height: clamp(5.45rem, 29.5vw, 6.85rem);
+  }
+
+  .player-seat.seat-top .player-cards {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.25rem;
+  }
+
   .card-face-regular .card-corner {
     font-size: clamp(0.7rem, 2.8vw, 0.8rem);
   }
@@ -3898,6 +3942,11 @@ button:disabled {
     width: clamp(3.65rem, 20.5vw, 4.45rem);
     min-height: clamp(5rem, 27.5vw, 6.15rem);
     padding: 0.22rem 0.28rem;
+  }
+
+  .card-back.regular {
+    width: clamp(3.65rem, 20.5vw, 4.45rem);
+    height: clamp(5rem, 27.5vw, 6.15rem);
   }
 
   .card-face-regular .card-center {

@@ -198,12 +198,19 @@ func NewGameFromSnapshot(s Snapshot) (*Game, error) {
 		trickPiles:      append([]TrickPile(nil), s.TrickPiles...),
 	}
 	copy(g.players, s.Players)
-	hasAnyHand := false
+	allValidHands := len(g.players) > 0
 	for i := range g.players {
 		g.players[i].ID = i
 		g.players[i].Hand = append([]Card(nil), s.Players[i].Hand...)
-		if len(g.players[i].Hand) > 0 {
-			hasAnyHand = true
+		if len(g.players[i].Hand) == 0 {
+			allValidHands = false
+			continue
+		}
+		for _, c := range g.players[i].Hand {
+			if c.Rank == "" || c.Suit == "" {
+				allValidHands = false
+				break
+			}
 		}
 	}
 	g.hand = s.CurrentHand
@@ -215,15 +222,28 @@ func NewGameFromSnapshot(s Snapshot) (*Game, error) {
 			g.hand.TrickWins[k] = v
 		}
 	}
+	g.lastTrickCards = append([]PlayedCard(nil), s.LastTrickCards...)
+	if s.HandAudit != nil {
+		g.handAudit = *CloneHandAudit(s.HandAudit)
+		if g.handCount == 0 && g.handAudit.HandNumber > 0 {
+			g.handCount = g.handAudit.HandNumber
+		}
+	}
+	if s.LastHandAudit != nil {
+		g.lastHandAudit = CloneHandAudit(s.LastHandAudit)
+		if g.handCount == 0 && g.lastHandAudit.HandNumber > 0 {
+			g.handCount = g.lastHandAudit.HandNumber
+		}
+	}
 	g.logs = append([]string(nil), s.Logs...)
 	if s.MatchPoints != nil {
 		g.points[0] = s.MatchPoints[0]
 		g.points[1] = s.MatchPoints[1]
 	}
-	// Failover anti-cheat: se o snapshot de recuperação veio sem mãos (redatado
-	// para não vazar cartas em trânsito) e a mão não terminou, distribui nova mão
-	// preservando o placar da partida.
-	if !hasAnyHand && !g.ended && !g.hand.Finished {
+	// Failover anti-cheat: se o snapshot de recuperação veio sem mãos válidas
+	// (redatado ou Mão de Ferro mascarada) e a mão não terminou, distribui nova
+	// mão preservando o placar da partida.
+	if !allValidHands && !g.ended && !g.hand.Finished {
 		g.startHandLocked(g.hand.Dealer)
 	}
 	return g, nil
@@ -246,6 +266,9 @@ func (g *Game) addLogLocked(msg string) {
 func (g *Game) StartNewHand() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.ended {
+		return
+	}
 	dealer := (g.hand.Dealer + 1) % g.numPlayers
 	g.startHandLocked(dealer)
 }
@@ -733,6 +756,9 @@ func (g *Game) RespondTruco(playerID int, accept bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	if g.ended || g.hand.Finished {
+		return errors.New("mão já finalizada")
+	}
 	if g.hand.PendingRaiseFor == -1 {
 		return errors.New("não há pedido de truco pendente")
 	}
@@ -818,17 +844,34 @@ func (g *Game) RaiseTruco(playerID int) error {
 }
 
 func (g *Game) snapshotLocked(forPlayer int, maskFaceDown bool) Snapshot {
+	forIdx := g.playerIndexByIDLocked(forPlayer)
+	forTeam := -1
+	if forIdx >= 0 {
+		forTeam = g.players[forIdx].Team
+	}
+	revealPartnerMaoDeOnze := g.numPlayers == 4 &&
+		g.hand.IsMaoDeOnze &&
+		!g.hand.IsMaoDeFerro &&
+		forTeam >= 0 &&
+		forTeam == g.hand.MaoDeOnzeTeam
+
 	players := make([]Player, len(g.players))
 	for i := range g.players {
 		players[i] = g.players[i]
-		players[i].Hand = append([]Card(nil), g.players[i].Hand...)
-	}
-	if maskFaceDown && g.hand.IsMaoDeFerro && !g.hand.Finished {
-		// Mão de Ferro (11 x 11): cartas no escuro — ninguém vê as próprias cartas até jogá-las na mesa.
-		for i := range players {
-			masked := make([]Card, len(players[i].Hand))
-			players[i].Hand = masked
+		if maskFaceDown && !g.hand.Finished {
+			if g.hand.IsMaoDeFerro {
+				// Mão de Ferro (11 x 11): cartas no escuro — ninguém vê as próprias cartas até jogá-las na mesa.
+				players[i].Hand = make([]Card, len(g.players[i].Hand))
+				continue
+			}
+			isSelf := i == forIdx
+			isRevealedPartner := revealPartnerMaoDeOnze && g.players[i].Team == forTeam
+			if !isSelf && !isRevealedPartner {
+				players[i].Hand = make([]Card, len(g.players[i].Hand))
+				continue
+			}
 		}
+		players[i].Hand = append([]Card(nil), g.players[i].Hand...)
 	}
 	logs := make([]string, len(g.logs))
 	copy(logs, g.logs)
@@ -891,11 +934,6 @@ func (g *Game) snapshotLocked(forPlayer int, maskFaceDown bool) Snapshot {
 		pendingTo = nextStake(g.hand.Stake)
 	}
 
-	forIdx := g.playerIndexByIDLocked(forPlayer)
-	forTeam := -1
-	if forIdx >= 0 {
-		forTeam = g.players[forIdx].Team
-	}
 	canAskTruco := !g.ended &&
 		!g.hand.Finished &&
 		!g.hand.MaoDeOnzePending &&
@@ -950,6 +988,9 @@ func (g *Game) AuthoritativeSnapshot() Snapshot {
 func (g *Game) IsCPUTurn() (bool, int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.ended || g.hand.Finished {
+		return false, -1
+	}
 	if g.hand.MaoDeOnzePending && g.hand.MaoDeOnzeTeam != -1 {
 		for _, p := range g.players {
 			if p.Team == g.hand.MaoDeOnzeTeam && !p.CPU {
@@ -1033,6 +1074,21 @@ func (g *Game) PlayerName(playerID int) string {
 		return ""
 	}
 	return g.players[pi].Name
+}
+
+func (g *Game) SetPlayerName(playerID int, name string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pi := g.playerIndexByIDLocked(playerID)
+	if pi < 0 {
+		return false
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || g.players[pi].Name == trimmed {
+		return false
+	}
+	g.players[pi].Name = trimmed
+	return true
 }
 
 func (g *Game) HandCards(playerID int) []Card {

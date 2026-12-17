@@ -45,7 +45,20 @@ public class StringProvider : IStringProvider
             ["stake.12"] = "12",
             ["game.idle"] = "idle",
             ["team.us"] = "0",
-            ["team.them"] = "1"
+            ["team.them"] = "1",
+            ["team.us.title"] = "NÓS",
+            ["team.them.title"] = "ELES",
+            ["mao11.banner"] = "⚡ MÃO DE 11! (vale 3 tentos)",
+            ["mao11.sub"] = "Jogue valendo 3 pontos ou corra (+1 adversário).",
+            ["mao11.waiting"] = "⏳ MÃO DE 11 DO ADVERSÁRIO — Aguardando...",
+            ["mao_ferro.banner"] = "🔥 MÃO DE FERRO (11 × 11) — CARTAS NO ESCURO",
+            ["mao_ferro.sub"] = "Pedir truco com 11 pontos = derrota automática!",
+            ["truco.warning_11"] = "⚠ Atenção: pedir truco com 11 pontos implica derrota automática!",
+            ["hand.summary.format"] = "Mão local: {0} cartas  |  Rodada {1}/3",
+            ["hand.waiting"] = "Aguardando jogada",
+            ["hand.respond"] = "Seu time responde ao pedido",
+            ["mao11.play"] = "[A] Jogar Mão de 11 (3)",
+            ["mao11.fold"] = "[R] Correr (+1)"
         },
         ["en-US"] = new Dictionary<string, string>
         {
@@ -76,7 +89,20 @@ public class StringProvider : IStringProvider
             ["stake.12"] = "12",
             ["game.idle"] = "idle",
             ["team.us"] = "0",
-            ["team.them"] = "1"
+            ["team.them"] = "1",
+            ["team.us.title"] = "US",
+            ["team.them.title"] = "THEM",
+            ["mao11.banner"] = "⚡ HAND OF 11! (worth 3 pts)",
+            ["mao11.sub"] = "Play for 3 points or fold (+1 opponent).",
+            ["mao11.waiting"] = "⏳ OPPONENT'S HAND OF 11 — Waiting...",
+            ["mao_ferro.banner"] = "🔥 IRON HAND (11 × 11) — BLIND CARDS",
+            ["mao_ferro.sub"] = "Calling Truco at 11 points = automatic defeat!",
+            ["truco.warning_11"] = "⚠ Warning: calling Truco at 11 points causes automatic defeat!",
+            ["hand.summary.format"] = "Local hand: {0} cards  |  Trick {1}/3",
+            ["hand.waiting"] = "Waiting for play",
+            ["hand.respond"] = "Your team responds to call",
+            ["mao11.play"] = "[A] Play Hand of 11 (3)",
+            ["mao11.fold"] = "[R] Fold (+1)"
         }
     };
 

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -54,7 +55,7 @@ type HostSession struct {
 	peerHosts            map[int]string
 	tableHostSeat        int
 	hostVotes            map[int]int
-	replaceInvites       map[string]int
+	replaceInvites       map[string]replaceInviteEntry
 	acceptRate           map[string]acceptRateState
 	seatRate             map[int]seatRateState
 	chatGuard            *chatguard.Limiter
@@ -121,6 +122,11 @@ type seatRateState struct {
 	control     int
 }
 
+type replaceInviteEntry struct {
+	seat      int
+	expiresAt time.Time
+}
+
 func randomToken() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -160,6 +166,7 @@ type RecoveredHostState struct {
 	SeatSessionIDs        map[int]string
 	PeerHosts             map[int]string
 	TableHostSeat         int
+	InitialStates         map[int]truco.Snapshot
 }
 
 func NewRecoveredHostSession(bindAddr, hostName string, numPlayers int, state RecoveredHostState, cfg HostConfig) (*HostSession, string, error) {
@@ -170,6 +177,9 @@ func NewRecoveredHostSession(bindAddr, hostName string, numPlayers int, state Re
 	tlsSeed := strings.TrimSpace(state.TLSSeed)
 	if tlsSeed == "" {
 		return nil, "", errors.New("seed TLS de recuperação inválido")
+	}
+	if len(state.Slots) != numPlayers {
+		return nil, "", errors.New("slots de recuperação inválidos")
 	}
 	if strings.TrimSpace(cfg.RelayURL) != "" {
 		cfg.RelaySessionID = strings.TrimSpace(cfg.RelaySessionID)
@@ -190,58 +200,10 @@ func NewRecoveredHostSession(bindAddr, hostName string, numPlayers int, state Re
 			return nil, "", errors.New("tailnet session inválida para recuperação")
 		}
 	}
-	hs, key, err := newHostSession(bindAddr, hostName, numPlayers, token, tlsSeed, cfg)
-	if err != nil {
-		return nil, "", err
-	}
-	hs.mu.Lock()
-	if len(state.Slots) != numPlayers {
-		hs.mu.Unlock()
-		_ = hs.Close()
-		return nil, "", errors.New("slots de recuperação inválidos")
-	}
-	copy(hs.slots, state.Slots)
-	if hs.slots[0] == "" {
-		hs.slots[0] = hostName
-	}
-	hs.hostName = hs.slots[0]
-	hs.started = true
-	hs.tableHostSeat = 0
-	if state.TableHostSeat >= 0 && state.TableHostSeat < numPlayers {
-		hs.tableHostSeat = state.TableHostSeat
-	}
-	if hs.seatID == nil {
-		hs.seatID = map[int]string{}
-	}
-	for seat := 0; seat < numPlayers; seat++ {
-		if sid, ok := state.SeatSessionIDs[seat]; ok && strings.TrimSpace(sid) != "" {
-			hs.seatID[seat] = sid
-			continue
-		}
-		if seat == 0 {
-			continue
-		}
-		sid, sidErr := randomToken()
-		if sidErr != nil {
-			hs.mu.Unlock()
-			_ = hs.Close()
-			return nil, "", sidErr
-		}
-		hs.seatID[seat] = sid
-	}
-	for seat, host := range state.PeerHosts {
-		if seat < 0 || seat >= numPlayers {
-			continue
-		}
-		if normalized := normalizeAdvertiseHost(host); normalized != "" {
-			hs.peerHosts[seat] = normalized
-		}
-	}
-	hs.mu.Unlock()
-	return hs, key, nil
+	return newHostSession(bindAddr, hostName, numPlayers, token, tlsSeed, cfg, &state)
 }
 
-func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed string, cfg HostConfig) (*HostSession, string, error) {
+func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed string, cfg HostConfig, recovered ...*RecoveredHostState) (*HostSession, string, error) {
 	if numPlayers != 2 && numPlayers != 4 {
 		return nil, "", errors.New("numPlayers deve ser 2 ou 4")
 	}
@@ -351,10 +313,10 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 			relayQUICAddr = published.QuicAddr
 			relayTCPAddr = firstNonEmpty(published.TCPAddr, relayTCPAddrFromURL(cfg.RelayURL))
 		}
-		if strings.TrimSpace(relayQUICAddr) == "" {
+		if strings.TrimSpace(relayQUICAddr) == "" || isUnspecifiedHost(relayQUICAddr) {
 			relayQUICAddr = relayQUICAddrFromURL(cfg.RelayURL)
 		}
-		if strings.TrimSpace(relayTCPAddr) == "" {
+		if strings.TrimSpace(relayTCPAddr) == "" || isUnspecifiedHost(relayTCPAddr) {
 			relayTCPAddr = relayTCPAddrFromURL(cfg.RelayURL)
 		}
 		relayAcceptor, err = netrelay.OpenHostAcceptor(ctx, relaySec, relayQUICAddr, relayTCPAddr, relaySessionID, hostPeerID, hostCredential)
@@ -365,13 +327,37 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 		rawListener := newConnListener(relayAcceptor.Addr())
 		ln = tls.NewListener(rawListener, tlsCfg)
 		go func() {
+			defer func() { _ = rawListener.Close() }()
+			curAcceptor := relayAcceptor
 			for {
-				c, aerr := relayAcceptor.Accept()
-				if aerr != nil {
-					_ = rawListener.Close()
+				c, aerr := curAcceptor.Accept()
+				if aerr == nil {
+					if perr := rawListener.push(c); perr != nil {
+						closeConnWithLog(c, "relay listener closed")
+						return
+					}
+					continue
+				}
+				if ctx.Err() != nil {
 					return
 				}
-				_ = rawListener.push(c)
+				logNetf("relay acceptor error (%v); tentando re-registrar...", aerr)
+				for attempt := 0; attempt < 5 && ctx.Err() == nil; attempt++ {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(time.Duration(attempt+1) * 500 * time.Millisecond):
+					}
+					nextAcc, rerr := netrelay.OpenHostAcceptor(ctx, relaySec, relayQUICAddr, relayTCPAddr, relaySessionID, hostPeerID, hostCredential)
+					if rerr == nil {
+						_ = curAcceptor.Close()
+						curAcceptor = nextAcc
+						break
+					}
+					if attempt == 4 {
+						return
+					}
+				}
 			}
 		}()
 		inviteBase.TransportVersion = 2
@@ -423,7 +409,7 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 		peerHosts:            map[int]string{},
 		tableHostSeat:        0,
 		hostVotes:            map[int]int{},
-		replaceInvites:       map[string]int{},
+		replaceInvites:       map[string]replaceInviteEntry{},
 		acceptRate:           map[string]acceptRateState{},
 		seatRate:             map[int]seatRateState{},
 		chatGuard:            chatguard.NewDefaultLimiter(),
@@ -456,14 +442,26 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 		}
 		hs.inviteBase.RelayAuthorityPeer = hs.peerHosts[0]
 	}
+	cleanupResources := func() {
+		cancel()
+		if relayAcceptor != nil {
+			_ = relayAcceptor.Close()
+		}
+		if err := ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			logNetf("close listener (newHostSession cleanup): %v", err)
+		}
+		if tailnet != nil {
+			tailnet.listener = nil
+			_ = tailnet.Close()
+		}
+	}
+
 	if cfg.TransportMode == TransportTailnetTSNetV1 && strings.TrimSpace(hs.inviteBase.TailnetJoinTicket) == "" {
 		mintCtx, mintCancel := context.WithTimeout(ctx, defaultTailnetRequestTimeout)
 		ticketResp, ticketErr := mintTailnetJoinTicket(mintCtx, cfg, "", "auto", 0)
 		mintCancel()
 		if ticketErr != nil {
-			if cerr := ln.Close(); cerr != nil {
-				logNetf("close listener (tailnet mint ticket failure): %v", cerr)
-			}
+			cleanupResources()
 			return nil, "", ticketErr
 		}
 		hs.inviteBase.TailnetJoinTicket = ticketResp.JoinTicket
@@ -477,9 +475,7 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 			DesiredRole:    "auto",
 		})
 		if ticketErr != nil {
-			if cerr := ln.Close(); cerr != nil {
-				logNetf("close listener (mint ticket failure): %v", cerr)
-			}
+			cleanupResources()
 			return nil, "", ticketErr
 		}
 		hs.inviteBase.RelayJoinTicket = ticketResp.JoinTicket
@@ -488,13 +484,55 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 
 	key, err := EncodeInviteKey(hs.inviteBase)
 	if err != nil {
-		if cerr := ln.Close(); cerr != nil {
-			logNetf("close listener (key encode failure): %v", cerr)
-		}
+		cleanupResources()
 		return nil, "", err
 	}
+
+	if len(recovered) > 0 && recovered[0] != nil {
+		rec := recovered[0]
+		copy(hs.slots, rec.Slots)
+		if hs.slots[0] == "" {
+			hs.slots[0] = hostName
+		}
+		hs.hostName = hs.slots[0]
+		hs.started = true
+		hs.tableHostSeat = 0
+		if rec.TableHostSeat >= 0 && rec.TableHostSeat < numPlayers {
+			hs.tableHostSeat = rec.TableHostSeat
+		}
+		for seat := 0; seat < numPlayers; seat++ {
+			if sid, ok := rec.SeatSessionIDs[seat]; ok && strings.TrimSpace(sid) != "" {
+				hs.seatID[seat] = sid
+				continue
+			}
+			if seat == 0 {
+				continue
+			}
+			sid, sidErr := randomToken()
+			if sidErr != nil {
+				cleanupResources()
+				return nil, "", sidErr
+			}
+			hs.seatID[seat] = sid
+		}
+		for seat, host := range rec.PeerHosts {
+			if seat < 0 || seat >= numPlayers {
+				continue
+			}
+			if normalized := normalizeAdvertiseHost(host); normalized != "" {
+				hs.peerHosts[seat] = normalized
+			}
+		}
+		for seat, snap := range rec.InitialStates {
+			if seat > 0 && seat < numPlayers {
+				hs.lastState[seat] = cloneSnapshot(snap)
+			}
+		}
+	}
+
 	go hs.acceptLoop()
 	go hs.heartbeatLoop()
+	go hs.relayHeartbeatLoop()
 	return hs, key, nil
 }
 
@@ -554,6 +592,7 @@ func (c HostConfig) normalized() HostConfig {
 
 func (h *HostSession) Events() <-chan string        { return h.events }
 func (h *HostSession) Actions() <-chan ClientAction { return h.actions }
+func (h *HostSession) Done() <-chan struct{}        { return h.ctx.Done() }
 
 func (h *HostSession) Close() error {
 	h.mu.Lock()
@@ -737,9 +776,7 @@ func (h *HostSession) CastHostVote(voterSeat, candidateSeat int) error {
 }
 
 func (h *HostSession) RequestReplacementInvite(requesterSeat, targetSeat int) (string, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.createReplacementInviteLocked(requesterSeat, targetSeat)
+	return h.createReplacementInvite(requesterSeat, targetSeat)
 }
 
 func (h *HostSession) chooseSlotLocked(role string) int {
@@ -790,19 +827,20 @@ func remoteIP(addr string) string {
 
 func normalizeAdvertiseHost(host string) string {
 	host = strings.TrimSpace(host)
-	host = strings.TrimPrefix(host, "[")
-	host = strings.TrimSuffix(host, "]")
 	if host == "" {
 		return ""
 	}
-	if strings.Contains(host, ":") {
-		parsed, _, err := net.SplitHostPort(host)
-		if err == nil {
-			host = parsed
-		}
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		host = parsed
+	}
+	host = strings.TrimPrefix(host, "[")
+	host = strings.TrimSuffix(host, "]")
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return ""
 	}
 	lower := strings.ToLower(host)
-	if lower == "0.0.0.0" || lower == "::" || lower == "::1" || lower == "localhost" {
+	if lower == "0.0.0.0" || lower == "::" || lower == "localhost" {
 		return ""
 	}
 	return host
@@ -822,14 +860,14 @@ func buildInviteAddr(listenAddr, advertiseHost string) string {
 
 func sanitizeHostLiteral(host string) string {
 	host = strings.TrimSpace(host)
-	host = strings.TrimPrefix(host, "[")
-	host = strings.TrimSuffix(host, "]")
 	if host == "" {
 		return ""
 	}
 	if parsed, _, err := net.SplitHostPort(host); err == nil {
 		host = parsed
 	}
+	host = strings.TrimPrefix(host, "[")
+	host = strings.TrimSuffix(host, "]")
 	return strings.TrimSpace(host)
 }
 
@@ -888,44 +926,37 @@ func detectAdvertiseHost() string {
 	return ipv6Candidate
 }
 
-func relayQUICAddrFromURL(relayURL string) string {
-	u, err := url.Parse(strings.TrimSpace(relayURL))
+func parseRelayHostPort(relayURL, defaultPort string) string {
+	raw := strings.TrimSpace(relayURL)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
 	if err != nil {
 		return ""
 	}
-	host := strings.TrimSpace(u.Host)
-	if host == "" {
-		host = strings.TrimSpace(relayURL)
+	hostname := strings.TrimSpace(u.Hostname())
+	if hostname == "" {
+		return ""
 	}
-	h, p, err := net.SplitHostPort(host)
-	if err != nil {
-		return host
+	port := strings.TrimSpace(u.Port())
+	if port == "" || port == "443" {
+		port = defaultPort
 	}
-	if p == "" || p == "443" {
-		return net.JoinHostPort(h, "9444")
-	}
-	return host
+	return net.JoinHostPort(hostname, port)
+}
+
+func relayQUICAddrFromURL(relayURL string) string {
+	return parseRelayHostPort(relayURL, "9444")
 }
 
 // relayTCPAddrFromURL deriva o endereço TCP do túnel a partir da URL https do
 // relay (mesma regra de portas do relay: 443→9445, explícita mantém a porta).
 func relayTCPAddrFromURL(relayURL string) string {
-	u, err := url.Parse(strings.TrimSpace(relayURL))
-	if err != nil {
-		return ""
-	}
-	host := strings.TrimSpace(u.Host)
-	if host == "" {
-		host = strings.TrimSpace(relayURL)
-	}
-	h, p, err := net.SplitHostPort(host)
-	if err != nil {
-		return host
-	}
-	if p == "" || p == "443" {
-		return net.JoinHostPort(h, "9445")
-	}
-	return host
+	return parseRelayHostPort(relayURL, "9445")
 }
 
 func relayClientSecurity(relayURL, pin string) netrelay.ClientSecurity {
@@ -1135,50 +1166,73 @@ func (h *HostSession) maybeWarnTLSExpiryLocked(now time.Time) {
 	h.broadcastLocked(Message{Type: "system", Text: text})
 }
 
-func (h *HostSession) createReplacementInviteLocked(requesterSeat, targetSeat int) (string, error) {
+func (h *HostSession) createReplacementInvite(requesterSeat, targetSeat int) (string, error) {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return "", errors.New("sessão encerrada")
+	}
 	if !h.started {
+		h.mu.Unlock()
 		return "", errors.New("convites de reposição disponíveis apenas durante a partida")
 	}
 	if requesterSeat != h.tableHostSeat {
+		h.mu.Unlock()
 		return "", errors.New("apenas o host atual da mesa pode gerar convites de reposição")
 	}
 	if targetSeat <= 0 || targetSeat >= h.numPlayers {
+		h.mu.Unlock()
 		return "", errors.New("slot de reposição inválido")
 	}
 	if h.slots[targetSeat] == "" {
+		h.mu.Unlock()
 		return "", errors.New("slot não ocupado")
 	}
 	if _, connected := h.clients[targetSeat]; connected {
+		h.mu.Unlock()
 		return "", errors.New("slot já está conectado")
 	}
 	replaceToken, err := randomToken()
 	if err != nil {
+		h.mu.Unlock()
 		return "", err
 	}
-	h.replaceInvites[replaceToken] = targetSeat
+	h.replaceInvites[replaceToken] = replaceInviteEntry{
+		seat:      targetSeat,
+		expiresAt: time.Now().UTC().Add(5 * time.Minute),
+	}
 	inv := h.inviteBase
 	inv.ReplaceToken = replaceToken
-	if h.cfg.TransportMode == TransportTailnetTSNetV1 {
-		mintCtx, mintCancel := context.WithTimeout(h.ctx, defaultTailnetRequestTimeout)
-		ticketResp, err := mintTailnetJoinTicket(mintCtx, h.cfg, "", "auto", targetSeat)
+	cfg := h.cfg
+	tableHostPeer := h.peerHosts[h.tableHostSeat]
+	ctx := h.ctx
+	h.mu.Unlock()
+
+	if cfg.TransportMode == TransportTailnetTSNetV1 {
+		mintCtx, mintCancel := context.WithTimeout(ctx, defaultTailnetRequestTimeout)
+		ticketResp, err := mintTailnetJoinTicket(mintCtx, cfg, "", "auto", targetSeat)
 		mintCancel()
 		if err != nil {
+			h.mu.Lock()
 			delete(h.replaceInvites, replaceToken)
+			h.mu.Unlock()
 			return "", err
 		}
 		inv.TailnetJoinTicket = ticketResp.JoinTicket
-		inv.TailnetAuthorityNode = firstNonEmpty(h.peerHosts[h.tableHostSeat], inv.TailnetAuthorityNode)
+		inv.TailnetAuthorityNode = firstNonEmpty(tableHostPeer, inv.TailnetAuthorityNode)
 		inv.ExpiresAt = nonZeroTime(ticketResp.ExpiresAt, time.Now().UTC().Add(5*time.Minute)).UTC().Format(time.RFC3339)
-	} else if h.cfg.TransportMode == TransportRelayQUICV2 {
-		ticketResp, err := netrelay.MintJoinTicket(h.cfg.RelayURL, relayClientSecurity(h.cfg.RelayURL, h.cfg.RelaySPKIPin), netrelay.MintJoinTicketRequest{
-			SessionID:      h.cfg.RelaySessionID,
-			HostAdminToken: h.cfg.RelayHostAdminToken,
+	} else if cfg.TransportMode == TransportRelayQUICV2 {
+		ticketResp, err := netrelay.MintJoinTicket(cfg.RelayURL, relayClientSecurity(cfg.RelayURL, cfg.RelaySPKIPin), netrelay.MintJoinTicketRequest{
+			SessionID:      cfg.RelaySessionID,
+			HostAdminToken: cfg.RelayHostAdminToken,
 			PlayerName:     "",
 			DesiredRole:    "auto",
 			TargetSeat:     targetSeat,
 		})
 		if err != nil {
+			h.mu.Lock()
 			delete(h.replaceInvites, replaceToken)
+			h.mu.Unlock()
 			return "", err
 		}
 		inv.RelayJoinTicket = ticketResp.JoinTicket
@@ -1262,18 +1316,35 @@ func (h *HostSession) writeToSeatLocked(seat int, msg Message) bool {
 	return true
 }
 
+func (h *HostSession) writeToSeatRawLocked(seat int, msg Message) bool {
+	c, ok := h.clients[seat]
+	if !ok {
+		return false
+	}
+	if msg.ProtocolVersion == 0 {
+		msg.ProtocolVersion = h.protocolVersionForSeatLocked(seat)
+	}
+	if err := writeMessage(c, msg); err != nil {
+		return false
+	}
+	return true
+}
+
 func (h *HostSession) broadcastLocked(msg Message) {
-	changed := false
+	var failedSeats []int
 	seats := make([]int, 0, len(h.clients))
 	for seat := range h.clients {
 		seats = append(seats, seat)
 	}
 	for _, seat := range seats {
-		if !h.writeToSeatLocked(seat, msg) {
-			changed = true
+		if !h.writeToSeatRawLocked(seat, msg) {
+			failedSeats = append(failedSeats, seat)
 		}
 	}
-	if changed && !h.started && msg.Type != "lobby_update" {
+	for _, seat := range failedSeats {
+		h.dropClientLocked(seat, "erro de escrita")
+	}
+	if len(failedSeats) > 0 && msg.Type != "lobby_update" {
 		h.broadcastLobbyLocked()
 	}
 }
@@ -1340,7 +1411,8 @@ func (h *HostSession) heartbeatLoop() {
 		}
 		now := time.Now()
 		h.maybeWarnTLSExpiryLocked(now)
-		changed := false
+		var timedOutSeats []int
+		var failedSeats []int
 		seats := make([]int, 0, len(h.clients))
 		for seat := range h.clients {
 			seats = append(seats, seat)
@@ -1351,18 +1423,55 @@ func (h *HostSession) heartbeatLoop() {
 			}
 			last := h.lastPong[seat]
 			if !last.IsZero() && now.Sub(last) > h.cfg.HeartbeatTimeout {
-				h.dropClientLocked(seat, "heartbeat timeout")
-				changed = true
+				timedOutSeats = append(timedOutSeats, seat)
 				continue
 			}
-			if !h.writeToSeatLocked(seat, Message{Type: "ping", HeartbeatUnix: now.Unix()}) {
-				changed = true
+			if !h.writeToSeatRawLocked(seat, Message{Type: "ping", HeartbeatUnix: now.Unix()}) {
+				failedSeats = append(failedSeats, seat)
 			}
 		}
-		if changed && !h.started {
+		for _, seat := range timedOutSeats {
+			h.dropClientLocked(seat, "heartbeat timeout")
+		}
+		for _, seat := range failedSeats {
+			h.dropClientLocked(seat, "erro de escrita")
+		}
+		if len(timedOutSeats) > 0 || len(failedSeats) > 0 {
 			h.broadcastLobbyLocked()
 		}
 		h.mu.Unlock()
+	}
+}
+
+func (h *HostSession) relayHeartbeatLoop() {
+	tk := time.NewTicker(5 * time.Minute)
+	defer tk.Stop()
+	for {
+		select {
+		case <-h.ctx.Done():
+			return
+		case <-tk.C:
+		}
+		h.mu.Lock()
+		closed := h.closed
+		mode := h.cfg.TransportMode
+		relayURL := h.cfg.RelayURL
+		pin := h.cfg.RelaySPKIPin
+		sid := h.cfg.RelaySessionID
+		peerID := h.cfg.RelayHostPeerID
+		cred := h.cfg.RelayHostCredential
+		epoch := h.epoch
+		h.mu.Unlock()
+		if closed || mode != TransportRelayQUICV2 || strings.TrimSpace(relayURL) == "" ||
+			strings.TrimSpace(sid) == "" || strings.TrimSpace(peerID) == "" || strings.TrimSpace(cred) == "" {
+			continue
+		}
+		_ = netrelay.Heartbeat(relayURL, relayClientSecurity(relayURL, pin), netrelay.HeartbeatRequest{
+			SessionID:      sid,
+			PeerID:         peerID,
+			PeerCredential: cred,
+			Epoch:          epoch,
+		})
 	}
 }
 
@@ -1408,6 +1517,7 @@ func (h *HostSession) handleConn(conn net.Conn) {
 	reconnect := false
 	replacement := false
 	replacementToken := ""
+	var replacementEntry replaceInviteEntry
 	previousSlotName := ""
 	previousSessionID := ""
 	hadPreviousSessionID := false
@@ -1423,13 +1533,17 @@ func (h *HostSession) handleConn(conn net.Conn) {
 			}
 			reconnect = true
 		} else if joinMsg.ReplaceToken != "" {
-			target, ok := h.replaceInvites[joinMsg.ReplaceToken]
-			if !ok {
+			entry, ok := h.replaceInvites[joinMsg.ReplaceToken]
+			if !ok || (!entry.expiresAt.IsZero() && time.Now().UTC().After(entry.expiresAt)) {
+				if ok {
+					delete(h.replaceInvites, joinMsg.ReplaceToken)
+				}
 				h.mu.Unlock()
 				_ = writeMessage(conn, Message{Type: "error", Error: "convite de reposição inválido"})
 				closeConnWithLog(conn, "invalid replacement invite")
 				return
 			}
+			target := entry.seat
 			if _, connected := h.clients[target]; connected {
 				h.mu.Unlock()
 				_ = writeMessage(conn, Message{Type: "error", Error: "slot já reconectado"})
@@ -1438,6 +1552,7 @@ func (h *HostSession) handleConn(conn net.Conn) {
 			}
 			slot = target
 			replacementToken = joinMsg.ReplaceToken
+			replacementEntry = entry
 			previousSlotName = h.slots[slot]
 			previousSessionID, hadPreviousSessionID = h.seatID[slot]
 			h.slots[slot] = joinMsg.Name
@@ -1492,6 +1607,12 @@ func (h *HostSession) handleConn(conn net.Conn) {
 		pqCiphertext = ctB64
 		h.seatPQKey[slot] = derivePQActionKey(sharedSecret, h.token, h.seatID[slot])
 		h.seatActionSeq[slot] = 0
+	} else if joinMsg.ProtocolVersion >= 2 {
+		h.dropClientLocked(slot, "chave ML-KEM-768 ausente")
+		h.mu.Unlock()
+		_ = writeMessage(conn, Message{Type: "error", Error: "chave pós-quântica obrigatória no protocolo v2"})
+		closeConnWithLog(conn, "missing pq encap key in v2")
+		return
 	} else {
 		delete(h.seatPQKey, slot)
 		delete(h.seatActionSeq, slot)
@@ -1510,6 +1631,7 @@ func (h *HostSession) handleConn(conn net.Conn) {
 		ProtocolVersion: joinMsg.ProtocolVersion,
 		Assigned:        slot,
 		NumPlayers:      h.numPlayers,
+		Started:         h.started,
 		Slots:           append([]string{}, h.slots...),
 		ConnectedSeats:  h.connectedSeatsLocked(),
 		HostSeat:        h.tableHostSeat,
@@ -1524,7 +1646,7 @@ func (h *HostSession) handleConn(conn net.Conn) {
 				delete(h.seatID, slot)
 			}
 			if replacementToken != "" {
-				h.replaceInvites[replacementToken] = slot
+				h.replaceInvites[replacementToken] = replacementEntry
 			}
 		}
 		h.dropClientLocked(slot, "falha no handshake")
@@ -1535,8 +1657,35 @@ func (h *HostSession) handleConn(conn net.Conn) {
 	if replacementToken != "" {
 		delete(h.replaceInvites, replacementToken)
 	}
-	if reconnect && hasCachedState {
+	if reconnect {
+		for tok, entry := range h.replaceInvites {
+			if entry.seat == slot {
+				delete(h.replaceInvites, tok)
+			}
+		}
+	}
+	if h.started && (reconnect || replacement) {
+		if err := writeMessage(conn, Message{
+			Type:            "game_start",
+			ProtocolVersion: joinMsg.ProtocolVersion,
+			Slots:           append([]string{}, h.slots...),
+			ConnectedSeats:  h.connectedSeatsLocked(),
+			HostSeat:        h.tableHostSeat,
+			NumPlayers:      h.numPlayers,
+		}); err != nil {
+			h.dropClientLocked(slot, "falha ao sinalizar início da partida")
+			h.mu.Unlock()
+			closeConnWithLog(conn, "reconnect game_start sync failure")
+			return
+		}
+	}
+	if (reconnect || replacement) && hasCachedState {
 		snap := cloneSnapshot(cachedState)
+		if replacement {
+			if snap.Players != nil && slot >= 0 && slot < len(snap.Players) {
+				snap.Players[slot].Name = joinMsg.Name
+			}
+		}
 		if err := writeMessage(conn, Message{
 			Type:                  "game_state",
 			ProtocolVersion:       joinMsg.ProtocolVersion,
@@ -1564,9 +1713,11 @@ func (h *HostSession) handleConn(conn net.Conn) {
 		h.broadcastLobbyLocked()
 		h.sendEventLocked(fmt.Sprintf("%s entrou no slot %d.", joinMsg.Name, slot+1))
 	} else if replacement {
+		h.broadcastLobbyLocked()
 		h.sendEventLocked(fmt.Sprintf("%s entrou no slot %d como substituto (CPU provisório removido).", joinMsg.Name, slot+1))
 		h.broadcastLocked(Message{Type: "system", Text: fmt.Sprintf("%s assumiu o slot %d.", joinMsg.Name, slot+1)})
 	} else {
+		h.broadcastLobbyLocked()
 		h.sendEventLocked(fmt.Sprintf("%s reconectou no slot %d.", joinMsg.Name, slot+1))
 	}
 	h.mu.Unlock()
@@ -1616,7 +1767,7 @@ func (h *HostSession) handleConn(conn net.Conn) {
 					continue
 				}
 				h.mu.Lock()
-				if msg.ActionSeq > h.seatActionSeq[slot] {
+				if h.clients[slot] == conn && msg.ActionSeq > h.seatActionSeq[slot] {
 					h.seatActionSeq[slot] = msg.ActionSeq
 				}
 				h.mu.Unlock()
@@ -1652,18 +1803,23 @@ func (h *HostSession) handleConn(conn net.Conn) {
 		case "invite_request":
 			h.mu.Lock()
 			allowed := h.allowSeatMessageLocked(slot, "control")
+			h.mu.Unlock()
 			if !allowed {
-				h.mu.Unlock()
 				h.SendSystemToSeat(slot, "Rate limit de controle excedido.")
 				continue
 			}
-			key, err := h.createReplacementInviteLocked(slot, msg.TargetSeat)
+			key, err := h.createReplacementInvite(slot, msg.TargetSeat)
+			h.mu.Lock()
 			if err != nil {
 				h.writeToSeatLocked(slot, Message{Type: "system", Text: "Falha ao gerar convite: " + err.Error()})
 				h.mu.Unlock()
 				continue
 			}
-			h.writeToSeatLocked(slot, Message{Type: "system", Text: fmt.Sprintf("Convite de reposição (slot %d): %s", msg.TargetSeat+1, key)})
+			h.writeToSeatLocked(slot, Message{
+				Type:       "replacement_invite",
+				TargetSeat: msg.TargetSeat,
+				InviteKey:  key,
+			})
 			h.mu.Unlock()
 		case "ping":
 			h.mu.Lock()
@@ -1691,8 +1847,8 @@ func (h *HostSession) handleConn(conn net.Conn) {
 	}
 	name = h.slots[slot]
 	h.dropClientLocked(slot, "conexão perdida")
+	h.broadcastLobbyLocked()
 	if !h.started {
-		h.broadcastLobbyLocked()
 		h.sendEventLocked(fmt.Sprintf("%s saiu da sessão.", name))
 	}
 	h.mu.Unlock()
@@ -1731,7 +1887,7 @@ func (h *HostSession) SendSystemToSeat(seat int, text string) {
 		return
 	}
 	ok := h.writeToSeatLocked(seat, Message{Type: "system", Text: text})
-	if !ok && !h.started {
+	if !ok {
 		h.broadcastLobbyLocked()
 	}
 }
@@ -1743,6 +1899,9 @@ func (h *HostSession) SendGameStateToSeat(seat int, state Message) {
 		return
 	}
 	if state.Type == "game_state" {
+		if state.ProtocolVersion == 0 {
+			state.ProtocolVersion = h.protocolVersionForSeatLocked(seat)
+		}
 		state.HostSeat = h.tableHostSeat
 		state.HandoffPort = h.handoffPort
 		state.Epoch = h.epoch
@@ -1763,20 +1922,29 @@ func (h *HostSession) SendGameStateToSeat(seat int, state Message) {
 		for k, v := range h.seatID {
 			state.SeatSessionIDs[k] = v
 		}
-		if state.State != nil {
-			// Reserva folga para os metadados de failover/envelopamento adicionados ao Message.
-			snap := trimSnapshotForWire(*state.State, scannerMaxBuffer-2048)
-			h.lastState[seat] = snap
-			state.State = &snap
-		}
+		state.TLSSeed = h.tlsSeed
 		if state.FullState != nil {
 			full := trimSnapshotForFailover(*state.FullState)
 			state.FullState = &full
 		}
-		state.TLSSeed = h.tlsSeed
+		if state.State != nil {
+			origState := *state.State
+			state.State = nil
+			envelopeBytes := 2048
+			if b, merr := json.Marshal(state); merr == nil {
+				envelopeBytes = len(b) + 128
+			}
+			budget := scannerMaxBuffer - envelopeBytes
+			if budget < 2048 {
+				budget = 2048
+			}
+			snap := trimSnapshotForWire(origState, budget)
+			h.lastState[seat] = snap
+			state.State = &snap
+		}
 	}
 	ok := h.writeToSeatLocked(seat, state)
-	if !ok && !h.started {
+	if !ok {
 		h.broadcastLobbyLocked()
 	}
 }

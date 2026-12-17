@@ -95,7 +95,7 @@ Decision Strategy::defaultPlay(const GameState& state, double faceDownAggression
     int weakPower = state.myHand[weak].power(state.manilha);
     int strongPower = state.myHand[strong].power(state.manilha);
 
-    bool canFaceDown = (state.round >= 2);
+    bool canFaceDown = (state.round >= 2 && !state.isMaoDeFerro);
     bool tieWinsHand = (state.round1Status == 0 && state.round >= 2);
     bool mustWinTrick = (state.round == 3) || (state.round == 2 && (state.round1Status == 1 || state.round1Status == 2));
 
@@ -105,7 +105,7 @@ Decision Strategy::defaultPlay(const GameState& state, double faceDownAggression
             if (lead.leadingTeam == state.myTeam && state.remainingAfterMe == 0) {
                 return {Decision::PLAY_FACEDOWN, 0};
             }
-            if (lead.leadingTeam != state.myTeam) {
+            if (lead.leadingTeam != state.myTeam && lead.bestPower >= 0) {
                 bool canBeat = strongPower > lead.bestPower;
                 bool canTieToWin = tieWinsHand && strongPower == lead.bestPower;
                 if (!canBeat && !canTieToWin && !state.partnerStillToPlay) {
@@ -114,6 +114,11 @@ Decision Strategy::defaultPlay(const GameState& state, double faceDownAggression
             }
         }
         return {Decision::PLAY, 0};
+    }
+
+    // All cards on table are face-down (power 0): win cheaply face-up with weakest card.
+    if (lead.hasCards && lead.bestPower < 0) {
+        return {Decision::PLAY, weak};
     }
 
     // === No cards on table — opening a trick ===
@@ -317,7 +322,7 @@ Decision AggressiveStrategy::respondToRaise(const GameState& state, const HandQu
         return {Decision::REFUSE, -1};
     }
 
-    if (hq.manilhas >= 2 && stake <= 9) return {Decision::RAISE, -1};
+    if (stake <= 6 && hq.manilhas >= 2) return {Decision::RAISE, -1};
     if (hq.manilhas >= 1 && hq.highCards >= 1 && stake <= 6) return {Decision::RAISE, -1};
     if (state.partnerSignalIntent == kSigIntentTruco && stake <= 6 && hq.score >= 3.5) return {Decision::RAISE, -1};
 

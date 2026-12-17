@@ -54,7 +54,9 @@ typedef struct {
     const int* table_ranks;
     const int* table_player_ids;
     const int* table_teams;
+    const int* table_face_down;
     int table_len;
+    int is_mao_de_ferro;
 
     /* Refined tactical context & partner signaling */
     int num_players;             /* 2 or 4 */

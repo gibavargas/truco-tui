@@ -164,7 +164,7 @@ export function renderSetupScreen(params: SetupScreenParams): string {
                 </label>
                 <label>
                   <span>${escapeHtml(t("setup_invite"))}</span>
-                  <input name="key" type="text" autocomplete="off">
+                  <input name="key" type="text" maxlength="256" required autocomplete="off">
                 </label>
               </div>
               <label>
