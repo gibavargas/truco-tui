@@ -119,11 +119,11 @@ func (t *TUI) collectOfflineSetup() (int, []string, []bool, truco.Variant, error
 		if ans == "s" || ans == "sim" || ans == "y" || ans == "yes" || ans == "" {
 			switch i {
 			case 1:
-				names[i] = "CPU-adv1"
+				names[i] = tr("cpu_name_opp1")
 			case 2:
-				names[i] = "CPU-amiga"
+				names[i] = tr("cpu_name_partner")
 			case 3:
-				names[i] = "CPU-adv2"
+				names[i] = tr("cpu_name_opp2")
 			default:
 				names[i] = fmt.Sprintf("CPU-%d", i+1)
 			}

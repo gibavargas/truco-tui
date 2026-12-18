@@ -822,7 +822,7 @@ func TestBrowserSessionsIsolateAndCleanUpAppDataDirs(t *testing.T) {
 }
 
 func TestOfflinePlayersUseFriendlyAndOpponentCPUNames(t *testing.T) {
-	names2, cpus2 := offlinePlayers("Joao", 2)
+	names2, cpus2 := offlinePlayers("Joao", 2, "pt-BR")
 	want2 := []string{"Joao", "CPU-adv-1"}
 	if len(names2) != len(want2) || len(cpus2) != len(want2) {
 		t.Fatalf("2p len mismatch: names=%v cpus=%v", names2, cpus2)
@@ -833,7 +833,7 @@ func TestOfflinePlayersUseFriendlyAndOpponentCPUNames(t *testing.T) {
 		}
 	}
 
-	names4, cpus4 := offlinePlayers("Joao", 4)
+	names4, cpus4 := offlinePlayers("Joao", 4, "pt-BR")
 	want4 := []string{"Joao", "CPU-adv-1", "CPU-amiga", "CPU-adv-2"}
 	if len(names4) != len(want4) || len(cpus4) != len(want4) {
 		t.Fatalf("4p len mismatch: names=%v cpus=%v", names4, cpus4)
@@ -989,5 +989,23 @@ func TestOnlineMineiroLobbyVariantAndGuestDraggedToTable(t *testing.T) {
 	}, "guest should be dragged to the mineiro table by polling alone")
 	if !sawMatchStarted {
 		t.Fatalf("guest never received %q event", appcore.EventMatchStarted)
+	}
+}
+
+// CPU seat names (the chat authors) follow the session locale.
+func TestOfflinePlayersLocalizedNames(t *testing.T) {
+	namesEN, _ := offlinePlayers("", 4, "en-US")
+	wantEN := []string{"You", "CPU-opp-1", "CPU-partner", "CPU-opp-2"}
+	for i, want := range wantEN {
+		if namesEN[i] != want {
+			t.Errorf("en-US seat %d = %q, want %q", i, namesEN[i], want)
+		}
+	}
+	namesPT, _ := offlinePlayers("", 4, "pt-BR")
+	wantPT := []string{"Voce", "CPU-adv-1", "CPU-amiga", "CPU-adv-2"}
+	for i, want := range wantPT {
+		if namesPT[i] != want {
+			t.Errorf("pt-BR seat %d = %q, want %q", i, namesPT[i], want)
+		}
 	}
 }
