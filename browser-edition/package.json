@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node ./scripts/build-static.mjs"
+    "build": "node ./scripts/build-static.mjs",
+    "test": "node ./scripts/test-boot-progress.mjs",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "esbuild": "^0.25.3",
