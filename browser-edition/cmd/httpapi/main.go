@@ -383,11 +383,11 @@ func (srv *apiServer) dispatch(action, sessionID string, body map[string]interfa
 func offlineCPUName(seat int) string {
 	switch seat {
 	case 1:
-		return "CPU-adv1"
+		return "CPU-adv-1"
 	case 2:
 		return "CPU-amiga"
 	case 3:
-		return "CPU-adv2"
+		return "CPU-adv-2"
 	default:
 		return "CPU-" + strconv.Itoa(seat+1)
 	}
