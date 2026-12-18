@@ -542,7 +542,11 @@ func (srv *apiServer) createPublicTable(members []*queueEntry) ([]int, error) {
 	}
 
 	host := members[0]
+	// Public-table guests are runtimes in this process joining over
+	// loopback (loopbackInviteKey), so bind the host only on 127.0.0.1
+	// instead of the default 0.0.0.0.
 	if err := dispatchIntent(sessions[0].rt, appcore.IntentCreateHostSession, appcore.CreateHostPayload{
+		BindAddr:      "127.0.0.1:0",
 		HostName:      host.name,
 		Variant:       key.variant,
 		NumPlayers:    key.numPlayers,
