@@ -19,6 +19,22 @@ import type {
   SnapshotBundle,
 } from "./types";
 
+interface GoWasmRuntime {
+  importObject: WebAssembly.Imports;
+  run(instance: WebAssembly.Instance): Promise<void>;
+}
+
+declare global {
+  interface Window {
+    Go?: new () => GoWasmRuntime;
+    trucoWasmReady?: boolean;
+    trucoWasmInit?: () => string;
+    trucoWasmDispatch?: (action: string, payload: string) => string;
+    trucoWasmSnapshot?: () => string;
+    trucoWasmClose?: () => string;
+  }
+}
+
 type ViewName = "setup" | "lobby" | "game";
 
 interface TrickRevealState {
@@ -71,6 +87,7 @@ interface UIFxState {
 
 interface AppState {
   sessionId: string;
+  localWasm: boolean;
   locale: LocaleCode;
   bundle: SnapshotBundle | null;
   events: RuntimeEvent[];
@@ -172,6 +189,7 @@ const initialSessionId = sessionStorage.getItem(SESSION_KEY) || "";
 
 const state: AppState = {
   sessionId: initialSessionId,
+  localWasm: false,
   locale: readLocale(localStorage.getItem(LOCALE_KEY)),
   bundle: null,
   events: [],
@@ -494,15 +512,115 @@ async function bootstrap(): Promise<void> {
     state.initialized = true;
     state.error = "";
   } catch {
-    // runBootStage already recorded which stage failed; renderBootProgress
-    // shows it with a retry button instead of a generic banner.
+    // A complete local engine is the offline path: do not leave the user at
+    // the boot error screen when only the API is unavailable.
+    if (!(await fallbackToLocalWasm())) {
+      // runBootStage already recorded which stage failed; renderBootProgress
+      // shows it with a retry button instead of a generic banner.
+    }
   } finally {
     bootstrapping = false;
   }
   render();
 }
 
+let localWasmLoad: Promise<void> | null = null;
+
+async function loadLocalWasm(): Promise<void> {
+  if (window.trucoWasmDispatch) {
+    return;
+  }
+  if (!window.Go) {
+    throw new Error("runtime WASM indisponível");
+  }
+  if (!localWasmLoad) {
+    localWasmLoad = (async () => {
+      const go = new window.Go!();
+      const response = await fetch("/assets/truco.wasm", { cache: "no-store" });
+      if (!response.ok) {
+        throw new Error(`WASM HTTP ${response.status}`);
+      }
+      const bytes = await response.arrayBuffer();
+      const result = await WebAssembly.instantiate(bytes, go.importObject);
+      void go.run(result.instance);
+      const deadline = Date.now() + 15_000;
+      while (!window.trucoWasmDispatch && Date.now() < deadline) {
+        await new Promise((resolve) => window.setTimeout(resolve, 10));
+      }
+      if (!window.trucoWasmDispatch) {
+        throw new Error("runtime WASM não iniciou");
+      }
+    })().catch((error) => {
+      localWasmLoad = null;
+      throw error;
+    });
+  }
+  await localWasmLoad;
+}
+
+async function enableLocalWasm(): Promise<void> {
+  await loadLocalWasm();
+  if (state.localWasm) {
+    return;
+  }
+  const initRaw = window.trucoWasmInit?.();
+  if (!initRaw) {
+    throw new Error("runtime WASM não expôs o inicializador");
+  }
+  const initResult = normalizeApiResult(JSON.parse(initRaw));
+  if (!initResult.ok) {
+    throw new Error(initResult.error || "falha ao inicializar modo local");
+  }
+  state.localWasm = true;
+  state.sessionId = "local-wasm";
+  sessionStorage.removeItem(SESSION_KEY);
+  state.bundle = initResult.bundle || null;
+  state.events = [];
+  resetClientMatchState(true);
+}
+
+async function localWasmRequest(action: string, body?: Record<string, unknown>): Promise<ApiResult> {
+  await enableLocalWasm();
+  const raw = window.trucoWasmDispatch?.(action, JSON.stringify(body || {}));
+  if (!raw) {
+    throw new Error("runtime WASM indisponível");
+  }
+  return normalizeApiResult(JSON.parse(raw));
+}
+
+async function fallbackToLocalWasm(): Promise<boolean> {
+  try {
+    await enableLocalWasm();
+    const result = await localWasmRequest("snapshot");
+    updateStateFromResult(result);
+    markBootStageDone(state.boot, "connect");
+    markBootStageDone(state.boot, "session");
+    markBootStageDone(state.boot, "table");
+    state.boot.failedStage = null;
+    state.boot.error = "";
+    state.initialized = true;
+    state.error = "";
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function leaveLocalWasm(): Promise<void> {
+  if (state.localWasm) {
+    window.trucoWasmClose?.();
+  }
+  state.localWasm = false;
+  state.sessionId = "";
+  sessionStorage.removeItem(SESSION_KEY);
+  state.bundle = null;
+  resetClientMatchState(true);
+}
+
 async function ensureSession(force = false): Promise<void> {
+  if (state.localWasm) {
+    return;
+  }
   if (!force && state.sessionId) {
     return;
   }
@@ -566,7 +684,11 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
 
   try {
     persistInputs(payload);
-    await ensureSession();
+    if (action === "startGame") {
+      await enableLocalWasm();
+    } else if (!(action === "closeSession" && state.localWasm)) {
+      await ensureSession();
+    }
     const result = await sendRequest(action, payload);
     if (sessionEpoch !== epochBeforeSubmit && action !== "closeSession") {
       return;
@@ -580,10 +702,15 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
     }
 
     if (action === "closeSession") {
-      clearSession();
-      await ensureSession(true);
-      state.events = [];
-      await syncSnapshot({ withEvents: true });
+      if (state.localWasm) {
+        await leaveLocalWasm();
+        state.initialized = true;
+      } else {
+        clearSession();
+        await ensureSession(true);
+        state.events = [];
+        await syncSnapshot({ withEvents: true });
+      }
     } else {
       if (action === "reset" || action === "startGame") {
         resetClientMatchState(true);
@@ -641,6 +768,9 @@ async function sendRequest(
 ): Promise<ApiResult> {
   const withSession = options?.withSession ?? true;
   const retryOnSessionMiss = options?.retryOnSessionMiss ?? true;
+  if (state.localWasm || action === "startGame") {
+    return localWasmRequest(action, body);
+  }
   const headers: HeadersInit = { "Content-Type": "application/json" };
   if (withSession && state.sessionId) {
     headers["X-Session-ID"] = state.sessionId;
