@@ -1418,7 +1418,11 @@ function renderBootProgress(): string {
 }
 
 function renderView(): string {
-  if (!state.initialized && !state.bundle) {
+  // Boot card (with per-stage retry) until the first table is ready. A failed
+  // stage must keep showing the card even if a partial bundle already landed
+  // (agent auto-join sets the bundle before its snapshot): otherwise the table
+  // would render with no error and no retry.
+  if (!state.initialized && (!state.bundle || state.boot.failedStage !== null)) {
     return renderBootProgress();
   }
 

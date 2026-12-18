@@ -89,6 +89,16 @@
 
         function kb(bytes) { return Math.max(1, Math.round(bytes / 1024)) + " KB"; }
         var arrived = { js: 0, css: 0 };
+        // decodedBodySize is the size AFTER content-encoding is undone, i.e. the
+        // same unit as the build-time JS_BYTES/CSS_BYTES (the edge serves the
+        // bundle compressed, so encodedBodySize would under-report against an
+        // uncompressed total). Fall back to the wire size, then to the build
+        // size when the browser reports 0 (cache/opaque).
+        function arrivedBytes(entry) {
+          if (entry.decodedBodySize > 0) { return entry.decodedBodySize; }
+          if (entry.encodedBodySize > 0) { return entry.encodedBodySize; }
+          return 0;
+        }
         function render() {
           if (!document.getElementById("boot-skeleton")) return;
           var got = arrived.js + arrived.css;
@@ -114,12 +124,11 @@
         }
         function noteResource(entry) {
           var name = entry.name || "";
-          // encodedBodySize is the real transferred body size; fall back to
-          // the build-time size when the browser reports 0 (cache/opaque).
+          var got = arrivedBytes(entry);
           if (/\/assets\/app(\.[a-f0-9]+)?\.js($|\?)/.test(name)) {
-            arrived.js = entry.encodedBodySize > 0 ? Math.min(entry.encodedBodySize, JS_BYTES || entry.encodedBodySize) : JS_BYTES;
+            arrived.js = got > 0 ? Math.min(got, JS_BYTES || got) : JS_BYTES;
           } else if (/\/assets\/app(\.[a-f0-9]+)?\.css($|\?)/.test(name)) {
-            arrived.css = entry.encodedBodySize > 0 ? Math.min(entry.encodedBodySize, CSS_BYTES || entry.encodedBodySize) : CSS_BYTES;
+            arrived.css = got > 0 ? Math.min(got, CSS_BYTES || got) : CSS_BYTES;
           } else {
             return;
           }
