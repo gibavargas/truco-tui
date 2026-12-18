@@ -71,6 +71,19 @@ typedef struct {
 /* Main entry point: decide what action the CPU should take */
 TrucoDecision truco_ai_decide(int personality, const TrucoAIState* state);
 
+/*
+ * ABI contract between this library and the Go binding
+ * (internal/truco/cpu_cpp.go). Bump whenever TrucoAIState or TrucoDecision
+ * change layout or meaning. The binding refuses a library whose reported
+ * version or struct size differs: a stale libtruco_ai.so built from an older
+ * header reads shifted fields and crashes inside truco_ai_decide (issue #348).
+ */
+#define TRUCO_AI_ABI_VERSION 2
+
+/* ABI introspection used by the Go binding to reject a stale library. */
+int truco_ai_abi_version(void); /* TRUCO_AI_ABI_VERSION the library was built with */
+int truco_ai_state_size(void);  /* sizeof(TrucoAIState) as the library sees it */
+
 /* Get personality name (for debugging) */
 const char* truco_ai_personality_name(int personality);
 

@@ -4,7 +4,7 @@ Use this checklist before cutting a release or sharing build artifacts outside l
 
 ## Validation
 
-- Run `make -C native/ai-engine` (the CGO runtime links `libtruco_ai`; `CGO_ENABLED=0` builds use the Go fallback)
+- Run `make -C native/ai-engine` (the CGO runtime links `libtruco_ai`; `CGO_ENABLED=0` builds use the Go fallback). A stale library is rejected: link error for pre-guard libs, or `TestCppEngineABIMatches` fails / a startup warning + Go heuristic when `TRUCO_AI_ABI_VERSION` or `sizeof(TrucoAIState)` differ.
 - Run `go mod verify`
 - Run `go vet ./...`
 - Run `go test ./...`

@@ -89,6 +89,14 @@ extern "C" TrucoDecision truco_ai_decide(int personality, const TrucoAIState* s)
     return result;
 }
 
+extern "C" int truco_ai_abi_version(void) {
+    return TRUCO_AI_ABI_VERSION;
+}
+
+extern "C" int truco_ai_state_size(void) {
+    return static_cast<int>(sizeof(TrucoAIState));
+}
+
 extern "C" const char* truco_ai_personality_name(int personality) {
     return truco::AIEngine::personalityName(personality);
 }

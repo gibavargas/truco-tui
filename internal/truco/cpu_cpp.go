@@ -63,12 +63,47 @@ static void fill_ai_state(
     s->partner_signal_strength = partner_signal_strength;
     s->partner_signal_intent = partner_signal_intent;
 }
+
+// sizeof(TrucoAIState) as THIS package's header sees it (cgo exposes no
+// portable sizeof for an anonymous typedef struct, so compute it in C).
+static int truco_binding_state_size(void) {
+    return (int)sizeof(TrucoAIState);
+}
 */
 import "C"
 import (
-	"fmt"
+	"log"
+	"sync"
 	"unsafe"
 )
+
+// cppEngineABI is true when the loaded libtruco_ai.so was built from the same
+// TrucoAIState layout as this package. A stale library — e.g. an old copy in
+// /usr/local/lib picked up because `make -C native/ai-engine` was not run in
+// this checkout — reads shifted fields and segfaults inside truco_ai_decide
+// (issue #348). Refuse it and let the Go heuristic decide instead. A library
+// older than this check fails to load outright ("undefined symbol:
+// truco_ai_abi_version"), which is also loud instead of a random crash.
+var cppEngineABI = C.truco_ai_abi_version() == C.TRUCO_AI_ABI_VERSION &&
+	int(C.truco_ai_state_size()) == int(C.truco_binding_state_size())
+
+var warnStaleEngineOnce sync.Once
+
+// bindingStateSize is sizeof(TrucoAIState) per this package's header.
+func bindingStateSize() int { return int(C.truco_binding_state_size()) }
+
+// engineABIInfo reports (library version, library sizeof, binding version, binding sizeof).
+func engineABIInfo() (libVer, libSize, bindVer, bindSize int) {
+	return int(C.truco_ai_abi_version()), int(C.truco_ai_state_size()), int(C.TRUCO_AI_ABI_VERSION), bindingStateSize()
+}
+
+func warnStaleEngine() {
+	warnStaleEngineOnce.Do(func() {
+		libVer, libSize, bindVer, bindSize := engineABIInfo()
+		log.Printf("truco: libtruco_ai ABI mismatch (library v%d/%d bytes, binding v%d/%d bytes); using the Go CPU heuristic — rebuild with `make -C native/ai-engine`",
+			libVer, libSize, bindVer, bindSize)
+	})
+}
 
 // rankToC converts a Go Rank to C enum value (0-9)
 func rankToC(r Rank) int {
@@ -120,8 +155,13 @@ func cpuPersonality(playerID int) int {
 }
 
 // DecideCPUActionCpp delegates the CPU decision to the C++ AI engine.
-// Falls back to the pure-Go heuristic if the native library fails.
+// Falls back to the pure-Go heuristic if the native library is stale (ABI
+// mismatch) or cannot decide.
 func DecideCPUActionCpp(g *Game, playerID int) CPUAction {
+	if !cppEngineABI {
+		warnStaleEngine()
+		return DecideCPUAction(g, playerID)
+	}
 	snap := g.Snapshot(playerID)
 	team := g.TeamOfPlayer(playerID)
 	cards := g.HandCards(playerID)
@@ -295,10 +335,10 @@ func DecideCPUActionCpp(g *Game, playerID int) CPUAction {
 
 // CPUPersonalityName returns the name of the strategy assigned to a CPU player.
 func CPUPersonalityName(playerID int) string {
+	if !cppEngineABI {
+		return "Go heuristic (stale libtruco_ai)"
+	}
 	personality := cpuPersonality(playerID)
 	name := C.truco_ai_personality_name(C.int(personality))
 	return C.GoString(name)
 }
-
-// Ensure we reference fmt to avoid unused import
-var _ = fmt.Sprintf
