@@ -14,7 +14,7 @@ Deprecated variants (superseded by the Wails desktop app in `desktop/wails`):
 
 Shared native code:
 
-- `ai-engine`: C++17 CPU strategy engine (`libtruco_ai`). It is linked into the Go runtime via CGO (`internal/truco/cpu_cpp.go`), so build it with `make -C native/ai-engine` before building or testing any CGO-enabled Go target. Builds with `CGO_ENABLED=0` use the pure-Go fallback in `internal/truco/cpu_nocgo.go`.
+- `ai-engine`: C++17 CPU strategy engine (`libtruco_ai`). It is linked into the Go runtime via CGO (`internal/truco/cpu_cpp.go`), so build it with `make -C native/ai-engine` before building or testing any CGO-enabled Go target. Builds with `CGO_ENABLED=0` use the pure-Go fallback in `internal/truco/cpu_nocgo.go`. The binding checks the library's ABI at startup (`TRUCO_AI_ABI_VERSION` + `sizeof(TrucoAIState)` in `include/truco_ai.h` — bump the version whenever that struct changes): a stale copy elsewhere on the machine (e.g. `/usr/local/lib`) is rejected at link time (pre-guard libraries) or refused with a logged warning + the Go heuristic, instead of reading shifted fields and segfaulting (issue #348).
 
 Each client is intentionally thin:
 

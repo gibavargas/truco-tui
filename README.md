@@ -38,7 +38,7 @@ The shared runtime in `internal/appcore` owns game rules, online session orchest
 
 - Go 1.24+
 - Node.js 20+ for the browser and Wails frontend builds
-- A C++17 compiler (`g++` or `clang++`) with `make` and CGO enabled to get the C++ CPU engine (`libtruco_ai`). Builds with `CGO_ENABLED=0` (including cross-compiles) still work and fall back to the pure-Go CPU heuristic (`internal/truco/cpu_nocgo.go`)
+- A C++17 compiler (`g++` or `clang++`) with `make` and CGO enabled to get the C++ CPU engine (`libtruco_ai`). Builds with `CGO_ENABLED=0` (including cross-compiles) still work and fall back to the pure-Go CPU heuristic (`internal/truco/cpu_nocgo.go`). Always `make -C native/ai-engine` in the checkout first: the binding checks the library's ABI (`TRUCO_AI_ABI_VERSION`) and refuses a stale `libtruco_ai.so` instead of crashing.
 - Platform-specific toolchains only when building native clients
 - Wails CLI v2 only when building the Wails desktop app
 
