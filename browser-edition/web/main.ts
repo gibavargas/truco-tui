@@ -1,4 +1,13 @@
 import { translate } from "./i18n";
+import {
+  bootPercent,
+  createBootProgress,
+  currentBootStage,
+  markBootStageDone,
+  runBootStage,
+  type BootProgress,
+  type BootStageId,
+} from "./boot-progress";
 import type {
   ApiResult,
   Card,
@@ -82,6 +91,7 @@ interface AppState {
   error: string;
   busyForm: string;
   initialized: boolean;
+  boot: BootProgress;
   viewSig: string;
   fxSig: string;
   lastRenderedView: ViewName | "";
@@ -158,8 +168,10 @@ if (PERF_HUD_ENABLED) {
 const initialInviteFromUrl = extractInviteFromLocation();
 const initialAgentParams = extractAgentParamsFromLocation();
 
+const initialSessionId = sessionStorage.getItem(SESSION_KEY) || "";
+
 const state: AppState = {
-  sessionId: sessionStorage.getItem(SESSION_KEY) || "",
+  sessionId: initialSessionId,
   locale: readLocale(localStorage.getItem(LOCALE_KEY)),
   bundle: null,
   events: [],
@@ -182,6 +194,7 @@ const state: AppState = {
   error: "",
   busyForm: "",
   initialized: false,
+  boot: createBootProgress({ hasSession: Boolean(initialSessionId) }),
   viewSig: "",
   fxSig: "",
   lastRenderedView: "",
@@ -264,6 +277,12 @@ root.addEventListener("click", (event) => {
       state.hasUnreadDrawer = false;
     }
     render();
+    return;
+  }
+
+  const bootRetry = target.closest<HTMLElement>("[data-boot-retry]");
+  if (bootRetry) {
+    void bootstrap();
     return;
   }
 
@@ -410,48 +429,66 @@ document.addEventListener("visibilitychange", () => {
 
 void bootstrap();
 
+let bootstrapping = false;
+
 async function bootstrap(): Promise<void> {
+  if (bootstrapping) {
+    return;
+  }
+  bootstrapping = true;
   installAgentWindowBridge();
+  // The bundle is running, so the download stage is genuinely complete.
+  state.boot = createBootProgress({ hasSession: Boolean(state.sessionId) });
+  markBootStageDone(state.boot, "download");
+  state.error = "";
   render();
   try {
-    await ensureSession();
-    if (state.agentAutoJoinPending && state.pendingInvite) {
-      state.agentAutoJoinPending = false;
-      const joinRes = await sendRequest("joinOnline", {
-        key: state.pendingInvite,
-        name: (state.playerName || state.agentName || "LLM-Agent").trim(),
-        role: state.agentRole,
-      });
-      if (!joinRes.ok) {
-        if (joinRes.bundle) {
-          updateStateFromResult(joinRes);
-        }
-        throw new Error(joinRes.error || "joinOnline");
-      }
-      updateStateFromResult(joinRes);
-      state.pendingInvite = "";
-      clearInviteFromUrl();
-      await syncSnapshot({ withEvents: true });
-    } else if (state.agentAutoStartMode === "offline") {
-      state.agentAutoStartMode = "";
-      const startRes = await sendRequest("startGame", {
-        name: (state.playerName || state.agentName || "LLM-Agent").trim(),
-        numPlayers: state.agentSoloPlayers,
-      });
-      if (!startRes.ok) {
-        if (startRes.bundle) {
-          updateStateFromResult(startRes);
-        }
-        throw new Error(startRes.error || "startGame");
-      }
-      updateStateFromResult(startRes);
-    } else {
-      await syncSnapshot({ withEvents: true });
+    if (!state.sessionId) {
+      await runBootStage(state.boot, "connect", createBrowserSession, { onChange: render });
+      await runBootStage(state.boot, "session", setSessionLocale, { onChange: render });
     }
+    await runBootStage(state.boot, "table", async () => {
+      if (state.agentAutoJoinPending && state.pendingInvite) {
+        state.agentAutoJoinPending = false;
+        const joinRes = await sendRequest("joinOnline", {
+          key: state.pendingInvite,
+          name: (state.playerName || state.agentName || "LLM-Agent").trim(),
+          role: state.agentRole,
+        });
+        if (!joinRes.ok) {
+          if (joinRes.bundle) {
+            updateStateFromResult(joinRes);
+          }
+          throw new Error(joinRes.error || "joinOnline");
+        }
+        updateStateFromResult(joinRes);
+        state.pendingInvite = "";
+        clearInviteFromUrl();
+        await syncSnapshot({ withEvents: true });
+      } else if (state.agentAutoStartMode === "offline") {
+        state.agentAutoStartMode = "";
+        const startRes = await sendRequest("startGame", {
+          name: (state.playerName || state.agentName || "LLM-Agent").trim(),
+          numPlayers: state.agentSoloPlayers,
+        });
+        if (!startRes.ok) {
+          if (startRes.bundle) {
+            updateStateFromResult(startRes);
+          }
+          throw new Error(startRes.error || "startGame");
+        }
+        updateStateFromResult(startRes);
+      } else {
+        await syncSnapshot({ withEvents: true });
+      }
+    }, { onChange: render });
     state.initialized = true;
     state.error = "";
-  } catch (error) {
-    state.error = errorMessage(error);
+  } catch {
+    // runBootStage already recorded which stage failed; renderBootProgress
+    // shows it with a retry button instead of a generic banner.
+  } finally {
+    bootstrapping = false;
   }
   render();
 }
@@ -460,7 +497,11 @@ async function ensureSession(force = false): Promise<void> {
   if (!force && state.sessionId) {
     return;
   }
+  await createBrowserSession();
+  await setSessionLocale();
+}
 
+async function createBrowserSession(): Promise<void> {
   const result = await sendRequest("createSession", undefined, { withSession: false, retryOnSessionMiss: false });
   if (!result.ok || !result.sessionId) {
     throw new Error(result.error || "failed to create browser session");
@@ -468,7 +509,9 @@ async function ensureSession(force = false): Promise<void> {
 
   state.sessionId = result.sessionId;
   sessionStorage.setItem(SESSION_KEY, state.sessionId);
+}
 
+async function setSessionLocale(): Promise<void> {
   const localeResult = await sendRequest("setLocale", { locale: state.locale }, { retryOnSessionMiss: false });
   updateStateFromResult(localeResult);
 }
@@ -1332,9 +1375,51 @@ function renderAppContent(): string {
   `;
 }
 
+function bootStageLabel(id: BootStageId): string {
+  return t(`boot_stage_${id}`);
+}
+
+function renderBootProgress(): string {
+  const boot = state.boot;
+  const percent = bootPercent(boot);
+  const current = currentBootStage(boot);
+  const failed = boot.failedStage !== null;
+  const stageItems = boot.stages.map((entry) => {
+    const icon = entry.status === "done" || entry.status === "skipped"
+      ? "\u2713"
+      : entry.status === "failed"
+        ? "!"
+        : entry.status === "active"
+          ? "\u25cf"
+          : "\u25cb";
+    const note = entry.status === "skipped" ? ` <small>(${escapeHtml(t("boot_stage_skipped"))})</small>` : "";
+    return `<li class="boot-step boot-step-${entry.status}"><span class="boot-step-icon" aria-hidden="true">${icon}</span><span>${escapeHtml(bootStageLabel(entry.id))}${note}</span></li>`;
+  }).join("");
+  const headline = failed ? t("boot_failed_title") : bootStageLabel(current);
+  const failure = failed
+    ? `<p class="boot-failure" role="alert">
+        <strong>${escapeHtml(t("boot_failed_stage", bootStageLabel(boot.failedStage as BootStageId)))}</strong>
+        <span>${escapeHtml(boot.error.startsWith("boot stage timed out") ? t("boot_timeout") : boot.error)}</span>
+        <span>${escapeHtml(t("boot_failed_hint"))}</span>
+      </p>
+      <button type="button" class="primary-button boot-retry-button" data-boot-retry="true">${escapeHtml(t("boot_retry"))}</button>`
+    : "";
+  return `<section class="surface-card loading-card boot-card" aria-label="${escapeHtml(t("boot_title"))}">
+    <div class="boot-head">
+      <strong class="boot-headline" aria-live="polite">${escapeHtml(headline)}</strong>
+      <span class="boot-percent">${percent}%</span>
+    </div>
+    <div class="boot-track">
+      <div class="boot-fill${failed ? " boot-fill-failed" : ""}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-label="${escapeHtml(headline)}" style="width: ${percent}%"></div>
+    </div>
+    <ol class="boot-steps">${stageItems}</ol>
+    ${failure}
+  </section>`;
+}
+
 function renderView(): string {
-  if (!state.initialized && !state.bundle && !state.error) {
-    return `<section class="surface-card loading-card"><div class="loading-pip"></div><strong>${escapeHtml(t("button_busy"))}</strong></section>`;
+  if (!state.initialized && !state.bundle) {
+    return renderBootProgress();
   }
 
   switch (currentView()) {
@@ -2787,6 +2872,9 @@ function computeViewSignature(): string {
     state.busyForm,
     state.locale,
     state.initialized ? 1 : 0,
+    state.boot.stages.map((entry) => `${entry.id}:${entry.status}:${entry.fraction}`).join(","),
+    state.boot.failedStage || "",
+    state.boot.error,
     state.drawerOpen ? 1 : 0,
     state.hasUnreadDrawer ? 1 : 0,
     state.onlineTab,
