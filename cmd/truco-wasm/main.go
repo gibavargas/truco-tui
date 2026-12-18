@@ -186,7 +186,7 @@ func startGame(payload map[string]any) error {
 		// down, so a match already in progress survives the request.
 		return err
 	}
-	names, cpus := offlinePlayers(name, n)
+	names, cpus := offlinePlayers(name, n, locale)
 	game, err = truco.NewGameWithVariant(names, cpus, v)
 	if err != nil {
 		return err
@@ -227,8 +227,9 @@ func currentVariant() truco.Variant {
 }
 
 // offlinePlayers mirrors browser-edition/cmd/httpapi.offlinePlayers so a solo
-// match shows the same seat names with or without the server.
-func offlinePlayers(name string, numPlayers int) ([]string, []bool) {
+// match shows the same seat names with or without the server — in the session
+// locale (setLocale, pt-BR by default), like the server's rt.Locale().
+func offlinePlayers(name string, numPlayers int, locale string) ([]string, []bool) {
 	names := make([]string, numPlayers)
 	cpus := make([]bool, numPlayers)
 	for i := 0; i < numPlayers; i++ {
@@ -236,17 +237,38 @@ func offlinePlayers(name string, numPlayers int) ([]string, []bool) {
 			names[i] = strings.TrimSpace(name)
 			if names[i] == "" {
 				names[i] = "Voce"
+				if isEnglish(locale) {
+					names[i] = "You"
+				}
 			}
 			continue
 		}
-		names[i] = offlineCPUName(i)
+		names[i] = offlineCPUName(i, locale)
 		cpus[i] = true
 	}
 	return names, cpus
 }
 
-// offlineCPUName mirrors browser-edition/cmd/httpapi.offlineCPUName.
-func offlineCPUName(seat int) string {
+// isEnglish mirrors the server's locale test (strings.HasPrefix(lower, "en")).
+func isEnglish(locale string) bool {
+	return strings.HasPrefix(strings.ToLower(locale), "en")
+}
+
+// offlineCPUName mirrors browser-edition/cmd/httpapi.offlineCPUName: the CPU
+// seat is the chat author, so it follows the session locale.
+func offlineCPUName(seat int, locale string) string {
+	if isEnglish(locale) {
+		switch seat {
+		case 1:
+			return "CPU-opp-1"
+		case 2:
+			return "CPU-partner"
+		case 3:
+			return "CPU-opp-2"
+		default:
+			return "CPU-" + strconv.Itoa(seat+1)
+		}
+	}
 	switch seat {
 	case 1:
 		return "CPU-adv-1"
