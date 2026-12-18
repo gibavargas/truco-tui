@@ -820,3 +820,27 @@ func TestBrowserSessionsIsolateAndCleanUpAppDataDirs(t *testing.T) {
 		t.Fatalf("expected session 2 dataDir to remain intact, stat err=%v", err)
 	}
 }
+
+func TestOfflinePlayersUseFriendlyAndOpponentCPUNames(t *testing.T) {
+	names2, cpus2 := offlinePlayers("Joao", 2)
+	want2 := []string{"Joao", "CPU-adv-1"}
+	if len(names2) != len(want2) || len(cpus2) != len(want2) {
+		t.Fatalf("2p len mismatch: names=%v cpus=%v", names2, cpus2)
+	}
+	for i := range want2 {
+		if names2[i] != want2[i] {
+			t.Fatalf("2p names[%d] = %q, want %q", i, names2[i], want2[i])
+		}
+	}
+
+	names4, cpus4 := offlinePlayers("Joao", 4)
+	want4 := []string{"Joao", "CPU-adv-1", "CPU-amiga", "CPU-adv-2"}
+	if len(names4) != len(want4) || len(cpus4) != len(want4) {
+		t.Fatalf("4p len mismatch: names=%v cpus=%v", names4, cpus4)
+	}
+	for i := range want4 {
+		if names4[i] != want4[i] {
+			t.Fatalf("4p names[%d] = %q, want %q", i, names4[i], want4[i])
+		}
+	}
+}

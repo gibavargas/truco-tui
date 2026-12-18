@@ -280,6 +280,14 @@ root.addEventListener("click", (event) => {
     return;
   }
 
+  if (target.matches("[data-close-drawer-backdrop]")) {
+    if (state.drawerOpen) {
+      state.drawerOpen = false;
+      render();
+    }
+    return;
+  }
+
   const bootRetry = target.closest<HTMLElement>("[data-boot-retry]");
   if (bootRetry) {
     void bootstrap();
@@ -317,11 +325,6 @@ root.addEventListener("input", (event) => {
 });
 
 root.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && state.drawerOpen) {
-    state.drawerOpen = false;
-    render();
-    return;
-  }
   if (event.key !== "Enter" && event.key !== " ") {
     return;
   }
@@ -362,6 +365,12 @@ root.addEventListener("change", (event) => {
 });
 
 window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && state.drawerOpen) {
+    event.preventDefault();
+    state.drawerOpen = false;
+    render();
+    return;
+  }
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || state.busyForm) {
     return;
   }
@@ -1470,7 +1479,7 @@ function renderSetup(): string {
           <strong>🎟️ ${escapeHtml(t("setup_invite_received_title"))}</strong>
           <span>${escapeHtml(t("setup_invite_received_body"))}</span>
         </div>
-        <button type="button" class="banner-dismiss" data-dismiss-invite="true" aria-label="Fechar">×</button>
+        <button type="button" class="banner-dismiss" data-dismiss-invite="true" aria-label="${escapeHtml(t("banner_close"))}">×</button>
       </section>
     `
     : "";
@@ -2051,11 +2060,11 @@ function renderGameSideDrawer(bundle: SnapshotBundle, match: MatchSnapshot): str
       </div>`
     : "";
   return `
-    <aside class="game-drawer-backdrop" data-toggle-drawer="true">
-      <article class="surface-card game-drawer" onclick="event.stopPropagation()">
+    <aside class="game-drawer-backdrop" data-close-drawer-backdrop="true">
+      <article class="surface-card game-drawer" role="dialog" aria-modal="true" aria-label="${escapeHtml(t("game_activity"))}">
         <div class="card-head">
           <h3>${escapeHtml(t("game_activity"))}</h3>
-          <button type="button" class="ghost-button" data-toggle-drawer="true">×</button>
+          <button type="button" class="ghost-button" data-toggle-drawer="true" aria-label="${escapeHtml(t("banner_close"))}">×</button>
         </div>
         ${drawerError}
         ${replacementInvite ? renderInviteShareBox(replacementInvite, t("invite_replacement_banner")) : ""}
