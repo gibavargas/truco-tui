@@ -27,3 +27,14 @@ The expected FFI build artifacts are:
 - macOS: `libtruco_core.dylib` + generated header
 - Linux: `libtruco_core.so` + generated header
 - Windows: `truco_core.dll` + generated header/import library
+
+## Variant Support
+
+The shared runtime supports Truco Paulista (default) and Truco Mineiro,
+but the native shells do not expose a variant selector yet and render
+paulista labels, ladder, and vira/manilha. The variant fields in the
+snapshot JSON are additive and optional (absence = paulista), so the
+shells decode mineiro snapshots without breaking; a mineiro table
+joined from a native shell is not a supported flow (empty vira/manilha,
+Mão de 11 wording, paulista winning-card highlight). See
+`docs/PARITY.md` ("Variants") for the contract.

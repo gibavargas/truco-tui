@@ -71,13 +71,13 @@ func (t *TUI) switchLocaleFlow() {
 }
 
 func (t *TUI) runOffline() error {
-	numPlayers, names, cpus, err := t.collectOfflineSetup()
+	numPlayers, names, cpus, variant, err := t.collectOfflineSetup()
 	if err != nil {
 		return err
 	}
 	_ = numPlayers
 
-	game, err := truco.NewGame(names, cpus)
+	game, err := truco.NewGameWithVariant(names, cpus, variant)
 	if err != nil {
 		return err
 	}
@@ -92,11 +92,16 @@ func (t *TUI) runOffline() error {
 	return nil
 }
 
-func (t *TUI) collectOfflineSetup() (int, []string, []bool, error) {
+func (t *TUI) collectOfflineSetup() (int, []string, []bool, truco.Variant, error) {
 	playersRaw := t.ask(tr("prompt_players_count"))
 	numPlayers, err := strconv.Atoi(playersRaw)
 	if err != nil || (numPlayers != 2 && numPlayers != 4) {
-		return 0, nil, nil, errors.New(tr("error_invalid_player_count"))
+		return 0, nil, nil, truco.VariantPaulista, errors.New(tr("error_invalid_player_count"))
+	}
+
+	variant, ok := parseVariantChoice(t.ask(tr("prompt_variant")))
+	if !ok {
+		return 0, nil, nil, truco.VariantPaulista, errors.New(tr("error_invalid_variant"))
 	}
 
 	localName := strings.TrimSpace(t.ask(tr("prompt_your_name")))
@@ -130,7 +135,7 @@ func (t *TUI) collectOfflineSetup() (int, []string, []bool, error) {
 			names[i] = fmt.Sprintf(tr("default_player_name"), i+1)
 		}
 	}
-	return numPlayers, names, cpus, nil
+	return numPlayers, names, cpus, variant, nil
 }
 
 func (t *TUI) runOnlineLobby() error {
@@ -161,10 +166,14 @@ func (t *TUI) hostLobbyFlow() error {
 	if err != nil || (n != 2 && n != 4) {
 		return errors.New(tr("error_invalid_player_count"))
 	}
+	variant, ok := parseVariantChoice(t.ask(tr("host_variant_prompt")))
+	if !ok {
+		return errors.New(tr("error_invalid_variant"))
+	}
 	relayURL := strings.TrimSpace(t.ask(tr("host_relay_url_prompt")))
 	transportMode := parseHostTransportChoice(t.ask(tr("host_transport_prompt")))
 
-	hostCfg := netp2p.HostConfig{TransportMode: transportMode}
+	hostCfg := netp2p.HostConfig{TransportMode: transportMode, Variant: string(variant)}
 	if relayURL != "" {
 		hostCfg.RelayURL = relayURL
 	}
@@ -233,7 +242,9 @@ func parseHostTransportChoice(raw string) string {
 func (t *TUI) runHostMatch(host *netp2p.HostSession) error {
 	slots := host.Slots()
 	cpu := make([]bool, len(slots))
-	game, err := truco.NewGame(slots, cpu)
+	// A variante é a anunciada no lobby (escolha do host); convidados
+	// recebem a mesma no snapshot da partida.
+	game, err := truco.NewGameWithVariant(slots, cpu, host.Variant())
 	if err != nil {
 		return err
 	}

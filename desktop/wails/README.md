@@ -62,3 +62,13 @@ Windows/Linux desktop releases are only considered ready when all of the followi
 - Production readiness for the desktop client means no silent stalls: every mutating action must resolve into a visible error, a reconciled snapshot, or a timeout-driven recovery path.
 - The Go entrypoints are build-tagged so the main module continues to build and test without Wails unless `-tags=wails` is requested.
 - The Wails CLI is not vendored in this repository. The current repo expects a local `wails` installation when running desktop-specific build targets.
+
+## Variant Support
+
+The shared runtime supports Truco Paulista (default) and Truco Mineiro,
+but the Wails UI does not expose a variant selector yet and renders
+paulista labels and ladder. The variant fields in `SnapshotBundle` are
+additive and optional (absence = paulista), so the app does not break
+on mineiro snapshots; mineiro tables and the browser public queue are
+not supported flows here. Browser and TUI are the clients with full
+mineiro support. See `docs/PARITY.md` ("Variants") for the contract.

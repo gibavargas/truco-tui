@@ -1,6 +1,6 @@
 # Browser Edition
 
-The browser client is a TypeScript single-page app. Online sessions use the Go HTTP API; solo matches run through the same shared Go rules/CPU engine compiled to WebAssembly, so they remain playable when the API is unavailable. The API delegates online session behavior to `internal/appcore`, keeping browser behavior aligned with the TUI and native clients.
+The browser client is a TypeScript single-page app. Online sessions use the Go HTTP API; solo matches run through the same shared Go rules/CPU engine compiled to WebAssembly, so they remain playable when the API is unavailable. It is the fullest client: both variants (Paulista and Mineiro), the bilingual How to play tutorial, invite tables, and public matchmaking. The API delegates game and online session behavior to `internal/appcore`, so browser behavior stays aligned with the TUI and native clients while the packaged build runs without PHP.
 
 ## Structure
 
@@ -82,14 +82,43 @@ Notable actions include:
 
 - `createSession`
 - `setLocale`
-- `startGame`
-- `startOnlineHost`
+- `startGame` (accepts `variant`: `"paulista"` default, or `"mineiro"`)
+- `startOnlineHost` (accepts `variant`, same values)
 - `joinOnline`
 - `startOnlineMatch`
+- `joinPublicQueue` / `publicQueueStatus` / `leavePublicQueue` (public matchmaking)
 - `sendChat`
 - `sendHostVote`
 - `requestReplacementInvite`
 - `pullOnlineEvents`
+
+An unknown `variant` value is rejected with `invalid_variant`; omitting
+it means paulista, so older clients keep working unchanged.
+
+## Variants, Tutorial, and Public Matchmaking
+
+- The setup screens have a Paulista/Mineiro selector that applies to
+  solo matches, invite tables, and the public queue. The table UI
+  follows the match variant (vira + dynamic manilha and the 1-3-6-9-12
+  ladder in paulista; fixed manilhas 4♣ > 7♥ > A♠ > 7♦, no vira, and
+  the 2-4-6-10-12 ladder in mineiro). Guests see the variant in the
+  lobby and are dragged to the table when the host starts.
+- "How to play / Como jogar" opens a bilingual tutorial covering both
+  variants; it is also reachable via `#how-to-play` / `#como-jogar`.
+- The **Jogar Público / Play Public** tab joins a per-(variant,
+  table-size) FIFO queue held in memory by this process. 1x1 pairs 2
+  players, 2x2 pairs 4 (partnerships by arrival order: 1st+2nd vs
+  3rd+4th); when the table fills, the first in line hosts a normal
+  invite table internally, the others join as guests, and the match
+  starts immediately.
+- Waiting is heartbeat-based: `publicQueueStatus` polls (about 1/s
+  from the waiting screen) refresh the entry; 30s without a poll
+  expires it. After 90s waiting, the status reports the soft timeout
+  and the UI offers fallbacks (keep waiting, CPU, invite table) while
+  the entry stays queued. Join rate limits are 12/minute per session
+  and 120/minute per IP; each queue holds at most 64 waiting players.
+- Limits: the queue is in-process memory only (a restart drops it),
+  with no rating, persistent identity, or cross-server pairing.
 
 ## Notes
 

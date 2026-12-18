@@ -272,6 +272,9 @@ func (m UIModel) View() string {
 
 func (m UIModel) renderHeader(w int) string {
 	headerTitle := tr("header_title")
+	if m.isMineiro() {
+		headerTitle = tr("header_title_mineiro")
+	}
 	maxTitleW := maxInt(1, w-headerHorizontalPadding)
 	return headerStyle.Width(w).Align(lipgloss.Center).Render(clip(headerTitle, maxTitleW))
 }
@@ -353,12 +356,26 @@ func (m UIModel) renderScoreAndRoleBars(w int, lp layoutProfile, turnName string
 	t1Score := fmt.Sprintf("T1 %d/%d", m.snapshot.MatchPoints[0], matchTargetPoints)
 	t2Score := fmt.Sprintf("T2 %d/%d", m.snapshot.MatchPoints[1], matchTargetPoints)
 	stake := fmt.Sprintf("%s %d", tr("score_stake"), m.snapshot.CurrentHand.Stake)
-	stakeLadder := fmt.Sprintf("%s %s", tr("score_stake_ladder"), stakeLadderLabel(m.snapshot.CurrentHand.Stake, m.snapshot.PendingRaiseTo))
+	stakeLadder := fmt.Sprintf("%s %s", tr("score_stake_ladder"), m.stakeLadderLabelFor(m.snapshot.CurrentHand.Stake, m.snapshot.PendingRaiseTo))
 	viraStr := suitSymbol(m.snapshot.CurrentHand.Vira)
 	manilha := string(m.snapshot.CurrentHand.Manilha)
 	roundInfo := fmt.Sprintf("R%d/3", m.snapshot.CurrentHand.Round)
 	turnInfo := fmt.Sprintf("%s %s", tr("score_turn"), scoreTurnName)
 	scoreInnerW := maxInt(1, w-scoreHorizontalPadding)
+	// Mineiro has no vira/dynamic manilha: the trump chips show the
+	// variant and the fixed manilhas instead.
+	trumpChipCompact := chipStyle.Render("M " + manilha)
+	trumpChips := []string{
+		chipStyle.Render(tr("score_flip_prefix") + viraStr),
+		chipStyle.Render(tr("score_trump_prefix") + manilha),
+	}
+	if m.isMineiro() {
+		trumpChipCompact = chipStyle.Render(variantDisplayName(m.variant()))
+		trumpChips = []string{
+			chipStyle.Render(fmt.Sprintf(tr("variant_label_format"), variantDisplayName(m.variant()))),
+			chipStyle.Render(tr("score_fixed_trumps_prefix") + strings.ReplaceAll(fixedManilhasLabel(), " > ", ">")),
+		}
+	}
 	var scoreSegments []string
 	if lp.compact {
 		scoreSegments = []string{
@@ -367,7 +384,7 @@ func (m UIModel) renderScoreAndRoleBars(w int, lp layoutProfile, turnName string
 			chipTeamTwoStyle.Render(t2Score),
 			chipAccentStyle.Render(stake),
 			chipStyle.Render(stakeLadder),
-			chipStyle.Render("M " + manilha),
+			trumpChipCompact,
 			chipAccentStyle.Render(turnInfo),
 		}
 	} else {
@@ -377,11 +394,12 @@ func (m UIModel) renderScoreAndRoleBars(w int, lp layoutProfile, turnName string
 			chipTeamTwoStyle.Render(t2Score),
 			chipAccentStyle.Render(stake),
 			chipStyle.Render(stakeLadder),
-			chipStyle.Render(tr("score_flip_prefix") + viraStr),
-			chipStyle.Render(tr("score_trump_prefix") + manilha),
+		}
+		scoreSegments = append(scoreSegments, trumpChips...)
+		scoreSegments = append(scoreSegments,
 			chipStyle.Render(roundInfo),
 			chipAccentStyle.Render(turnInfo),
-		}
+		)
 	}
 	scoreLine := joinSegmentsWithinWidth(scoreInnerW, scoreSegments...)
 	scoreBar := enforceBlockBackground(scoreStyle.Width(w).Render(scoreLine), currentPalette.ScoreBarBG)
@@ -444,7 +462,7 @@ func (m UIModel) renderTrickOverlay(innerW, bodyH int, msg string) string {
 func (m UIModel) renderTrucoOverlay(innerW, bodyH int) string {
 	bg, fg, border := trucoFlashPalette(m.trucoFlashFrames, m.uiFrame)
 	pendingTo := m.pendingRaiseTarget()
-	callLabel := strings.ToUpper(raiseLabelUI(pendingTo))
+	callLabel := strings.ToUpper(m.raiseLabel(pendingTo))
 	raiseBy := safePlayerName(m.snapshot.Players, m.snapshot.CurrentHand.RaiseRequester)
 
 	title := lipgloss.NewStyle().Foreground(fg).Bold(true).Render(fmt.Sprintf("%s! (%d)", callLabel, pendingTo))
@@ -666,9 +684,17 @@ func (m UIModel) buildTablePanelLines(linesLimit, width int) []string {
 		tr("panel_flip_label"),
 		suitSymbol(m.snapshot.CurrentHand.Vira),
 	)
+	if m.isMineiro() {
+		trumpLine = fmt.Sprintf("%s %s | %s %s",
+			tr("panel_fixed_trumps_label"),
+			fixedManilhasLabel(),
+			tr("panel_variant_label"),
+			variantDisplayName(m.variant()),
+		)
+	}
 	if m.snapshot.PendingRaiseFor != -1 {
 		raiseBy := safePlayerName(m.snapshot.Players, m.snapshot.CurrentHand.RaiseRequester)
-		history = fmt.Sprintf(tr("panel_raise_pending_format"), strings.ToUpper(raiseLabelUI(m.snapshot.PendingRaiseTo)), m.snapshot.PendingRaiseTo, raiseBy)
+		history = fmt.Sprintf(tr("panel_raise_pending_format"), strings.ToUpper(m.raiseLabel(m.snapshot.PendingRaiseTo)), m.snapshot.PendingRaiseTo, raiseBy)
 	}
 
 	actionSummary := m.panelActionSummary(width)
@@ -683,7 +709,6 @@ func (m UIModel) buildTablePanelLines(linesLimit, width int) []string {
 	}
 	return lines
 }
-
 
 func lastLine(items []string) string {
 	if len(items) == 0 {
@@ -928,14 +953,14 @@ func (m UIModel) buildCenterPanel(availW int, turnName string, tier cardVisualTi
 	turnBadge := tbStyle.Render(turnBadgeText)
 
 	// Vira & played cards
-	leading := leadingCardIndexes(s.CurrentHand.RoundCards, s.CurrentHand.Manilha)
+	leading := leadingCardIndexesForVariant(snapshotVariant(s), s.CurrentHand.RoundCards, s.CurrentHand.Manilha)
 	gap := centerGapForTier(tier)
 	cardGap := cardGapForTier(tier)
 	playedNameMax := playedNameMaxForTier(tier)
 
 	var content string
 	if tier == cardTierInline {
-		viraChip := viraLabelStyle.Render(tr("score_flip_label")+":") + " " + renderCardForTier(s.CurrentHand.Vira, false, cardTierInline)
+		viraChip := m.trumpChipInline()
 		if len(s.CurrentHand.RoundCards) == 0 {
 			emptyMsg := lipgloss.NewStyle().Foreground(lgGray).Render(tr("table_empty"))
 			content = viraChip + "  " + emptyMsg
@@ -956,9 +981,7 @@ func (m UIModel) buildCenterPanel(availW int, turnName string, tier cardVisualTi
 			content = strings.Join(parts, " ")
 		}
 	} else {
-		viraLabel := viraLabelStyle.Render(tr("score_flip_label"))
-		viraCard := renderCardForTier(s.CurrentHand.Vira, false, tier)
-		viraBlock := lipgloss.JoinVertical(lipgloss.Center, viraLabel, viraCard)
+		viraBlock := m.trumpBlock(tier)
 
 		var playedCards []string
 		for i, pc := range s.CurrentHand.RoundCards {
@@ -1002,7 +1025,7 @@ func (m UIModel) buildCenterPanel(availW int, turnName string, tier cardVisualTi
 	rows := []string{turnBadge}
 	if s.CurrentHand.MaoDeOnzePending && !s.MatchFinished {
 		disputeHead := alertStyle.Render(clip(
-			fmt.Sprintf(tr("center_mao_de_onze_format"), s.CurrentHand.MaoDeOnzeTeam+1),
+			m.centerSpecialHandLabel(s.CurrentHand.MaoDeOnzeTeam+1),
 			contentW,
 		))
 		controls := m.renderTrucoDisputeControls(contentW)
@@ -1012,12 +1035,12 @@ func (m UIModel) buildCenterPanel(availW int, turnName string, tier cardVisualTi
 			rows = append(rows, controls)
 		}
 	} else if s.CurrentHand.IsMaoDeFerro && !s.MatchFinished {
-		rows = append(rows, alertStyle.Render(clip(tr("center_mao_de_ferro"), contentW)))
+		rows = append(rows, alertStyle.Render(clip(m.centerFerroLabel(), contentW)))
 	} else if s.PendingRaiseFor != -1 && !s.MatchFinished {
 		pendingTo := m.pendingRaiseTarget()
 		raiseBy := safePlayerName(s.Players, s.CurrentHand.RaiseRequester)
 		disputeHead := alertStyle.Render(clip(
-			fmt.Sprintf("⚠ %s (%d) · %s", strings.ToUpper(raiseLabelUI(pendingTo)), pendingTo, raiseBy),
+			fmt.Sprintf("⚠ %s (%d) · %s", strings.ToUpper(m.raiseLabel(pendingTo)), pendingTo, raiseBy),
 			contentW,
 		))
 		controls := m.renderTrucoDisputeControls(contentW)
@@ -1488,31 +1511,35 @@ func safePlayerName(players []truco.Player, id int) string {
 	return "?"
 }
 
+// trumpChipInline is the compact trump indicator in the table center:
+// the vira card in paulista, the fixed manilhas in mineiro (no vira).
+func (m UIModel) trumpChipInline() string {
+	if m.isMineiro() {
+		return viraLabelStyle.Render(tr("panel_fixed_trumps_label")+":") + " " +
+			strings.ReplaceAll(fixedManilhasLabel(), " > ", ">")
+	}
+	return viraLabelStyle.Render(tr("score_flip_label")+":") + " " +
+		renderCardForTier(m.snapshot.CurrentHand.Vira, false, cardTierInline)
+}
+
+// trumpBlock is the table-center trump block: vira label + card in
+// paulista; fixed-manilha label + ranked list in mineiro.
+func (m UIModel) trumpBlock(tier cardVisualTier) string {
+	if m.isMineiro() {
+		label := viraLabelStyle.Render(tr("panel_fixed_trumps_label"))
+		manilhas := truco.MineiroManilhas()
+		top := suitSymbol(manilhas[0]) + " > " + suitSymbol(manilhas[1])
+		bottom := suitSymbol(manilhas[2]) + " > " + suitSymbol(manilhas[3])
+		return lipgloss.JoinVertical(lipgloss.Center, label, top, bottom)
+	}
+	label := viraLabelStyle.Render(tr("score_flip_label"))
+	card := renderCardForTier(m.snapshot.CurrentHand.Vira, false, tier)
+	return lipgloss.JoinVertical(lipgloss.Center, label, card)
+}
+
+// leadingCardIndexes is the paulista leading-card computation, kept for
+// callers/tests without a snapshot. Table rendering uses
+// leadingCardIndexesForVariant with the match variant.
 func leadingCardIndexes(played []truco.PlayedCard, manilha truco.Rank) map[int]bool {
-	out := make(map[int]bool, len(played))
-	if len(played) == 0 {
-		return out
-	}
-	best := -1
-	for i := range played {
-		if played[i].FaceDown || played[i].Card.Rank == "" {
-			continue
-		}
-		p := truco.CardPower(played[i].Card, manilha)
-		if p > best {
-			best = p
-		}
-	}
-	if best < 0 {
-		return out
-	}
-	for i := range played {
-		if played[i].FaceDown || played[i].Card.Rank == "" {
-			continue
-		}
-		if truco.CardPower(played[i].Card, manilha) == best {
-			out[i] = true
-		}
-	}
-	return out
+	return leadingCardIndexesForVariant(truco.VariantPaulista, played, manilha)
 }

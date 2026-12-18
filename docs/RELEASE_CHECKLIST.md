@@ -40,6 +40,10 @@ Use this checklist before cutting a release or sharing build artifacts outside l
 
 - Offline 2-player match starts and reaches live gameplay with the API unavailable (WASM path)
 - Offline 4-player match starts and reaches live gameplay with the API unavailable (WASM path)
+- Offline mineiro match (browser and TUI) shows fixed manilhas, no vira, stake 2, and the 4-6-10-12 ladder
+- Mineiro host table: guest sees the variant in the lobby and is dragged to the table on start
+- Browser public queue pairs a 1x1 and a 2x2 table per variant and starts automatically; leaving and the 90s soft-timeout fallbacks work
+- Browser How to play tutorial opens in pt-BR and en-US and covers both variants
 - Offline matches can be finished and reset back to `idle` without stale busy state
 - Host/join direct online session works through lobby, match start, gameplay, and leave/reset
 - Relay-backed session creation and join work through lobby, match start, gameplay, and leave/reset
@@ -57,6 +61,6 @@ Use this checklist before cutting a release or sharing build artifacts outside l
 ## Version Touchpoints
 
 - Verify runtime contract compatibility via `TrucoCoreVersionsJSON`
-- If `SnapshotBundle`/`truco.Snapshot` changed, bump `snapshot_schema_version`, rebuild every FFI artifact, and confirm native clients reject stale runtimes
+- If `SnapshotBundle`/`truco.Snapshot` changed incompatibly, bump `snapshot_schema_version`, rebuild every FFI artifact, and confirm native clients reject stale runtimes (additive optional fields such as `variant`/`Variant`, absent = paulista, do not bump)
 - Verify relay protocol version stays aligned with invite/session code
 - Record any public runtime contract changes in `docs/PARITY.md`
