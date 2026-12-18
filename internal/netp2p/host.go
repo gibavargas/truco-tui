@@ -68,6 +68,9 @@ type HostSession struct {
 }
 
 type HostConfig struct {
+	// Variant é a variante de regras da sessão ("paulista" padrão ou
+	// "mineiro"), anunciada aos convidados no lobby e no game_start.
+	Variant                string
 	HeartbeatInterval      time.Duration
 	HeartbeatTimeout       time.Duration
 	ShutdownDrainWait      time.Duration
@@ -140,6 +143,9 @@ func NewHostSession(bindAddr, hostName string, numPlayers int) (*HostSession, st
 }
 
 func NewHostSessionWithConfig(bindAddr, hostName string, numPlayers int, cfg HostConfig) (*HostSession, string, error) {
+	if _, err := truco.ParseVariant(cfg.Variant); err != nil {
+		return nil, "", err
+	}
 	token, err := randomToken()
 	if err != nil {
 		return nil, "", err
@@ -663,6 +669,7 @@ func (h *HostSession) StartGame() error {
 	h.started = true
 	h.broadcastLocked(Message{
 		Type:           "game_start",
+		Variant:        h.variantLocked(),
 		Slots:          append([]string{}, h.slots...),
 		ConnectedSeats: h.connectedSeatsLocked(),
 		HostSeat:       h.tableHostSeat,
@@ -676,6 +683,15 @@ func (h *HostSession) GameStarted() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.started
+}
+
+// Variant retorna a variante de regras anunciada pela sessão (nunca vazia).
+func (h *HostSession) Variant() truco.Variant {
+	return truco.Variant(h.cfg.Variant).Normalize()
+}
+
+func (h *HostSession) variantLocked() string {
+	return string(truco.Variant(h.cfg.Variant).Normalize())
 }
 
 func (h *HostSession) CurrentHostSeat() int {
@@ -1352,6 +1368,7 @@ func (h *HostSession) broadcastLocked(msg Message) {
 func (h *HostSession) broadcastLobbyLocked() {
 	h.broadcastLocked(Message{
 		Type:           "lobby_update",
+		Variant:        h.variantLocked(),
 		Slots:          append([]string{}, h.slots...),
 		ConnectedSeats: h.connectedSeatsLocked(),
 		HostSeat:       h.tableHostSeat,
@@ -1632,6 +1649,7 @@ func (h *HostSession) handleConn(conn net.Conn) {
 		Assigned:        slot,
 		NumPlayers:      h.numPlayers,
 		Started:         h.started,
+		Variant:         h.variantLocked(),
 		Slots:           append([]string{}, h.slots...),
 		ConnectedSeats:  h.connectedSeatsLocked(),
 		HostSeat:        h.tableHostSeat,
@@ -1668,6 +1686,7 @@ func (h *HostSession) handleConn(conn net.Conn) {
 		if err := writeMessage(conn, Message{
 			Type:            "game_start",
 			ProtocolVersion: joinMsg.ProtocolVersion,
+			Variant:         h.variantLocked(),
 			Slots:           append([]string{}, h.slots...),
 			ConnectedSeats:  h.connectedSeatsLocked(),
 			HostSeat:        h.tableHostSeat,

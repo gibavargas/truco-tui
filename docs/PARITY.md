@@ -9,6 +9,7 @@
 - `snapshot_schema_version`: `2`
 - Supported locales: `pt-BR`, `en-US`
 - Supported desired roles: `auto`, `partner`, `opponent`
+- Supported variants: `paulista` (default), `mineiro` — see "Variants" below
 - Supported modes:
   - `idle`
   - `host_lobby`
@@ -46,7 +47,45 @@
   - `system`
 
 Clients must tolerate additive JSON fields in snapshots and events. Clients must not assume event queues are replayable after they have been drained by the adapter.
-Any change to the runtime JSON contract must bump `snapshot_schema_version` and the native adapters' required schema constant in the same change, so stale FFI libraries fail fast instead of rendering partial state.
+Any breaking change to the runtime JSON contract must bump `snapshot_schema_version` and the native adapters' required schema constant in the same change, so stale FFI libraries fail fast instead of rendering partial state. Additive optional fields whose absence preserves the old meaning (the variant fields below are the example) do not bump any version: old clients ignore them and keep their original behavior.
+
+## Variants (Paulista / Mineiro)
+
+- `new_offline_game` and `create_host_session` payloads accept an
+  optional `variant` field (`"paulista"` | `"mineiro"`); absence means
+  paulista and unknown values are rejected. The host's choice is fixed
+  for the table; guests cannot change it.
+- The variant is reported additively as `variant` on `SnapshotBundle`
+  and `LobbySnapshot`, `Variant` on the match snapshot
+  (`truco.Snapshot`), and `variant` in the P2P join/lobby/game-start
+  messages, so a guest knows the rule set already in the lobby. No
+  `core_api_version`, `protocol_version`, or `snapshot_schema_version`
+  bump accompanies these fields.
+- Mineiro: fixed manilhas 4♣ > 7♥ > A♠ > 7♦, no vira
+  (`CurrentHand.Vira`/`Manilha` are empty), hand worth 2, ladder
+  truco 4 → seis 6 → dez 10 → doze 12 (Copag variant), Mão de 10
+  (play 4 / run 2), Mão de Ferro at 10x10 worth 2. Paulista keeps the
+  vira/dynamic manilha, hand worth 1, ladder 3-6-9-12, Mão de 11
+  (play 3 / run 1), Ferro at 11x11 worth 1.
+- The special-hand fields keep their historical names in both
+  variants (`IsMaoDeOnze`, `MaoDeOnzeTeam`, `MaoDeOnzePending`);
+  adapters must label them from the variant, never from the field name.
+- Calling truco at the threshold: paulista at 11 points is an
+  automatic match defeat; mineiro Mão de 10/Ferro rejects the call
+  with an error and play continues. Adapters must not hard-code either
+  behavior — surface the runtime result.
+- The mineiro CPU uses the pure-Go heuristic; the C++ engine assumes
+  paulista and is bypassed for mineiro matches.
+- Public matchmaking is **not** part of this runtime contract: it
+  lives in the browser HTTP API (`joinPublicQueue` /
+  `publicQueueStatus` / `leavePublicQueue` in
+  `browser-edition/cmd/httpapi`) and pairs players into ordinary
+  invite tables. Other adapters get no queue intent and must not
+  invent one.
+- Client state: browser and TUI expose both variants fully. Wails,
+  macOS, and the deprecated GTK/WinUI shells do not expose a selector
+  and render paulista labels/ladder; they tolerate the additive fields
+  (no breakage) but mineiro tables are not a supported flow there.
 
 ## Snapshot and Error Rules
 
@@ -60,14 +99,14 @@ Any change to the runtime JSON contract must bump `snapshot_schema_version` and 
 ### Offline 2-player and 4-player setup
 
 - Locale selection is available before starting the game.
-- Offline setup accepts player name and player count.
+- Offline setup accepts player name, player count, and (where exposed) variant.
 - Starting an offline match must transition from `idle` to `offline_match`.
 - Starting a match emits `match_updated` and `session_ready`.
 - The local player remains seat `0`; other seats may be CPU-controlled.
 
 ### Host flow
 
-- Host setup accepts player name, player count, optional `relay_url`, optional `coordinator_url` / `tailnet_control_url`, and optional transport selection (`auto`, `tcp_tls`, `relay_quic_v2`, `tailnet_tsnet_v1`) if exposed by the client.
+- Host setup accepts player name, player count, optional `variant`, optional `relay_url`, optional `coordinator_url` / `tailnet_control_url`, and optional transport selection (`auto`, `tcp_tls`, `relay_quic_v2`, `tailnet_tsnet_v1`) if exposed by the client.
 - `RuntimeConfig` accepts `app_data_dir`, `coordinator_url`, and `tailnet_control_url` for persistent tailnet state and coordinator defaults.
 - Starting a host session transitions to `host_lobby`, returns a visible invite key, and emits `host_created` and `lobby_updated`.
 - The host can start the match only when runtime preconditions are satisfied.
@@ -97,12 +136,12 @@ Any change to the runtime JSON contract must bump `snapshot_schema_version` and 
 
 - Clients must gate actions using `bundle.ui.actions`:
   - `play` (with optional `face_down: true`) only when `can_play_card` is true; `face_down: true` is gated by `can_play_face_down` (`round >= 2 && !IsMaoDeFerro`)
-  - `truco` only when `can_ask_or_raise` is true (note: asking Truco when at 11 points resolves as automatic match defeat)
+  - `truco` only when `can_ask_or_raise` is true (note: in paulista, asking Truco when at 11 points resolves as automatic match defeat; in mineiro Mão de 10/Ferro the call is rejected with an error)
   - `accept` only when `can_accept` is true (handles both Truco raises and Mão de Onze accept)
   - `refuse` only when `can_refuse` is true (handles both Truco folds and Mão de Onze decline)
   - `new_hand` only when `can_new_hand` is true (`!MatchFinished` in offline/host matches)
   - leave/close only when `can_close_session` is true
-- In 4-player Mão de Onze (`IsMaoDeOnze && !IsMaoDeFerro`), the runtime reveals the teammate's `Hand` to the deciding team so both players' cards can be viewed before accepting or refusing.
+- In the 4-player special hand (`IsMaoDeOnze && !IsMaoDeFerro`; Mão de 11 paulista / Mão de 10 mineiro), the runtime reveals the teammate's `Hand` to the deciding team so both players' cards can be viewed before accepting or refusing.
 - In Mão de Ferro (`IsMaoDeFerro`), all players' `Hand` cards are masked to empty rank/suit (`""`) until played, and face-down plays are forbidden.
 - Clients must not recompute response state from `PendingRaise*` or `MaoDeOnzePending` when `bundle.ui.actions` already answers that question.
 

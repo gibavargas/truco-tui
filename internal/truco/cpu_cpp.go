@@ -163,6 +163,11 @@ func DecideCPUActionCpp(g *Game, playerID int) CPUAction {
 		return DecideCPUAction(g, playerID)
 	}
 	snap := g.Snapshot(playerID)
+	if snap.Variant.Normalize().IsMineiro() {
+		// O motor C++ assume vira/manilha dinâmica e a escada paulista;
+		// no mineiro quem decide é a heurística Go ciente da variante.
+		return DecideCPUAction(g, playerID)
+	}
 	team := g.TeamOfPlayer(playerID)
 	cards := g.HandCards(playerID)
 	if len(cards) == 0 {

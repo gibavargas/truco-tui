@@ -1,10 +1,10 @@
-# Truco Paulista
+# Truco Paulista e Mineiro
 
-**Truco Paulista online grátis** — jogue no navegador ou no terminal. Multiplayer P2P, partida contra CPU, chat em tempo real e animações. Construído em Go com Bubble Tea.
+**Truco Paulista e Truco Mineiro online grátis** — jogue no navegador ou no terminal, contra a CPU, por convite com amigos ou na fila pública. Multiplayer P2P, chat em tempo real e animações. Construído em Go com Bubble Tea.
 
 > 🎮 **Jogue agora:** [truco.jvguidi.com.br](https://truco.jvguidi.com.br) — sem cadastro, direto no navegador
 
-Monorepo for a Truco Paulista implementation centered on a shared Go runtime.
+Monorepo for a Truco Paulista + Truco Mineiro implementation centered on a shared Go runtime. Paulista is the default variant everywhere; Mineiro is selected explicitly when a match or table is created.
 
 The repository contains:
 
@@ -144,8 +144,9 @@ Release checks live in [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md).
 
 ## Multiplayer Overview
 
-- Offline matches support 2 or 4 players with CPU seats.
-- Online play supports direct P2P and relay-backed sessions.
+- Offline matches support 2 or 4 players with CPU seats, in either variant.
+- Online play supports direct P2P and relay-backed invite sessions, plus public matchmaking in the browser edition (see below).
+- The host picks the variant when creating the table; guests see it in the lobby and are dragged to the table when the host starts the match.
 - Lobby features include chat, host transfer voting, and replacement invites.
 - Clients reconnect automatically after transient network failures.
 - If the host process disappears, the session can elect a new host and continue.
@@ -183,14 +184,93 @@ Operational endpoints:
 - `GET /healthz`
 - `GET /metrics`
 
-## Rules Implemented
+## Variants and Rules
 
-- 40-card Truco deck without 8, 9, or 10
-- Dynamic manilha from the vira
-- Paulista ranking order
-- Suit order for manilha resolution
-- Stake ladder `1 -> 3 -> 6 -> 9 -> 12`
-- Match target of 12 points
+Two rule sets share the same 40-card deck (no 8, 9, or 10), the same
+ordinary card order (`3 > 2 > A > K > J > Q > 7 > 6 > 5 > 4`), best-of-three
+tricks per hand, and a 12-point match target:
+
+| Rule | Truco Paulista (default) | Truco Mineiro |
+| --- | --- | --- |
+| Manilhas | Dynamic: the rank after the vira (turn-up card), suit order ♣ > ♥ > ♠ > ♦ | Fixed, strongest first: 4♣ (zap) > 7♥ (copas) > A♠ (espadilha) > 7♦ (pica-fumo); no vira |
+| Hand starts worth | 1 | 2 |
+| Raise ladder | truco 3 → seis 6 → nove 9 → doze 12 | truco 4 → seis 6 → dez 10 → doze 12 |
+| Special hand | Mão de 11 at 11 points: play it worth 3, or run and the opponents score 1 | Mão de 10 at 10 points: play it worth 4, or run and the opponents score 2 |
+| Mão de Ferro | 11x11, blind cards, worth 1 | 10x10, blind cards, worth 2 |
+| Calling truco in the special hand | At 11 points it is an automatic match defeat | Rejected with an error; no automatic defeat |
+| CPU opponent | C++ engine when built (`libtruco_ai`), pure-Go heuristic otherwise | Pure-Go heuristic (the C++ engine assumes paulista vira/ladder and is bypassed) |
+
+Rule decisions worth knowing:
+
+- The mineiro ladder `4-6-10-12` follows the Copag variant of Truco
+  Mineiro (some houses play `4-8-10-12` or stop at dez; this repo does
+  not offer those as options).
+- In Mão de 10 / Mão de Ferro (mineiro) no raises are allowed; asking
+  for truco there returns an error and the hand continues — unlike
+  paulista at 11, it never ends the match automatically.
+- Refusing a raise awards the previous rung of the ladder, in both
+  variants.
+
+## How to Play
+
+- **Local / vs CPU** — Browser: pick Paulista or Mineiro in the setup
+  selector, then start a solo match (2 or 4 players). TUI: choose
+  Offline and answer the variant prompt (`Enter`/`1` paulista, `2`
+  mineiro).
+- **Invite friends** — Browser or TUI: create a host table (choosing
+  the variant), share the invite key/link, and start when the lobby is
+  full; every lobby member is taken to the table automatically. Guests
+  see the table's variant in the lobby before the match starts.
+- **Public matchmaking (browser only)** — Open the **Jogar Público /
+  Play Public** tab, pick variant and format (1x1 or 2x2), and join the
+  queue. When enough players are waiting for the same variant+format,
+  the table is created and the match starts on its own. In 2x2 the
+  partnerships follow arrival order (1st+2nd vs 3rd+4th).
+- **Tutorial** — The browser edition has a bilingual "How to play /
+  Como jogar" tutorial covering both variants (also reachable via
+  `#how-to-play` / `#como-jogar`).
+
+### Public matchmaking behavior and limits
+
+- Queues are per (variant, table size), FIFO, and held **in memory by
+  the `httpapi` process** — restarting it drops everyone waiting.
+  There is no rating, no persistent identity, and no cross-server queue.
+- Waiting is heartbeat-based: the waiting screen polls about once a
+  second; an entry that stops polling for 30s (closed or hidden tab)
+  expires and is never paired as a ghost.
+- After 90s of waiting (soft timeout) the UI offers fallbacks — keep
+  waiting, play the CPU, or create an invite table. The entry itself
+  stays queued until the player leaves or stops polling.
+- Join rate limits: 12 joins/minute per browser session and
+  120/minute per IP (idempotent re-joins and extends don't count);
+  each (variant, size) queue holds at most 64 waiting players.
+- Pairing reuses the normal invite-table path internally (first in
+  line hosts, the rest join as guests, host starts immediately), so
+  chat, host transfer, replacement invites, reconnect, and failover
+  behave exactly as in invite matches.
+
+## Client Support by Variant
+
+| Client | Paulista | Mineiro | Public queue |
+| --- | --- | --- | --- |
+| Browser (`browser-edition/`) | Full | Full (selector, table UI, tutorial) | Yes |
+| TUI (`cmd/truco`) | Full | Full (variant prompt offline/host, lobby shows variant, table renders fixed manilhas / mão de dez) | No |
+| Wails desktop (`desktop/wails`) | Full | Not exposed: no selector, paulista labels/ladder; additive variant fields are ignored, so it does not break, but mineiro tables are not a supported flow there | No |
+| macOS native (`native/macos`) | Full | Not exposed: no selector; decodes the additive fields, but vira/manilha and winning-card highlight assume paulista | No |
+| Linux GTK / Windows WinUI (deprecated) | Legacy | Not exposed; same additive-field tolerance as macOS | No |
+
+## Compatibility
+
+Variant support is **additive only**: `variant` on the
+`new_offline_game` / `create_host_session` payloads, `variant` on the
+snapshot bundle and lobby, `Variant` on the match snapshot, and
+`variant` in the P2P lobby/game-start messages. Absence always means
+paulista, unknown values are rejected, and older clients simply ignore
+the new fields. There is **no bump** of `core_api_version`,
+`protocol_version`, or `snapshot_schema_version`. The special-hand
+snapshot fields keep their historical names (`IsMaoDeOnze`,
+`MaoDeOnzeTeam`, `MaoDeOnzePending`) in both variants — clients must
+label them from the variant (Mão de 11 vs Mão de 10).
 
 ## Controls in the TUI Match
 
@@ -219,21 +299,21 @@ Online chat commands:
 
 ## FAQ
 
-### Como jogar Truco Paulista online?
+### Como jogar Truco Paulista ou Mineiro online?
 
-Acesse [truco.jvguidi.com.br](https://truco.jvguidi.com.br) no navegador. Escolha jogar contra a CPU ou crie uma sala multiplayer e compartilhe o link com amigos. Não precisa de cadastro.
+Acesse [truco.jvguidi.com.br](https://truco.jvguidi.com.br) no navegador. Escolha a variante (Paulista ou Mineiro) e jogue contra a CPU, crie uma sala multiplayer e compartilhe o link com amigos, ou entre na fila da aba Jogar Público. Não precisa de cadastro.
 
 ### Preciso instalar algo para jogar?
 
 Não. O jogo roda direto no navegador. Para a versão terminal, instale Go 1.24+ e um compilador C++, rode `make -C native/ai-engine` e depois `go run ./cmd/truco`.
 
-### O Truco Paulista tem multiplayer?
+### O jogo tem multiplayer?
 
-Sim. O jogo suporta multiplayer P2P (ponto a ponto) direto entre jogadores, e também oferece um relay service para contornar NAT restritivo ou firewalls.
+Sim, nas duas variantes. O jogo suporta multiplayer P2P (ponto a ponto) direto entre jogadores por convite, fila pública de matchmaking no navegador, e um relay service para contornar NAT restritivo ou firewalls.
 
-### Quais as regras do Truco Paulista implementadas?
+### Quais as regras implementadas?
 
-Baralho de 40 cartas (sem 8, 9 e 10), manilha dinâmica do vira, ranking Paulista, escala de apostas 1→3→6→9→12, e meta de 12 pontos para vencer a partida.
+Baralho de 40 cartas (sem 8, 9 e 10) e meta de 12 pontos nas duas variantes. Paulista: manilha dinâmica do vira, mão vale 1, escala 1→3→6→9→12, mão de 11. Mineiro: manilhas fixas 4♣ > 7♥ > A♠ > 7♦ sem vira, mão vale 2, escala 2→4→6→10→12, mão de 10. Veja a tabela comparativa em [Variants and Rules](#variants-and-rules).
 
 ### Tem versão para desktop?
 
