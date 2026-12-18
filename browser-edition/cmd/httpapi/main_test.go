@@ -822,7 +822,7 @@ func TestBrowserSessionsIsolateAndCleanUpAppDataDirs(t *testing.T) {
 }
 
 func TestOfflinePlayersUseFriendlyAndOpponentCPUNames(t *testing.T) {
-	names2, cpus2 := offlinePlayers("Joao", 2)
+	names2, cpus2 := offlinePlayers("Joao", 2, "pt-BR")
 	want2 := []string{"Joao", "CPU-adv-1"}
 	if len(names2) != len(want2) || len(cpus2) != len(want2) {
 		t.Fatalf("2p len mismatch: names=%v cpus=%v", names2, cpus2)
@@ -833,7 +833,7 @@ func TestOfflinePlayersUseFriendlyAndOpponentCPUNames(t *testing.T) {
 		}
 	}
 
-	names4, cpus4 := offlinePlayers("Joao", 4)
+	names4, cpus4 := offlinePlayers("Joao", 4, "pt-BR")
 	want4 := []string{"Joao", "CPU-adv-1", "CPU-amiga", "CPU-adv-2"}
 	if len(names4) != len(want4) || len(cpus4) != len(want4) {
 		t.Fatalf("4p len mismatch: names=%v cpus=%v", names4, cpus4)
@@ -841,6 +841,171 @@ func TestOfflinePlayersUseFriendlyAndOpponentCPUNames(t *testing.T) {
 	for i := range want4 {
 		if names4[i] != want4[i] {
 			t.Fatalf("4p names[%d] = %q, want %q", i, names4[i], want4[i])
+		}
+	}
+}
+
+func TestStartGameMineiroVariant(t *testing.T) {
+	srv := newAPIServer()
+	sid := createSession(t, srv)
+
+	res := postAction(t, srv, "startGame", sid, map[string]interface{}{
+		"name":       "Voce",
+		"numPlayers": 2,
+		"variant":    "mineiro",
+	})
+	if !res["ok"].(bool) {
+		t.Fatalf("startGame mineiro failed: %v", res["error"])
+	}
+	if res["variant"] != "mineiro" {
+		t.Fatalf("top-level variant = %v, want mineiro", res["variant"])
+	}
+	bundle := parseBundle(t, res)
+	if bundle["variant"] != "mineiro" {
+		t.Fatalf("bundle.variant = %v, want mineiro", bundle["variant"])
+	}
+	snap := parseSnapshot(t, res)
+	if snap["Variant"] != "mineiro" {
+		t.Fatalf("snapshot Variant = %v, want mineiro", snap["Variant"])
+	}
+	hand := snap["CurrentHand"].(map[string]interface{})
+	if hand["Stake"] != float64(2) {
+		t.Fatalf("mineiro opening stake = %v, want 2", hand["Stake"])
+	}
+	if manilha, _ := hand["Manilha"].(string); manilha != "" {
+		t.Fatalf("mineiro Manilha = %q, want empty (fixed manilhas)", manilha)
+	}
+	vira := hand["Vira"].(map[string]interface{})
+	if rank, _ := vira["Rank"].(string); rank != "" {
+		t.Fatalf("mineiro Vira rank = %q, want empty (no vira)", rank)
+	}
+}
+
+func TestStartGameDefaultsToPaulistaAndRejectsInvalidVariant(t *testing.T) {
+	srv := newAPIServer()
+	sid := createSession(t, srv)
+
+	res := postAction(t, srv, "startGame", sid, map[string]interface{}{
+		"name":       "Voce",
+		"numPlayers": 2,
+	})
+	if !res["ok"].(bool) {
+		t.Fatalf("startGame default failed: %v", res["error"])
+	}
+	if res["variant"] != "paulista" {
+		t.Fatalf("default variant = %v, want paulista", res["variant"])
+	}
+	hand := parseSnapshot(t, res)["CurrentHand"].(map[string]interface{})
+	if hand["Stake"] != float64(1) {
+		t.Fatalf("paulista opening stake = %v, want 1", hand["Stake"])
+	}
+
+	for _, action := range []string{"startGame", "startOnlineHost"} {
+		code, bad := postActionHTTP(t, srv, action, sid, map[string]interface{}{
+			"name":       "Voce",
+			"numPlayers": 2,
+			"variant":    "carioca",
+		})
+		if bad["ok"].(bool) || bad["error_code"] != "invalid_variant" {
+			t.Fatalf("%s invalid variant: code=%d res=%v, want invalid_variant error", action, code, bad)
+		}
+		code, bad = postActionHTTP(t, srv, action, sid, map[string]interface{}{
+			"name":       "Voce",
+			"numPlayers": 2,
+			"variant":    42,
+		})
+		if code != http.StatusBadRequest || bad["error_code"] != "invalid_variant" {
+			t.Fatalf("%s non-string variant: code=%d res=%v, want 400 invalid_variant", action, code, bad)
+		}
+	}
+}
+
+func TestOnlineMineiroLobbyVariantAndGuestDraggedToTable(t *testing.T) {
+	srv := newAPIServer()
+	hostSID := createSession(t, srv)
+	clientSID := createSession(t, srv)
+
+	hostRes := postAction(t, srv, "startOnlineHost", hostSID, map[string]interface{}{
+		"name":       "Host",
+		"numPlayers": 2,
+		"variant":    "mineiro",
+	})
+	if !hostRes["ok"].(bool) {
+		t.Fatalf("startOnlineHost mineiro failed: %v", hostRes["error"])
+	}
+	session := hostRes["session"].(map[string]interface{})
+	if session["variant"] != "mineiro" {
+		t.Fatalf("host session.variant = %v, want mineiro", session["variant"])
+	}
+	hostLobby := parseBundle(t, hostRes)["lobby"].(map[string]interface{})
+	if hostLobby["variant"] != "mineiro" {
+		t.Fatalf("host lobby.variant = %v, want mineiro", hostLobby["variant"])
+	}
+	key := session["inviteKey"].(string)
+
+	joinRes := postAction(t, srv, "joinOnline", clientSID, map[string]interface{}{
+		"name": "Guest",
+		"key":  key,
+		"role": "auto",
+	})
+	if !joinRes["ok"].(bool) {
+		t.Fatalf("joinOnline failed: %v", joinRes["error"])
+	}
+	// The guest sees the table variant in the lobby, before any start.
+	guestLobby := parseBundle(t, joinRes)["lobby"].(map[string]interface{})
+	if guestLobby["variant"] != "mineiro" {
+		t.Fatalf("guest lobby.variant = %v, want mineiro", guestLobby["variant"])
+	}
+	if joinRes["session"].(map[string]interface{})["variant"] != "mineiro" {
+		t.Fatalf("guest session.variant = %v, want mineiro", joinRes["session"])
+	}
+
+	waitForHTTPCondition(t, 2*time.Second, func() bool {
+		res := postAction(t, srv, "pollEvents", hostSID, nil)
+		slots, ok := res["session"].(map[string]interface{})["slots"].([]interface{})
+		return ok && len(slots) == 2 && slots[1] == "Guest"
+	}, "host lobby should show joined guest")
+
+	startRes := postAction(t, srv, "startOnlineMatch", hostSID, nil)
+	if !startRes["ok"].(bool) {
+		t.Fatalf("startOnlineMatch failed: %v", startRes["error"])
+	}
+
+	// No further guest action: polling alone must drag the guest to the
+	// table (client_match + lobby.started + match present + match_started).
+	sawMatchStarted := false
+	waitForHTTPCondition(t, 2*time.Second, func() bool {
+		res := postAction(t, srv, "pollEvents", clientSID, nil)
+		if containsKind(eventKinds(t, res), appcore.EventMatchStarted) {
+			sawMatchStarted = true
+		}
+		if res["mode"] != appcore.ModeClientMatch {
+			return false
+		}
+		bundle := parseBundle(t, res)
+		lobby := bundle["lobby"].(map[string]interface{})
+		match, ok := bundle["match"].(map[string]interface{})
+		return lobby["started"] == true && ok && match["Variant"] == "mineiro"
+	}, "guest should be dragged to the mineiro table by polling alone")
+	if !sawMatchStarted {
+		t.Fatalf("guest never received %q event", appcore.EventMatchStarted)
+	}
+}
+
+// CPU seat names (the chat authors) follow the session locale.
+func TestOfflinePlayersLocalizedNames(t *testing.T) {
+	namesEN, _ := offlinePlayers("", 4, "en-US")
+	wantEN := []string{"You", "CPU-opp-1", "CPU-partner", "CPU-opp-2"}
+	for i, want := range wantEN {
+		if namesEN[i] != want {
+			t.Errorf("en-US seat %d = %q, want %q", i, namesEN[i], want)
+		}
+	}
+	namesPT, _ := offlinePlayers("", 4, "pt-BR")
+	wantPT := []string{"Voce", "CPU-adv-1", "CPU-amiga", "CPU-adv-2"}
+	for i, want := range wantPT {
+		if namesPT[i] != want {
+			t.Errorf("pt-BR seat %d = %q, want %q", i, namesPT[i], want)
 		}
 	}
 }

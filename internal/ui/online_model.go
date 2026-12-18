@@ -790,6 +790,7 @@ func attemptClientFailoverCmd(cli *netp2p.ClientSession) tea.Cmd {
 					TableHostSeat:         0,
 				},
 				netp2p.HostConfig{
+					Variant:               string(game.Variant()),
 					HandoffPort:           fs.HandoffPort,
 					AdvertiseHost:         hostAddr,
 					RelayURL:              inv.RelayURL,

@@ -63,6 +63,13 @@ const (
 	DesiredRoleOpponent = "opponent"
 )
 
+// Variantes de regras aceitas nos payloads de criação. Ausência do campo
+// "variant" significa VariantPaulista (compatibilidade com clientes antigos).
+const (
+	VariantPaulista = string(truco.VariantPaulista) // "paulista"
+	VariantMineiro  = string(truco.VariantMineiro)  // "mineiro"
+)
+
 var (
 	supportedLocales = []string{
 		LocalePTBR,
@@ -111,6 +118,10 @@ var (
 		DesiredRolePartner,
 		DesiredRoleOpponent,
 	}
+	supportedVariants = []string{
+		VariantPaulista,
+		VariantMineiro,
+	}
 )
 
 func SupportedLocales() []string {
@@ -131,6 +142,10 @@ func SupportedModes() []string {
 
 func SupportedDesiredRoles() []string {
 	return append([]string(nil), supportedDesiredRoles...)
+}
+
+func SupportedVariants() []string {
+	return append([]string(nil), supportedVariants...)
 }
 
 type AppIntent struct {
@@ -163,6 +178,9 @@ type RuntimeConfig struct {
 }
 
 type LobbySnapshot struct {
+	// Variant é a variante de regras da sessão ("paulista"/"mineiro"),
+	// campo aditivo opcional; ausência = paulista.
+	Variant        string         `json:"variant,omitempty"`
 	InviteKey      string         `json:"invite_key,omitempty"`
 	Slots          []string       `json:"slots,omitempty"`
 	AssignedSeat   int            `json:"assigned_seat"`
@@ -241,9 +259,14 @@ type DiagnosticsSnapshot struct {
 }
 
 type SnapshotBundle struct {
-	Versions    CoreVersions        `json:"versions"`
-	Mode        string              `json:"mode"`
-	Locale      string              `json:"locale"`
+	Versions CoreVersions `json:"versions"`
+	Mode     string       `json:"mode"`
+	Locale   string       `json:"locale"`
+	// Variant espelha a variante da partida/sessão atual ("paulista" por
+	// padrão, inclusive sem partida). Campo aditivo opcional: clientes
+	// antigos o ignoram e a ausência significa paulista. A fonte autoritativa
+	// durante a partida é Match.Variant (JSON "Variant" em truco.Snapshot).
+	Variant     string              `json:"variant,omitempty"`
 	Match       *truco.Snapshot     `json:"match,omitempty"`
 	Lobby       *LobbySnapshot      `json:"lobby,omitempty"`
 	UI          UIStateSnapshot     `json:"ui"`
@@ -258,13 +281,18 @@ type SetLocalePayload struct {
 type NewOfflineGamePayload struct {
 	PlayerNames []string `json:"player_names"`
 	CPUFlags    []bool   `json:"cpu_flags"`
-	SeedLo      uint64   `json:"seed_lo,omitempty"`
-	SeedHi      uint64   `json:"seed_hi,omitempty"`
+	// Variant: "paulista" (padrão quando ausente) ou "mineiro".
+	Variant string `json:"variant,omitempty"`
+	SeedLo  uint64 `json:"seed_lo,omitempty"`
+	SeedHi  uint64 `json:"seed_hi,omitempty"`
 }
 
 type CreateHostPayload struct {
-	BindAddr          string `json:"bind_addr,omitempty"`
-	HostName          string `json:"host_name"`
+	BindAddr string `json:"bind_addr,omitempty"`
+	HostName string `json:"host_name"`
+	// Variant: "paulista" (padrão quando ausente) ou "mineiro". Vale para a
+	// partida hospedada; clientes recebem a variante no snapshot da partida.
+	Variant           string `json:"variant,omitempty"`
 	NumPlayers        int    `json:"num_players"`
 	RelayURL          string `json:"relay_url,omitempty"`
 	TransportMode     string `json:"transport_mode,omitempty"`

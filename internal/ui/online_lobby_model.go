@@ -376,6 +376,14 @@ func (m onlineLobbyModel) View() string {
 	lines = append(lines, lobbyHelpStyle.Render(tr("lobby_help")))
 	lines = append(lines, "")
 	lines = append(lines, titleKey)
+	// Variante da mesa: host vê a que escolheu; convidado vê a anunciada
+	// pelo host (join_ok/lobby), antes mesmo da partida começar.
+	if m.mode == lobbyModeHost && m.host != nil {
+		lines = append(lines, fmt.Sprintf(tr("variant_label_format"), variantDisplayName(m.host.Variant())))
+	}
+	if m.mode == lobbyModeClient && m.cli != nil {
+		lines = append(lines, fmt.Sprintf(tr("variant_label_format"), variantDisplayName(m.cli.Variant())))
+	}
 	if m.mode == lobbyModeHost {
 		lines = append(lines, tr("host_share_key"))
 		lines = append(lines, lipgloss.NewStyle().Width(contentW).Render(m.key))

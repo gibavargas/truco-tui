@@ -42,30 +42,40 @@ type TrickPile struct {
 
 // HandState mantém o estado da mão atual.
 type HandState struct {
-	Vira             Card
-	Manilha          Rank
-	Stake            int
-	TrucoByTeam      int // -1 quando não existe pedido pendente
-	RaiseRequester   int // jogador que pediu truco; -1 quando não há
-	TurnBeforeRaise  int // jogador que tinha a vez antes da cadeia de truco; -1 quando não há
-	Dealer           int
-	Turn             int
-	Round            int
-	RoundStart       int
-	RoundCards       []PlayedCard
-	TrickResults     []int // team id ou -1 para empate
-	TrickWins        map[int]int
-	WinnerTeam       int
-	Finished         bool
-	PendingRaiseFor  int  // time que precisa responder, -1 quando não há
-	IsMaoDeOnze      bool `json:"IsMaoDeOnze,omitempty"`      // true quando exatamente um time tem 11 pontos
-	IsMaoDeFerro     bool `json:"IsMaoDeFerro,omitempty"`     // true quando ambos os times têm 11 pontos (cartas no escuro)
-	MaoDeOnzeTeam    int  `json:"MaoDeOnzeTeam"`              // time com 11 pontos na Mão de 11; -1 caso contrário
-	MaoDeOnzePending bool `json:"MaoDeOnzePending,omitempty"` // true enquanto o time da Mão de 11 decide se joga (3 pts) ou corre (1 pt)
+	// Vira/Manilha só existem no paulista. No mineiro ficam vazios
+	// (Card{} e "") porque as manilhas são fixas e não há vira.
+	Vira            Card
+	Manilha         Rank
+	Stake           int
+	TrucoByTeam     int // -1 quando não existe pedido pendente
+	RaiseRequester  int // jogador que pediu truco; -1 quando não há
+	TurnBeforeRaise int // jogador que tinha a vez antes da cadeia de truco; -1 quando não há
+	Dealer          int
+	Turn            int
+	Round           int
+	RoundStart      int
+	RoundCards      []PlayedCard
+	TrickResults    []int // team id ou -1 para empate
+	TrickWins       map[int]int
+	WinnerTeam      int
+	Finished        bool
+	PendingRaiseFor int // time que precisa responder, -1 quando não há
+	// Os campos IsMaoDeOnze/MaoDeOnzeTeam/MaoDeOnzePending descrevem a mão
+	// especial da variante: Mão de 11 no paulista (jogar=3, correr=1) e
+	// Mão de 10 no mineiro (jogar=4, correr=2). Os nomes foram mantidos
+	// por compatibilidade de protocolo; use Snapshot.Variant para rotular.
+	IsMaoDeOnze      bool `json:"IsMaoDeOnze,omitempty"`      // true quando exatamente um time está no limiar da mão especial (11 paulista / 10 mineiro)
+	IsMaoDeFerro     bool `json:"IsMaoDeFerro,omitempty"`     // true quando ambos os times estão no limiar (11x11 paulista / 10x10 mineiro; cartas no escuro)
+	MaoDeOnzeTeam    int  `json:"MaoDeOnzeTeam"`              // time no limiar da mão especial; -1 caso contrário
+	MaoDeOnzePending bool `json:"MaoDeOnzePending,omitempty"` // true enquanto o time da mão especial decide se joga ou corre
 }
 
 // Snapshot fornece uma visão pronta para renderização na TUI.
 type Snapshot struct {
+	// Variant é a variante de regras da partida ("paulista" ou "mineiro").
+	// Campo aditivo: snapshots antigos não o trazem e ausência significa
+	// paulista; clientes antigos simplesmente o ignoram.
+	Variant          Variant `json:"Variant,omitempty"`
 	Players          []Player
 	NumPlayers       int
 	CurrentHand      HandState
@@ -100,9 +110,10 @@ type Game struct {
 	deterministic  bool
 	handCount      int
 	entropySources []string
+	variant        Variant
 	players        []Player
-	numPlayers int
-	points     map[int]int
+	numPlayers     int
+	points         map[int]int
 
 	hand          HandState
 	handAudit     HandAudit
@@ -113,30 +124,51 @@ type Game struct {
 	winnerTeam int
 	ended      bool
 
-	lastTrickSeq    int
-	lastTrickTeam   int
-	lastTrickWinner int
-	lastTrickTie    bool
-	lastTrickRound  int
+	lastTrickSeq          int
+	lastTrickTeam         int
+	lastTrickWinner       int
+	lastTrickTie          bool
+	lastTrickRound        int
 	lastTrickCards        []PlayedCard
 	trickPiles            []TrickPile
 	partnerSignals        map[int]PartnerSignal
 	partnerQuestionsAsked map[int]string
 }
 
+// NewGame cria uma partida de Truco Paulista (variante padrão).
 func NewGame(playerNames []string, cpuFlags []bool) (*Game, error) {
+	return NewGameWithVariant(playerNames, cpuFlags, VariantPaulista)
+}
+
+// NewGameWithVariant cria uma partida na variante indicada. A variante
+// vazia significa paulista; valores desconhecidos retornam erro.
+func NewGameWithVariant(playerNames []string, cpuFlags []bool, variant Variant) (*Game, error) {
+	v, err := ParseVariant(string(variant))
+	if err != nil {
+		return nil, err
+	}
 	rng, sources, err := newSecureRNGWithSources(defaultMixer)
 	if err != nil {
 		return nil, fmt.Errorf("falha ao inicializar RNG seguro: %w", err)
 	}
-	return newGameWithRNG(playerNames, cpuFlags, rng, defaultMixer, sources, false)
+	return newGameWithRNG(playerNames, cpuFlags, v, rng, defaultMixer, sources, false)
 }
 
+// NewGameWithSeed cria uma partida paulista determinística (testes/replay).
 func NewGameWithSeed(playerNames []string, cpuFlags []bool, seedLo, seedHi uint64) (*Game, error) {
-	return newGameWithRNG(playerNames, cpuFlags, randv2.New(randv2.NewPCG(seedLo, seedHi)), nil, []string{"seed-determinístico"}, true)
+	return NewGameWithSeedAndVariant(playerNames, cpuFlags, VariantPaulista, seedLo, seedHi)
 }
 
-func newGameWithRNG(playerNames []string, cpuFlags []bool, rng *randv2.Rand, mixer *EntropyMixer, sources []string, deterministic bool) (*Game, error) {
+// NewGameWithSeedAndVariant é NewGameWithSeed na variante indicada.
+func NewGameWithSeedAndVariant(playerNames []string, cpuFlags []bool, variant Variant, seedLo, seedHi uint64) (*Game, error) {
+	v, err := ParseVariant(string(variant))
+	if err != nil {
+		return nil, err
+	}
+	return newGameWithRNG(playerNames, cpuFlags, v, randv2.New(randv2.NewPCG(seedLo, seedHi)), nil, []string{"seed-determinístico"}, true)
+}
+
+func newGameWithRNG(playerNames []string, cpuFlags []bool, variant Variant, rng *randv2.Rand, mixer *EntropyMixer, sources []string, deterministic bool) (*Game, error) {
 	if len(playerNames) != 2 && len(playerNames) != 4 {
 		return nil, fmt.Errorf("quantidade de jogadores inválida: %d", len(playerNames))
 	}
@@ -149,6 +181,7 @@ func newGameWithRNG(playerNames []string, cpuFlags []bool, rng *randv2.Rand, mix
 		mixer:           mixer,
 		deterministic:   deterministic,
 		entropySources:  sources,
+		variant:         variant.Normalize(),
 		numPlayers:      len(playerNames),
 		points:          map[int]int{0: 0, 1: 0},
 		winnerTeam:      -1,
@@ -177,6 +210,10 @@ func NewGameFromSnapshot(s Snapshot) (*Game, error) {
 	if len(s.Players) != s.NumPlayers {
 		return nil, errors.New("snapshot inválido: jogadores inconsistentes")
 	}
+	variant, err := ParseVariant(string(s.Variant))
+	if err != nil {
+		return nil, fmt.Errorf("snapshot inválido: %w", err)
+	}
 	rng, sources, err := newSecureRNGWithSources(defaultMixer)
 	if err != nil {
 		return nil, fmt.Errorf("falha ao inicializar RNG seguro: %w", err)
@@ -185,6 +222,7 @@ func NewGameFromSnapshot(s Snapshot) (*Game, error) {
 		rng:             rng,
 		mixer:           defaultMixer,
 		entropySources:  sources,
+		variant:         variant,
 		numPlayers:      s.NumPlayers,
 		players:         make([]Player, len(s.Players)),
 		points:          map[int]int{0: 0, 1: 0},
@@ -313,35 +351,55 @@ func (g *Game) startHandLocked(dealer int) {
 			g.players[i].Hand = append(g.players[i].Hand, card)
 		}
 	}
+	variant := g.variant.Normalize()
 	for i := range g.players {
-		sort.Slice(g.players[i].Hand, func(a, b int) bool {
-			return normalPower[g.players[i].Hand[a].Rank] > normalPower[g.players[i].Hand[b].Rank]
+		hand := g.players[i].Hand
+		sort.Slice(hand, func(a, b int) bool {
+			if variant.IsMineiro() {
+				// Manilhas fixas no topo; no paulista mantém a ordenação
+				// histórica por valor normal (a manilha depende da vira).
+				return variant.CardPower(hand[a], "") > variant.CardPower(hand[b], "")
+			}
+			return normalPower[hand[a].Rank] > normalPower[hand[b].Rank]
 		})
 	}
 
-	vira, ok := deck.Draw()
-	if !ok {
-		panic("não foi possível revelar a vira")
+	// Só o paulista revela vira; no mineiro as manilhas são fixas e
+	// Vira/Manilha ficam vazios no estado e no snapshot.
+	var vira Card
+	var manilha Rank
+	if !variant.IsMineiro() {
+		drawn, ok := deck.Draw()
+		if !ok {
+			panic("não foi possível revelar a vira")
+		}
+		vira = drawn
+		manilha = NextRank(vira.Rank)
 	}
 
 	start := (dealer + 1) % g.numPlayers
-	isMaoDeFerro := g.points[0] == TargetPoints-1 && g.points[1] == TargetPoints-1
-	isMaoDeOnze := !isMaoDeFerro && (g.points[0] == TargetPoints-1 || g.points[1] == TargetPoints-1)
+	threshold := variant.SpecialHandThreshold()
+	isMaoDeFerro := g.points[0] == threshold && g.points[1] == threshold
+	isMaoDeOnze := !isMaoDeFerro && (g.points[0] == threshold || g.points[1] == threshold)
 	maoDeOnzeTeam := -1
 	turn := start
 	if isMaoDeOnze {
-		if g.points[0] == TargetPoints-1 {
+		if g.points[0] == threshold {
 			maoDeOnzeTeam = 0
 		} else {
 			maoDeOnzeTeam = 1
 		}
 		turn = g.nextResponderByTeamLocked(dealer, maoDeOnzeTeam)
 	}
+	stake := variant.InitialStake()
+	if isMaoDeFerro {
+		stake = variant.FerroStake()
+	}
 
 	g.hand = HandState{
 		Vira:             vira,
-		Manilha:          NextRank(vira.Rank),
-		Stake:            1,
+		Manilha:          manilha,
+		Stake:            stake,
 		TrucoByTeam:      -1,
 		RaiseRequester:   -1,
 		TurnBeforeRaise:  -1,
@@ -360,15 +418,24 @@ func (g *Game) startHandLocked(dealer int) {
 		MaoDeOnzeTeam:    maoDeOnzeTeam,
 		MaoDeOnzePending: isMaoDeOnze,
 	}
-	g.handAudit, g.handReveal = newHandAudit(g.handCount, dealer, vira, g.hand.Manilha, g.players)
+	g.handAudit, g.handReveal = newHandAudit(variant, g.handCount, dealer, vira, g.hand.Manilha, g.players)
 	if len(g.entropySources) > 0 {
 		g.addLogLocked(fmt.Sprintf("Entropia: ChaCha8+HKDF-SHA256 (%s).", strings.Join(g.entropySources, ", ")))
 	}
-	g.addLogLocked(fmt.Sprintf("Nova mão: vira %s, manilha %s.", g.hand.Vira, g.hand.Manilha))
+	if variant.IsMineiro() {
+		g.addLogLocked("Nova mão de Truco Mineiro: manilhas fixas 4 de Paus (zap), 7 de Copas, A de Espadas (espadilha) e 7 de Ouros (pica-fumo).")
+	} else {
+		g.addLogLocked(fmt.Sprintf("Nova mão: vira %s, manilha %s.", g.hand.Vira, g.hand.Manilha))
+	}
 	if isMaoDeFerro {
-		g.addLogLocked("Mão de Ferro (11 x 11)! Cartas no escuro — pedir truco resulta em derrota automática.")
+		if variant.IsMineiro() {
+			g.addLogLocked("Mão de Ferro (10 x 10)! Cartas no escuro, mão vale 2 — sem pedidos de truco.")
+		} else {
+			g.addLogLocked("Mão de Ferro (11 x 11)! Cartas no escuro — pedir truco resulta em derrota automática.")
+		}
 	} else if isMaoDeOnze {
-		g.addLogLocked(fmt.Sprintf("Mão de 11 para o time %d! Aceite para jogar valendo 3 pontos ou corra (adversário ganha 1 ponto).", maoDeOnzeTeam+1))
+		g.addLogLocked(fmt.Sprintf("%s para o time %d! Aceite para jogar valendo %d pontos ou corra (adversário ganha %d ponto(s)).",
+			variant.SpecialHandName(), maoDeOnzeTeam+1, variant.SpecialHandPlayStake(), variant.SpecialHandRefuseStake()))
 	}
 }
 
@@ -423,7 +490,7 @@ func (g *Game) playCard(playerID, handIndex int, faceDown bool) error {
 		return errors.New("mão já finalizada")
 	}
 	if g.hand.MaoDeOnzePending {
-		return errors.New("decisão da mão de 11 pendente")
+		return fmt.Errorf("decisão da %s pendente", g.variant.Normalize().SpecialHandName())
 	}
 	if g.hand.PendingRaiseFor != -1 {
 		return errors.New("existe um pedido de truco pendente")
@@ -472,18 +539,18 @@ func (g *Game) playCard(playerID, handIndex int, faceDown bool) error {
 	return nil
 }
 
-func effectivePlayedPower(pc PlayedCard, manilha Rank) int {
+func (g *Game) effectivePlayedPower(pc PlayedCard) int {
 	if pc.FaceDown {
 		return 0
 	}
-	return CardPower(pc.Card, manilha)
+	return g.variant.Normalize().CardPower(pc.Card, g.hand.Manilha)
 }
 
 func (g *Game) resolveTrickLocked() {
 	roundNum := g.hand.Round
 	g.lastTrickCards = append([]PlayedCard(nil), g.hand.RoundCards...)
 	best := g.hand.RoundCards[0]
-	bestPower := effectivePlayedPower(best, g.hand.Manilha)
+	bestPower := g.effectivePlayedPower(best)
 	bestIdx := g.playerIndexByIDLocked(best.PlayerID)
 	bestTeam := -1
 	if bestIdx >= 0 {
@@ -493,7 +560,7 @@ func (g *Game) resolveTrickLocked() {
 
 	for i := 1; i < len(g.hand.RoundCards); i++ {
 		rc := g.hand.RoundCards[i]
-		p := effectivePlayedPower(rc, g.hand.Manilha)
+		p := g.effectivePlayedPower(rc)
 		rcIdx := g.playerIndexByIDLocked(rc.PlayerID)
 		rcTeam := -1
 		if rcIdx >= 0 {
@@ -645,7 +712,10 @@ func (g *Game) finishHandLocked() {
 	g.startHandLocked(dealer)
 }
 
-// RespondMaoDeOnze registra a decisão do time com 11 pontos: jogar valendo 3 pontos ou correr (adversário ganha 1 ponto).
+// RespondMaoDeOnze registra a decisão do time na mão especial da variante:
+// paulista Mão de 11 (jogar valendo 3 ou correr, adversário ganha 1) e
+// mineiro Mão de 10 (jogar valendo 4 ou correr, adversário ganha 2).
+// O nome histórico foi mantido por compatibilidade; veja RespondSpecialHand.
 func (g *Game) RespondMaoDeOnze(playerID int, play bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -653,8 +723,9 @@ func (g *Game) RespondMaoDeOnze(playerID int, play bool) error {
 	if g.ended || g.hand.Finished {
 		return errors.New("mão já finalizada")
 	}
+	variant := g.variant.Normalize()
 	if !g.hand.MaoDeOnzePending {
-		return errors.New("não há decisão de Mão de 11 pendente")
+		return fmt.Errorf("não há decisão de %s pendente", variant.SpecialHandName())
 	}
 	pi := g.playerIndexByIDLocked(playerID)
 	if pi < 0 {
@@ -662,24 +733,29 @@ func (g *Game) RespondMaoDeOnze(playerID int, play bool) error {
 	}
 	team := g.players[pi].Team
 	if team != g.hand.MaoDeOnzeTeam {
-		return errors.New("seu time não decide a Mão de 11")
+		return fmt.Errorf("seu time não decide a %s", variant.SpecialHandName())
 	}
 
 	g.hand.MaoDeOnzePending = false
 	if play {
-		g.hand.Stake = 3
+		g.hand.Stake = variant.SpecialHandPlayStake()
 		g.hand.Turn = g.hand.RoundStart
-		g.addLogLocked(fmt.Sprintf("%s aceitou a Mão de 11! Mão agora vale 3 pontos.", g.players[pi].Name))
+		g.addLogLocked(fmt.Sprintf("%s aceitou a %s! Mão agora vale %d pontos.", g.players[pi].Name, variant.SpecialHandName(), g.hand.Stake))
 		return nil
 	}
 
 	opponentTeam := 1 - team
-	g.hand.Stake = 1
+	g.hand.Stake = variant.SpecialHandRefuseStake()
 	g.hand.WinnerTeam = opponentTeam
 	g.hand.Finished = true
-	g.addLogLocked(fmt.Sprintf("%s correu da Mão de 11.", g.players[pi].Name))
+	g.addLogLocked(fmt.Sprintf("%s correu da %s.", g.players[pi].Name, variant.SpecialHandName()))
 	g.finishHandLocked()
 	return nil
+}
+
+// RespondSpecialHand é o nome genérico (por variante) de RespondMaoDeOnze.
+func (g *Game) RespondSpecialHand(playerID int, play bool) error {
+	return g.RespondMaoDeOnze(playerID, play)
 }
 
 func (g *Game) AskTruco(playerID int) error {
@@ -689,8 +765,9 @@ func (g *Game) AskTruco(playerID int) error {
 	if g.ended || g.hand.Finished {
 		return errors.New("não é possível pedir truco agora")
 	}
+	variant := g.variant.Normalize()
 	if g.hand.MaoDeOnzePending {
-		return errors.New("decida a Mão de 11 antes de jogar")
+		return fmt.Errorf("decida a %s antes de jogar", variant.SpecialHandName())
 	}
 	if g.hand.PendingRaiseFor != -1 {
 		return errors.New("já existe pedido de truco pendente")
@@ -706,7 +783,8 @@ func (g *Game) AskTruco(playerID int) error {
 	opponentTeam := 1 - team
 
 	// Regra do Truco Paulista: pedir truco com 11 pontos (Mão de 11 ou Mão de Ferro) implica em derrota automática.
-	if g.points[team] == TargetPoints-1 {
+	// No mineiro não há derrota automática: mão de 10 e mão de ferro simplesmente não aceitam pedidos.
+	if !variant.IsMineiro() && g.points[team] == TargetPoints-1 {
 		g.addLogLocked(fmt.Sprintf("%s pediu truco com 11 pontos! Derrota automática — time %d venceu a partida!", g.players[pi].Name, opponentTeam+1))
 		g.hand.WinnerTeam = opponentTeam
 		g.hand.Finished = true
@@ -716,8 +794,11 @@ func (g *Game) AskTruco(playerID int) error {
 		g.finalizeHandAuditLocked()
 		return nil
 	}
-	if g.hand.IsMaoDeOnze || g.hand.IsMaoDeFerro {
-		return errors.New("não é possível pedir truco na Mão de 11")
+	if g.hand.IsMaoDeFerro {
+		return errors.New("não é possível pedir truco na Mão de Ferro")
+	}
+	if g.hand.IsMaoDeOnze {
+		return fmt.Errorf("não é possível pedir truco na %s", variant.SpecialHandName())
 	}
 	if team == g.hand.TrucoByTeam {
 		return errors.New("seu time já aumentou a aposta por último")
@@ -731,38 +812,8 @@ func (g *Game) AskTruco(playerID int) error {
 	g.hand.TrucoByTeam = team
 	g.hand.RaiseRequester = playerID
 	g.hand.Turn = g.nextResponderByTeamLocked(playerID, opponentTeam)
-	g.addLogLocked(fmt.Sprintf("%s pediu %s!", g.players[pi].Name, raiseLabel(nextStake(g.hand.Stake))))
+	g.addLogLocked(fmt.Sprintf("%s pediu %s!", g.players[pi].Name, variant.RaiseLabel(variant.NextStake(g.hand.Stake))))
 	return nil
-}
-
-func nextStake(s int) int {
-	switch s {
-	case 1:
-		return 3
-	case 3:
-		return 6
-	case 6:
-		return 9
-	case 9:
-		return 12
-	default:
-		return s
-	}
-}
-
-func raiseLabel(stake int) string {
-	switch stake {
-	case 3:
-		return "truco"
-	case 6:
-		return "seis"
-	case 9:
-		return "nove"
-	case 12:
-		return "doze"
-	default:
-		return fmt.Sprintf("%d", stake)
-	}
 }
 
 func (g *Game) RespondTruco(playerID int, accept bool) error {
@@ -785,8 +836,9 @@ func (g *Game) RespondTruco(playerID int, accept bool) error {
 	}
 
 	if accept {
-		g.hand.Stake = nextStake(g.hand.Stake)
-		g.addLogLocked(fmt.Sprintf("%s aceitou %s. Aposta agora vale %d.", g.players[pi].Name, raiseLabel(g.hand.Stake), g.hand.Stake))
+		variant := g.variant.Normalize()
+		g.hand.Stake = variant.NextStake(g.hand.Stake)
+		g.addLogLocked(fmt.Sprintf("%s aceitou %s. Aposta agora vale %d.", g.players[pi].Name, variant.RaiseLabel(g.hand.Stake), g.hand.Stake))
 		g.hand.PendingRaiseFor = -1
 		restoreTurn := g.hand.TurnBeforeRaise
 		if g.playerIndexByIDLocked(restoreTurn) < 0 {
@@ -832,11 +884,12 @@ func (g *Game) RaiseTruco(playerID int) error {
 		return errors.New("seu time não deve responder o truco")
 	}
 
-	acceptedStake := nextStake(g.hand.Stake)
+	variant := g.variant.Normalize()
+	acceptedStake := variant.NextStake(g.hand.Stake)
 	if acceptedStake <= g.hand.Stake {
 		return errors.New("pedido atual já está no máximo")
 	}
-	raisedStake := nextStake(acceptedStake)
+	raisedStake := variant.NextStake(acceptedStake)
 	if raisedStake <= acceptedStake {
 		return errors.New("aposta já está no máximo para novo aumento")
 	}
@@ -852,7 +905,7 @@ func (g *Game) RaiseTruco(playerID int) error {
 	g.hand.TrucoByTeam = team
 	g.hand.RaiseRequester = playerID
 	g.hand.Turn = g.nextResponderByTeamLocked(playerID, opponentTeam)
-	g.addLogLocked(fmt.Sprintf("%s aumentou para %s!", g.players[pi].Name, raiseLabel(raisedStake)))
+	g.addLogLocked(fmt.Sprintf("%s aumentou para %s!", g.players[pi].Name, variant.RaiseLabel(raisedStake)))
 	return nil
 }
 
@@ -944,7 +997,7 @@ func (g *Game) snapshotLocked(forPlayer int, maskFaceDown bool) Snapshot {
 	pendingTo := 0
 	if g.hand.PendingRaiseFor != -1 {
 		pendingBy = 1 - g.hand.PendingRaiseFor
-		pendingTo = nextStake(g.hand.Stake)
+		pendingTo = g.variant.Normalize().NextStake(g.hand.Stake)
 	}
 
 	canAskTruco := !g.ended &&
@@ -954,12 +1007,18 @@ func (g *Game) snapshotLocked(forPlayer int, maskFaceDown bool) Snapshot {
 		g.hand.Stake < 12 &&
 		(forTeam < 0 || forTeam != g.hand.TrucoByTeam)
 	if canAskTruco && (g.hand.IsMaoDeOnze || g.hand.IsMaoDeFerro) {
-		// Com 11 pontos, pedir truco é permitido ao humano (e implica derrota automática).
-		// Para o time com menos de 11 pontos na Mão de 11, pedir truco é bloqueado.
-		canAskTruco = forTeam >= 0 && g.points[forTeam] == TargetPoints-1
+		if g.variant.Normalize().IsMineiro() {
+			// Mão de 10 / Mão de Ferro do mineiro: sem pedidos para ninguém.
+			canAskTruco = false
+		} else {
+			// Com 11 pontos, pedir truco é permitido ao humano (e implica derrota automática).
+			// Para o time com menos de 11 pontos na Mão de 11, pedir truco é bloqueado.
+			canAskTruco = forTeam >= 0 && g.points[forTeam] == TargetPoints-1
+		}
 	}
 
 	return Snapshot{
+		Variant:          g.variant.Normalize(),
 		Players:          players,
 		NumPlayers:       g.numPlayers,
 		CurrentHand:      hand,
@@ -1067,10 +1126,22 @@ func (g *Game) CanAskTrucoByPlayer(playerID int) bool {
 	return true
 }
 
+// Variant retorna a variante de regras da partida (nunca vazia).
+func (g *Game) Variant() Variant {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.variant.Normalize()
+}
+
 func (g *Game) IsMaoDeOnzePending() (bool, int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.hand.MaoDeOnzePending, g.hand.MaoDeOnzeTeam
+}
+
+// IsSpecialHandPending é o nome genérico (por variante) de IsMaoDeOnzePending.
+func (g *Game) IsSpecialHandPending() (bool, int) {
+	return g.IsMaoDeOnzePending()
 }
 
 func (g *Game) PendingTeamToRespond() int {

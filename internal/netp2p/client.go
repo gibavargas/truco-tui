@@ -34,6 +34,7 @@ type ClientSession struct {
 	events              chan string
 	states              chan truco.Snapshot
 	started             bool
+	variant             truco.Variant
 	reconnecting        bool
 	reconnectDone       chan struct{}
 	reconnectOK         bool
@@ -137,6 +138,7 @@ func JoinSession(key, playerName, desiredRole string) (*ClientSession, error) {
 		relayState:          relayState,
 		pqActionKey:         pqKey,
 		started:             first.Started,
+		variant:             truco.Variant(first.Variant).Normalize(),
 		verifiedHands:       map[int]string{},
 	}
 	go c.readLoop()
@@ -180,6 +182,7 @@ func RejoinSession(inv InviteKey, playerName, desiredRole, sessionID string, att
 		relayState:          relayInfo,
 		pqActionKey:         pqKey,
 		started:             first.Started,
+		variant:             truco.Variant(first.Variant).Normalize(),
 		verifiedHands:       map[int]string{},
 	}
 	go c.readLoop()
@@ -414,6 +417,14 @@ func (c *ClientSession) DesiredRole() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.desiredRole
+}
+
+// Variant retorna a variante anunciada pelo host (join_ok/lobby/game_start
+// ou snapshot da partida); paulista quando o host não anuncia nenhuma.
+func (c *ClientSession) Variant() truco.Variant {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.variant.Normalize()
 }
 
 func (c *ClientSession) GameStarted() bool {
@@ -828,6 +839,9 @@ func (c *ClientSession) readLoop() {
 			c.safeEvent(fmt.Sprintf("[chat] %s: %s", name, text))
 		case "lobby_update":
 			c.mu.Lock()
+			if msg.Variant != "" {
+				c.variant = truco.Variant(msg.Variant).Normalize()
+			}
 			c.slots = append([]string{}, msg.Slots...)
 			c.connected = cloneSeatBoolMap(msg.ConnectedSeats)
 			if msg.HostSeat >= 0 {
@@ -838,6 +852,9 @@ func (c *ClientSession) readLoop() {
 		case "game_start":
 			c.mu.Lock()
 			c.started = true
+			if msg.Variant != "" {
+				c.variant = truco.Variant(msg.Variant).Normalize()
+			}
 			if len(msg.Slots) > 0 {
 				c.slots = append([]string{}, msg.Slots...)
 			}
@@ -860,6 +877,9 @@ func (c *ClientSession) readLoop() {
 			}
 			c.mu.Lock()
 			c.started = true
+			if msg.State != nil && msg.State.Variant != "" {
+				c.variant = msg.State.Variant.Normalize()
+			}
 			if msg.HandoffPort > 0 {
 				c.failoverPort = msg.HandoffPort
 			}

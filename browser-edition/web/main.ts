@@ -8,9 +8,33 @@ import {
   type BootProgress,
   type BootStageId,
 } from "./boot-progress";
+import { renderTutorial } from "./tutorial";
+import {
+  formatWaited,
+  nextQueueUIState,
+  normalizeQueueSnapshot,
+  QUEUE_POLL_MS,
+  type QueueUIState,
+} from "./matchmaking";
+import {
+  bundleVariant,
+  cardPowerFor,
+  isManilhaCard,
+  isMineiro,
+  MINEIRO_MANILHAS,
+  nextMatchStartedSeen,
+  nextStakeFor,
+  normalizeVariant,
+  resolveView,
+  specialHandPlayStake,
+  specialHandRefuseStake,
+  specialHandThreshold,
+  type ViewName,
+} from "./variant";
 import type {
   ApiResult,
   Card,
+  GameVariant,
   LocaleCode,
   LobbySlotState,
   MatchSnapshot,
@@ -19,7 +43,8 @@ import type {
   SnapshotBundle,
 } from "./types";
 
-type ViewName = "setup" | "lobby" | "game";
+/** "starting" = host started, match snapshot still in flight (see variant.ts). */
+type DisplayView = ViewName | "tutorial" | "queue";
 
 interface TrickRevealState {
   seq: number;
@@ -29,6 +54,7 @@ interface TrickRevealState {
   tie: boolean;
   round: number;
   manilha: string;
+  variant: GameVariant;
   until: number;
   holdMatch: MatchSnapshot | null;
 }
@@ -77,7 +103,15 @@ interface AppState {
   playerName: string;
   relayURL: string;
   pendingInvite: string;
-  onlineTab: "host" | "join";
+  /** User's preferred variant for solo play and tables they host (persisted). */
+  variant: GameVariant;
+  tutorialOpen: boolean;
+  tutorialLang: LocaleCode;
+  /** A match_started event arrived before the match snapshot did. */
+  matchStartedSeen: boolean;
+  /** Public matchmaking waiting-screen state; null outside that flow. */
+  queue: QueueUIState | null;
+  onlineTab: "public" | "host" | "join";
   offlinePlayers: 2 | 4;
   onlinePlayers: 2 | 4;
   agentMode: boolean;
@@ -94,7 +128,7 @@ interface AppState {
   boot: BootProgress;
   viewSig: string;
   fxSig: string;
-  lastRenderedView: ViewName | "";
+  lastRenderedView: DisplayView | "";
   lastMatchSig: string;
   lastMatchChangeAt: number;
   drawerOpen: boolean;
@@ -106,6 +140,7 @@ const SESSION_KEY = "truco-browser-session-id";
 const LOCALE_KEY = "truco-browser-locale";
 const PLAYER_KEY = "truco-browser-player-name";
 const RELAY_KEY = "truco-browser-relay-url";
+const VARIANT_KEY = "truco-browser-variant";
 const EVENT_LIMIT = 50;
 const PERF_HUD_ENABLED = new URLSearchParams(window.location.search).get("perf") === "1";
 
@@ -114,26 +149,6 @@ interface ChromePerformanceMemory {
   totalJSHeapSize: number;
   jsHeapSizeLimit: number;
 }
-
-const NORMAL_RANK_POWER: Record<string, number> = {
-  "4": 1,
-  "5": 2,
-  "6": 3,
-  "7": 4,
-  Q: 5,
-  J: 6,
-  K: 7,
-  A: 8,
-  "2": 9,
-  "3": 10,
-};
-
-const MANILHA_SUIT_POWER: Record<string, number> = {
-  Ouros: 1,
-  Espadas: 2,
-  Copas: 3,
-  Paus: 4,
-};
 
 const rootElement = document.querySelector<HTMLElement>("#app");
 if (!rootElement) {
@@ -180,7 +195,12 @@ const state: AppState = {
     : (localStorage.getItem(PLAYER_KEY) || ""),
   relayURL: localStorage.getItem(RELAY_KEY) || "",
   pendingInvite: initialInviteFromUrl,
-  onlineTab: initialInviteFromUrl ? "join" : "host",
+  variant: initialAgentParams.variant || normalizeVariant(localStorage.getItem(VARIANT_KEY)),
+  tutorialOpen: window.location.hash === "#how-to-play" || window.location.hash === "#como-jogar",
+  tutorialLang: readLocale(localStorage.getItem(LOCALE_KEY)),
+  matchStartedSeen: false,
+  queue: null,
+  onlineTab: initialInviteFromUrl ? "join" : "public",
   offlinePlayers: 2,
   onlinePlayers: 2,
   agentMode: initialAgentParams.agentMode,
@@ -236,6 +256,40 @@ root.addEventListener("click", (event) => {
     return;
   }
 
+  const openTutorial = target.closest<HTMLElement>("[data-open-tutorial]");
+  if (openTutorial) {
+    state.tutorialOpen = true;
+    state.tutorialLang = state.locale;
+    window.history.replaceState({}, "", "#how-to-play");
+    render();
+    window.scrollTo({ top: 0, left: 0 });
+    return;
+  }
+
+  const closeTutorial = target.closest<HTMLElement>("[data-close-tutorial]");
+  if (closeTutorial) {
+    state.tutorialOpen = false;
+    if (window.location.hash === "#how-to-play" || window.location.hash === "#como-jogar") {
+      window.history.replaceState({}, "", window.location.pathname + window.location.search);
+    }
+    render();
+    window.scrollTo({ top: 0, left: 0 });
+    return;
+  }
+
+  const tutorialLangBtn = target.closest<HTMLElement>("[data-tutorial-lang]");
+  if (tutorialLangBtn) {
+    state.tutorialLang = tutorialLangBtn.dataset.tutorialLang === "en-US" ? "en-US" : "pt-BR";
+    render();
+    return;
+  }
+
+  const tutorialScroll = target.closest<HTMLElement>("[data-tutorial-scroll]");
+  if (tutorialScroll?.dataset.tutorialScroll) {
+    document.getElementById(tutorialScroll.dataset.tutorialScroll)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+
   const copyButton = target.closest<HTMLElement>("[data-copy-text]");
   if (copyButton) {
     void copyInvite(copyButton);
@@ -244,11 +298,19 @@ root.addEventListener("click", (event) => {
 
   const onlineTabBtn = target.closest<HTMLElement>("[data-online-tab]");
   if (onlineTabBtn) {
-    const nextTab = onlineTabBtn.dataset.onlineTab === "join" ? "join" : "host";
+    const rawTab = onlineTabBtn.dataset.onlineTab;
+    const nextTab = rawTab === "join" ? "join" : rawTab === "host" ? "host" : "public";
     if (state.onlineTab !== nextTab) {
       state.onlineTab = nextTab;
       render();
     }
+    return;
+  }
+
+  const queueBack = target.closest<HTMLElement>("[data-queue-back]");
+  if (queueBack) {
+    state.queue = null;
+    render();
     return;
   }
 
@@ -345,6 +407,12 @@ root.addEventListener("change", (event) => {
     void applyLocale(readLocale(target.value));
     return;
   }
+  if (target instanceof HTMLInputElement && target.type === "radio" && target.name === "variant") {
+    state.variant = normalizeVariant(target.value);
+    localStorage.setItem(VARIANT_KEY, state.variant);
+    render();
+    return;
+  }
   if (target instanceof HTMLInputElement && target.type === "radio" && target.name === "numPlayers") {
     const count = target.value === "4" ? 4 : 2;
     const scope = target.dataset.playersScope;
@@ -391,7 +459,7 @@ window.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();
   let formId = "";
   if (actions.must_respond) {
-    const pendingTo = state.bundle.match.PendingRaiseTo || nextStake(state.bundle.match.CurrentHand.Stake);
+    const pendingTo = state.bundle.match.PendingRaiseTo || nextStake(state.bundle.match.CurrentHand.Stake, matchVariant(state.bundle.match));
     if (key === "a" && actions.can_accept) {
       formId = "accept";
     } else if ((key === "t" || key === "s") && actions.can_ask_or_raise && !state.bundle.match.CurrentHand.MaoDeOnzePending && pendingTo < MATCH_TARGET_POINTS) {
@@ -419,6 +487,20 @@ document.addEventListener("visibilitychange", () => {
     return;
   }
   if (!state.bundle) {
+    return;
+  }
+  if (state.queue?.phase === "waiting") {
+    // Back from a hidden tab: the queue entry may have expired while no
+    // heartbeat polls ran — check right away instead of waiting a tick.
+    void (async () => {
+      try {
+        await pollQueueStatus();
+        state.error = "";
+      } catch (error) {
+        state.error = errorMessage(error);
+      }
+      render();
+    })();
     return;
   }
   if (!isOnlineMode() && currentView() === "game") {
@@ -479,6 +561,7 @@ async function bootstrap(): Promise<void> {
         const startRes = await sendRequest("startGame", {
           name: (state.playerName || state.agentName || "LLM-Agent").trim(),
           numPlayers: state.agentSoloPlayers,
+          variant: state.variant,
         });
         if (!startRes.ok) {
           if (startRes.bundle) {
@@ -489,6 +572,19 @@ async function bootstrap(): Promise<void> {
         updateStateFromResult(startRes);
       } else {
         await syncSnapshot({ withEvents: true });
+        // Reload while queued (or just matched): restore the waiting
+        // screen / table from the server-side queue state. Best-effort —
+        // a failure here must not fail the boot.
+        if (!state.bundle?.match && !isOnlineMode()) {
+          try {
+            const queueRes = await sendRequest("publicQueueStatus", undefined, { retryOnSessionMiss: false });
+            if (queueRes.ok) {
+              updateStateFromResult(queueRes);
+            }
+          } catch {
+            // Queue restore is optional; setup remains usable.
+          }
+        }
       }
     }, { onChange: render });
     state.initialized = true;
@@ -560,6 +656,9 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
   const viewBeforeSubmit = currentView();
   let viewChanged = false;
   const payload = formPayload(form);
+  if ((action === "startGame" || action === "startOnlineHost" || action === "joinPublicQueue") && !payload.variant) {
+    payload.variant = state.variant;
+  }
   const formId = form.dataset.formId || action;
   state.busyForm = formId;
   render();
@@ -592,12 +691,25 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
       await syncAfterAction(action);
     }
 
+    if (action === "leavePublicQueue" && result.queue?.status === "none") {
+      // Explicit cancel: clear locally instead of reading "none" as an
+      // expired wait. A matched result already cleared via the snapshot.
+      state.queue = null;
+    }
+    if (action === "startOnlineHost" || action === "joinOnline") {
+      // Invite-table fallback from the queue screen leaves the queue flow
+      // (the server dropped the entry too).
+      state.queue = null;
+    }
     if (action === "joinOnline") {
       state.pendingInvite = "";
       clearInviteFromUrl();
     }
     if (formId === "startAgentHost") {
       state.openAgentPanel = true;
+    }
+    if (action === "startGame" || action === "startOnlineHost" || action === "joinOnline" || action === "startOnlineMatch" || action === "joinPublicQueue") {
+      state.tutorialOpen = false;
     }
 
     viewChanged = currentView() !== viewBeforeSubmit;
@@ -622,6 +734,11 @@ async function syncAfterAction(action: string): Promise<void> {
   if (isOnlineMode() && (action === "play" || action === "truco" || action === "accept" || action === "refuse")) {
     await syncSnapshot({ withEvents: true });
   }
+  // Just matched from the public queue: pull events/snapshot once so the
+  // guest is dragged to the started table without waiting for the poll.
+  if (isOnlineMode() && (action === "joinPublicQueue" || action === "publicQueueStatus" || action === "leavePublicQueue")) {
+    await syncSnapshot({ withEvents: true });
+  }
 }
 
 async function syncSnapshot(options: { withEvents: boolean; signal?: AbortSignal }): Promise<void> {
@@ -632,6 +749,24 @@ async function syncSnapshot(options: { withEvents: boolean; signal?: AbortSignal
     throw new Error(result.error || "snapshot failed");
   }
   updateStateFromResult(result);
+}
+
+/**
+ * One public-queue status poll (the waiting screen's heartbeat). The
+ * response bundle drags a just-matched player to the table; a "none"
+ * after waiting folds into the expired state with its fallbacks.
+ */
+async function pollQueueStatus(signal?: AbortSignal): Promise<void> {
+  await ensureSession();
+  const result = await sendRequest("publicQueueStatus", undefined, { signal });
+  if (!result.ok) {
+    throw new Error(result.error || "publicQueueStatus");
+  }
+  const wasWaiting = state.queue?.phase === "waiting";
+  updateStateFromResult(result);
+  if (wasWaiting && result.queue?.status === "matched" && isOnlineMode()) {
+    await syncSnapshot({ withEvents: true, signal });
+  }
 }
 
 async function sendRequest(
@@ -705,6 +840,7 @@ function normalizeApiResult(raw: unknown): ApiResult {
     events: normalizeEvents(source.events),
     snapshot: stringValue(source.snapshot),
     sessionClosed: source.sessionClosed === true,
+    queue: normalizeQueueSnapshot(source.queue),
   };
 }
 
@@ -718,6 +854,7 @@ function normalizeBundle(raw: unknown): SnapshotBundle {
     },
     mode: stringValue(source.mode) || "idle",
     locale: readLocale(stringValue(source.locale) || null),
+    variant: normalizeVariant(source.variant),
     match: source.match ? normalizeMatch(source.match) : undefined,
     lobby: source.lobby ? normalizeLobby(source.lobby) : undefined,
     ui: normalizeUIState(source.ui),
@@ -729,6 +866,7 @@ function normalizeBundle(raw: unknown): SnapshotBundle {
 function normalizeMatch(raw: unknown): MatchSnapshot {
   const source = isRecord(raw) ? raw : {};
   return {
+    Variant: normalizeVariant(source.Variant),
     Players: normalizePlayers(source.Players),
     NumPlayers: numberValue(source, "NumPlayers", 0),
     CurrentHand: normalizeHandState(source.CurrentHand),
@@ -816,6 +954,7 @@ function normalizeHandState(raw: unknown): MatchSnapshot["CurrentHand"] {
 function normalizeLobby(raw: unknown): NonNullable<SnapshotBundle["lobby"]> {
   const source = isRecord(raw) ? raw : {};
   return {
+    variant: normalizeVariant(source.variant),
     invite_key: stringValue(source.invite_key),
     slots: normalizeStringArray(source.slots),
     assigned_seat: numberValue(source, "assigned_seat", -1),
@@ -901,6 +1040,7 @@ function normalizeSessionView(raw: unknown): NonNullable<ApiResult["session"]> {
   const networkSource = recordValue(source, "network");
   return {
     mode: stringValue(source.mode),
+    variant: normalizeVariant(source.variant),
     inviteKey: stringValue(source.inviteKey),
     numPlayers: numberValue(source, "numPlayers", 0) || undefined,
     assignedSeat: numberValue(source, "assignedSeat", 0) || undefined,
@@ -996,12 +1136,27 @@ function boolValue(source: unknown, key: string, fallback: boolean): boolean {
 
 function updateStateFromResult(result: ApiResult): void {
   const previousMatch = state.bundle?.match;
+  const seenSequences = new Set(state.events.map((event) => event.sequence));
+  const freshEventKinds = (result.events || [])
+    .filter((event) => !seenSequences.has(event.sequence))
+    .map((event) => event.kind);
 
   if (result.bundle) {
     state.bundle = result.bundle;
     state.locale = result.bundle.locale || state.locale;
     document.documentElement.lang = state.locale === "en-US" ? "en" : "pt-BR";
     localStorage.setItem(LOCALE_KEY, state.locale);
+    // Host started: remember match_started until the snapshot lands, and
+    // drag everyone (even someone reading the tutorial in the lobby) to
+    // the table as soon as the match is present. No click required.
+    state.matchStartedSeen = nextMatchStartedSeen(state.matchStartedSeen, state.bundle, freshEventKinds);
+    if (state.bundle.match) {
+      state.tutorialOpen = false;
+    }
+  }
+
+  if (result.queue) {
+    state.queue = nextQueueUIState(state.queue, result.queue);
   }
 
   if (result.events) {
@@ -1048,6 +1203,7 @@ function matchSignature(match: MatchSnapshot | undefined): string {
     return "";
   }
   return JSON.stringify([
+    match.Variant || "",
     match.TurnPlayer,
     match.CurrentHand.Round,
     match.CurrentHand.RoundCards.length,
@@ -1084,6 +1240,8 @@ function resetClientMatchState(fullReset: boolean): void {
   pulseTimeout = 0;
   state.lastMatchSig = "";
   state.lastMatchChangeAt = 0;
+  state.matchStartedSeen = false;
+  state.queue = null;
   state.hasUnreadDrawer = false;
   state.uiFx.trickReveal = null;
   state.uiFx.pendingHandBanner = null;
@@ -1192,15 +1350,31 @@ function scheduleFxRefresh(): void {
   fxTimer = window.setTimeout(() => render(), Math.max(24, nextExpiry - now + 20));
 }
 
-function currentView(): ViewName {
-  const mode = state.bundle?.mode || "idle";
-  if (mode.includes("lobby")) {
-    return "lobby";
+function currentView(): DisplayView {
+  const view = resolveView(state.bundle, state.matchStartedSeen);
+  if (state.tutorialOpen && view !== "game") {
+    return "tutorial";
   }
-  if (mode.includes("match")) {
-    return "game";
+  // The public-queue waiting screen replaces setup while queued; a formed
+  // table (lobby/starting/game) always wins over it.
+  if (view === "setup" && state.queue) {
+    return "queue";
   }
-  return "setup";
+  return view;
+}
+
+/** Variant of a match snapshot (authoritative during play). */
+function matchVariant(match: MatchSnapshot): GameVariant {
+  return normalizeVariant(match.Variant ?? state.bundle?.variant);
+}
+
+/** Variant to label the current screen with (table variant in lobby/game). */
+function screenVariant(): GameVariant {
+  const view = resolveView(state.bundle, state.matchStartedSeen);
+  if (view === "lobby" || view === "starting" || view === "game") {
+    return bundleVariant(state.bundle);
+  }
+  return state.queue?.variant ?? state.variant;
 }
 
 function isOnlineMode(): boolean {
@@ -1243,7 +1417,7 @@ function render(): void {
     const prevUsScore = viewLayer.querySelector('[data-team="us"] [data-score]')?.getAttribute("data-score");
     const prevThemScore = viewLayer.querySelector('[data-team="them"] [data-score]')?.getAttribute("data-score");
 
-    viewLayer.className = `page-shell page-shell-${view}`;
+    viewLayer.className = `page-shell page-shell-${view === "starting" ? "lobby" : view}`;
     viewLayer.innerHTML = renderAppContent();
 
     animateScoreChange(viewLayer, "us", prevUsScore);
@@ -1352,7 +1526,8 @@ function renderAppContent(): string {
         <button type="button" class="banner-dismiss" data-dismiss-error="true" aria-label="${escapeHtml(t("banner_close"))}">×</button>
       </section>`
     : "";
-  const chrome = view === "game" ? "" : `
+  const heroVariant = screenVariant();
+  const chrome = view === "game" || view === "tutorial" ? "" : `
         <header class="hero-card">
           <div class="hero-brand-wrap">
             <div class="hero-emblem" aria-hidden="true">
@@ -1361,10 +1536,16 @@ function renderAppContent(): string {
             </div>
             <div class="hero-copy">
               <div class="hero-title-row">
-                <h1>${escapeHtml(t("title_main"))}</h1>
+                <h1>${escapeHtml(t(`variant_${heroVariant}_name`))}</h1>
                 <span class="hero-stamp">${escapeHtml(t("app_stamp"))}</span>
               </div>
               <p class="hero-subtitle">${escapeHtml(t("title_sub"))}</p>
+              <button type="button" class="tutorial-hero-link${state.locale === "en-US" ? " tutorial-hero-link-highlight" : ""}" data-open-tutorial="true">
+                <span aria-hidden="true">🃏</span>
+                <span><strong>${escapeHtml(t(state.locale === "en-US" ? "tutorial_link_new" : "tutorial_link"))}</strong>
+                <small>${escapeHtml(t("tutorial_link_hint"))}</small></span>
+                <span aria-hidden="true">→</span>
+              </button>
             </div>
           </div>
           <form class="locale-card" data-api-action="setLocale" data-form-id="setLocale">
@@ -1376,7 +1557,7 @@ function renderAppContent(): string {
         </header>`;
 
   return `
-    <main class="app-shell app-shell-${view}">
+    <main class="app-shell app-shell-${view === "starting" ? "lobby" : view}">
       ${chrome}
       ${banner}
       ${renderView()}
@@ -1436,8 +1617,16 @@ function renderView(): string {
   }
 
   switch (currentView()) {
+    case "tutorial":
+      return renderTutorial(state.tutorialLang, screenVariant(), {
+        title: t("tutorial_title"),
+        back: t("tutorial_back"),
+      });
     case "lobby":
+    case "starting":
       return renderLobby();
+    case "queue":
+      return renderQueue();
     case "game":
       return renderGame();
     default:
@@ -1469,9 +1658,32 @@ function renderPlayerCountToggle(scope: "offline" | "online" | "agent-solo", sel
   `;
 }
 
+function renderVariantSelector(): string {
+  const option = (variant: GameVariant): string => `
+        <label class="format-option variant-option">
+          <input type="radio" name="variant" value="${variant}"${state.variant === variant ? " checked" : ""}>
+          <span class="format-option-card variant-option-card">
+            <strong>${escapeHtml(t(`variant_${variant}_name`))}</strong>
+            <small>${escapeHtml(t(`variant_${variant}_note`))}</small>
+          </span>
+        </label>`;
+  return `
+      <section class="surface-card variant-selector-card" aria-label="${escapeHtml(t("variant_label"))}">
+        <div class="variant-selector-head">
+          <strong>${escapeHtml(t("variant_label"))}</strong>
+          <small>${escapeHtml(t("variant_hint"))}</small>
+        </div>
+        <div class="format-toggle-grid variant-toggle-grid" role="radiogroup" aria-label="${escapeHtml(t("variant_label"))}">
+          ${option("paulista")}
+          ${option("mineiro")}
+        </div>
+      </section>`;
+}
+
 function renderSetup(): string {
   const defaultName = state.playerName || t("name_placeholder");
   const isJoinTab = state.onlineTab === "join";
+  const isPublicTab = state.onlineTab === "public";
   const inviteBanner = state.pendingInvite
     ? `
       <section class="surface-card invite-welcome-banner" role="status" aria-live="polite">
@@ -1506,6 +1718,8 @@ function renderSetup(): string {
         >
       </section>
 
+      ${renderVariantSelector()}
+
       <div class="setup-stack${state.pendingInvite ? " setup-stack-invite-first" : ""}">
         <article class="surface-card form-card primary-form-card">
           <div class="card-head">
@@ -1518,6 +1732,7 @@ function renderSetup(): string {
           </div>
           <form class="setup-main-form" data-api-action="startGame" data-form-id="startGame">
             <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
+            <input type="hidden" name="variant" value="${state.variant}">
             ${renderPlayerCountToggle("offline", state.offlinePlayers)}
             <button class="primary-button setup-cta" type="submit"${busyAttr("startGame")}>
               <span aria-hidden="true">▶</span> ${buttonLabel("startGame", t("setup_start"))}
@@ -1535,8 +1750,11 @@ function renderSetup(): string {
             <strong class="form-emphasis">${escapeHtml(t("setup_online_caption"))}</strong>
           </div>
 
-          <div class="online-tabs" role="tablist" aria-label="${escapeHtml(t("setup_online_title"))}">
-            <button type="button" role="tab" aria-selected="${!isJoinTab ? "true" : "false"}" class="online-tab-btn${!isJoinTab ? " is-active" : ""}" data-online-tab="host">
+          <div class="online-tabs online-tabs-3" role="tablist" aria-label="${escapeHtml(t("setup_online_title"))}">
+            <button type="button" role="tab" aria-selected="${isPublicTab ? "true" : "false"}" class="online-tab-btn${isPublicTab ? " is-active" : ""}" data-online-tab="public">
+              ${escapeHtml(t("setup_public_tab"))}
+            </button>
+            <button type="button" role="tab" aria-selected="${state.onlineTab === "host" ? "true" : "false"}" class="online-tab-btn${state.onlineTab === "host" ? " is-active" : ""}" data-online-tab="host">
               ${escapeHtml(t("setup_host_tab"))}
             </button>
             <button type="button" role="tab" aria-selected="${isJoinTab ? "true" : "false"}" class="online-tab-btn${isJoinTab ? " is-active" : ""}" data-online-tab="join">
@@ -1544,9 +1762,25 @@ function renderSetup(): string {
             </button>
           </div>
 
-          ${!isJoinTab ? `
+          ${isPublicTab ? `
+            <form class="mode-form mode-form-clean" data-api-action="joinPublicQueue" data-form-id="joinPublicQueue">
+              <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
+              <input type="hidden" name="variant" value="${state.variant}">
+              <p class="supporting-copy">${escapeHtml(t("setup_public_note"))}</p>
+              <ol class="online-steps" aria-label="Passos">
+                <li>${escapeHtml(t("setup_public_step_1"))}</li>
+                <li>${escapeHtml(t("setup_public_step_2"))}</li>
+                <li>${escapeHtml(t("setup_public_step_3"))}</li>
+              </ol>
+              ${renderPlayerCountToggle("online", state.onlinePlayers)}
+              <button class="primary-button setup-cta" type="submit"${busyAttr("joinPublicQueue")}>
+                <span aria-hidden="true">▶</span> ${buttonLabel("joinPublicQueue", t("setup_public"))}
+              </button>
+            </form>
+          ` : !isJoinTab ? `
             <form class="mode-form mode-form-clean" data-api-action="startOnlineHost" data-form-id="startOnlineHost">
               <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
+              <input type="hidden" name="variant" value="${state.variant}">
               <ol class="online-steps" aria-label="Passos">
                 <li>${escapeHtml(t("setup_online_step_1"))}</li>
                 <li>${escapeHtml(t("setup_online_step_2"))}</li>
@@ -1599,20 +1833,28 @@ function renderSetup(): string {
       </div>
 
       <details class="surface-card rules-banner-card rules-collapsible" data-details-key="quick-rules" open>
-        <summary class="rules-summary">${escapeHtml(t("setup_rules_toggle"))}</summary>
+        <summary class="rules-summary">${escapeHtml(t("setup_rules_toggle"))} · ${escapeHtml(t(`variant_${state.variant}_short`))}</summary>
         <div class="rules-grid">
           <div class="rules-item">
-            <strong>${escapeHtml(t("setup_rules_title"))}</strong>
-            <p>${escapeHtml(t("setup_rules_body"))}</p>
+            <strong>${escapeHtml(t(`setup_rules_title_${state.variant}`))}</strong>
+            <p>${escapeHtml(t(`setup_rules_body_${state.variant}`))}</p>
+            <button type="button" class="tutorial-rules-link" data-open-tutorial="true">${escapeHtml(t("tutorial_link"))} →</button>
           </div>
           <div class="rules-item">
-            <strong>${escapeHtml(t("setup_rules_manilha"))}</strong>
+            <strong>${escapeHtml(t(`setup_rules_manilha_${state.variant}`))}</strong>
+            ${isMineiro(state.variant) ? `
+            <div class="manilha-suit-pills" aria-label="${escapeHtml(t("setup_rules_manilha_detail_mineiro"))}">
+              <span class="suit-pill">4♣ Zap</span>
+              <span class="suit-pill suit-pill-red">7♥ Copas</span>
+              <span class="suit-pill">A♠ Espadilha</span>
+              <span class="suit-pill suit-pill-red">7♦ Pica-fumo</span>
+            </div>` : `
             <div class="manilha-suit-pills" aria-label="${escapeHtml(t("setup_rules_manilha_detail"))}">
               <span class="suit-pill">♣ Zap</span>
               <span class="suit-pill suit-pill-red">♥ Copas</span>
               <span class="suit-pill">♠ Espadas</span>
               <span class="suit-pill suit-pill-red">♦ Ouros</span>
-            </div>
+            </div>`}
             <strong class="rules-sub-head">${escapeHtml(t("setup_rules_power"))}</strong>
             <p class="power-ladder">${escapeHtml(t("setup_rules_power_detail"))}</p>
           </div>
@@ -1636,7 +1878,7 @@ function buildInviteShareUrl(inviteKey: string): string {
 
 function buildWhatsAppShareUrl(inviteKey: string): string {
   const shareUrl = buildInviteShareUrl(inviteKey);
-  const message = t("invite_whatsapp_msg", shareUrl, inviteKey);
+  const message = t("invite_whatsapp_msg", t(`variant_${bundleVariant(state.bundle)}_name`), shareUrl, inviteKey);
   return `https://wa.me/?text=${encodeURIComponent(message)}`;
 }
 
@@ -1673,6 +1915,97 @@ function latestReplacementInviteKey(): string {
   return "";
 }
 
+function renderQueue(): string {
+  const queue = state.queue;
+  if (!queue) {
+    return renderSetup();
+  }
+  const defaultName = state.playerName || t("name_placeholder");
+  const variantName = t(`variant_${queue.variant}_name`);
+  const formatLabel = t(queue.numPlayers === 4 ? "queue_format_4" : "queue_format_2");
+  const waiting = queue.phase === "waiting";
+
+  const fallbackForms = (includeExtend: boolean): string => `
+      <div class="queue-fallback-actions">
+        ${includeExtend ? `
+        <form data-api-action="joinPublicQueue" data-form-id="queueExtend">
+          <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
+          <input type="hidden" name="variant" value="${queue.variant}">
+          <input type="hidden" name="numPlayers" value="${queue.numPlayers}">
+          <input type="hidden" name="extend" value="true">
+          <button class="primary-button setup-cta" type="submit"${busyAttr("queueExtend")}>${buttonLabel("queueExtend", t("queue_continue_waiting"))}</button>
+        </form>` : `
+        <form data-api-action="joinPublicQueue" data-form-id="queueRejoin">
+          <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
+          <input type="hidden" name="variant" value="${queue.variant}">
+          <input type="hidden" name="numPlayers" value="${queue.numPlayers}">
+          <button class="primary-button setup-cta" type="submit"${busyAttr("queueRejoin")}>${buttonLabel("queueRejoin", t("queue_rejoin"))}</button>
+        </form>`}
+        <form data-api-action="startGame" data-form-id="queueCpu">
+          <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
+          <input type="hidden" name="variant" value="${queue.variant}">
+          <input type="hidden" name="numPlayers" value="${queue.numPlayers}">
+          <button class="secondary-button strong setup-cta" type="submit"${busyAttr("queueCpu")}>${buttonLabel("queueCpu", t("queue_play_cpu"))}</button>
+        </form>
+        <form data-api-action="startOnlineHost" data-form-id="queueInvite">
+          <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
+          <input type="hidden" name="variant" value="${queue.variant}">
+          <input type="hidden" name="numPlayers" value="${queue.numPlayers}">
+          <button class="secondary-button strong setup-cta" type="submit"${busyAttr("queueInvite")}>${buttonLabel("queueInvite", t("queue_create_invite"))}</button>
+        </form>
+      </div>`;
+
+  const headline = waiting
+    ? t("queue_waiting_title")
+    : t(queue.phase === "failed" ? "queue_failed_title" : "queue_expired_title");
+  const body = waiting
+    ? t("queue_waiting_body", variantName, formatLabel)
+    : t(queue.phase === "failed" ? "queue_failed_body" : "queue_expired_body");
+
+  return `
+    <section class="queue-layout">
+      <article class="surface-card queue-card">
+        <div class="card-head">
+          <div>
+            <p class="eyebrow">${escapeHtml(t("queue_title"))}</p>
+            <h2>${escapeHtml(headline)}</h2>
+            <p class="supporting-copy">${escapeHtml(body)}</p>
+            <p class="lobby-variant-line"><span class="section-pill">${escapeHtml(variantName)} · ${escapeHtml(formatLabel)}</span></p>
+          </div>
+          ${waiting ? `
+          <div class="lobby-top-actions">
+            <form data-api-action="leavePublicQueue" data-form-id="queueCancel">
+              <button class="ghost-button danger" type="submit"${busyAttr("queueCancel")}>${buttonLabel("queueCancel", t("queue_cancel"))}</button>
+            </form>
+          </div>` : ""}
+        </div>
+        ${waiting ? `
+        <section class="lobby-starting-banner" role="status" aria-live="polite">
+          <span class="lobby-starting-spinner" aria-hidden="true"></span>
+          <span><strong>${escapeHtml(t("queue_waiting_title"))}</strong>
+          <small>${escapeHtml(t("queue_keep_tab_open"))}</small></span>
+        </section>
+        <div class="telemetry-strip queue-telemetry">
+          ${renderMetric(t("queue_waited"), formatWaited(queue.waitedSeconds))}
+          ${renderMetric(t("queue_in_queue"), t("queue_in_queue_value", queue.waitingCount))}
+          ${renderMetric(t("queue_position"), queue.position > 0 ? t("queue_position_value", queue.position, queue.numPlayers) : "—")}
+        </div>
+        ${queue.timedOut ? `
+        <section class="queue-fallback" role="status">
+          <strong>${escapeHtml(t("queue_timeout_title"))}</strong>
+          <p class="supporting-copy">${escapeHtml(t("queue_timeout_body"))}</p>
+          ${fallbackForms(true)}
+        </section>` : ""}` : `
+        ${queue.error ? `<p class="supporting-copy">${escapeHtml(queue.error)}</p>` : ""}
+        <section class="queue-fallback" role="status">
+          ${fallbackForms(false)}
+          <button type="button" class="ghost-button" data-queue-back="true">${escapeHtml(t("queue_back"))}</button>
+        </section>`}
+      </article>
+    </section>
+  `;
+}
+
 function renderLobby(): string {
   const bundle = requireBundle();
   const lobby = bundle.lobby;
@@ -1681,6 +2014,8 @@ function renderLobby(): string {
   const isHost = bundle.connection.is_host;
   const statusLabel = formatConnectionStatus(bundle.connection.status);
   const replacementInvite = latestReplacementInviteKey();
+  const variant = bundleVariant(bundle);
+  const starting = currentView() === "starting";
 
   return `
     <section class="lobby-layout">
@@ -1690,20 +2025,29 @@ function renderLobby(): string {
             <p class="eyebrow">${escapeHtml(isHost ? t("slot_host") : t("connection_online"))}</p>
             <h2>${escapeHtml(t("lobby_title"))}</h2>
             <p class="supporting-copy">${escapeHtml(isHost ? t("invite_step_hint") : t("invite_hint"))}</p>
+            <p class="lobby-variant-line"><span class="section-pill">${escapeHtml(t("variant_table_label"))}: ${escapeHtml(t(`variant_${variant}_name`))}</span>
+            <small>${escapeHtml(t(`lobby_variant_note_${variant}`))}</small></p>
           </div>
           <div class="lobby-top-actions">
-            ${isHost ? `<form data-api-action="startOnlineMatch" data-form-id="startOnlineMatch"><button class="primary-button lobby-start-cta" type="submit"${busyAttr("startOnlineMatch")}><span aria-hidden="true">▶</span> ${buttonLabel("startOnlineMatch", t("lobby_start"))}</button></form>` : ""}
+            ${isHost && !starting ? `<form data-api-action="startOnlineMatch" data-form-id="startOnlineMatch"><button class="primary-button lobby-start-cta" type="submit"${busyAttr("startOnlineMatch")}><span aria-hidden="true">▶</span> ${buttonLabel("startOnlineMatch", t("lobby_start"))}</button></form>` : ""}
             <form data-api-action="closeSession" data-form-id="closeSession">
               <button class="ghost-button danger" type="submit"${busyAttr("closeSession")}>${buttonLabel("closeSession", t("lobby_leave"))}</button>
             </form>
           </div>
         </div>
-        ${invite ? renderInviteShareBox(invite) : ""}
-        ${invite ? renderAgentInvitePanel(invite) : ""}
+        ${starting ? `
+        <section class="lobby-starting-banner" role="status" aria-live="polite">
+          <span class="lobby-starting-spinner" aria-hidden="true"></span>
+          <span><strong>${escapeHtml(t(isHost ? "lobby_starting_host_title" : "lobby_starting_title"))}</strong>
+          <small>${escapeHtml(t(isHost ? "lobby_starting_host_body" : "lobby_starting_body"))}</small></span>
+        </section>` : ""}
+        ${invite && !starting ? renderInviteShareBox(invite) : ""}
+        ${invite && !starting ? renderAgentInvitePanel(invite) : ""}
         ${replacementInvite && replacementInvite !== invite ? renderInviteShareBox(replacementInvite, t("invite_replacement_banner")) : ""}
         <div class="telemetry-strip">
           ${renderMetric(t("connection_status"), statusLabel)}
           ${renderMetric(t("connection_mode"), bundle.connection.is_online ? t("connection_online") : t("connection_offline"))}
+          ${renderMetric(t("variant_table_label"), t(`variant_${variant}_short`))}
           ${bundle.lobby?.role ? renderMetric(t("connection_role"), formatRoleLabel(bundle.lobby.role)) : renderMetric(t("lobby_slots"), String(lobby?.num_players || slots.length))}
         </div>
       </article>
@@ -1731,6 +2075,7 @@ function renderLobby(): string {
             <input name="message" type="text" maxlength="256" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
             <button class="secondary-button" type="submit"${busyAttr("sendChat")}>${buttonLabel("sendChat", t("lobby_chat_send"))}</button>
           </form>
+          <button type="button" class="tutorial-rules-link" data-open-tutorial="true">${escapeHtml(t("tutorial_link"))} →</button>
         </article>
       </div>
     </section>
@@ -1778,8 +2123,10 @@ function renderGame(): string {
   const localPlayer = match.Players.find((player) => player.ID === match.CurrentPlayerIdx) || match.Players[0];
   const localTeamId = localTeam(match);
   const opponentTeamId = localTeamId === 0 ? 1 : 0;
+  const variant = matchVariant(match);
+  const threshold = specialHandThreshold(variant);
   const pendingFor = trickHoldActive ? -1 : match.PendingRaiseFor;
-  const pendingTo = match.PendingRaiseTo || nextStake(match.CurrentHand.Stake);
+  const pendingTo = match.PendingRaiseTo || nextStake(match.CurrentHand.Stake, variant);
 
   // During a trick resolution hold, pause interactive card/raise actions so the user sees the trick finish cleanly
   const canRespond = !trickHoldActive && bundle.ui.actions.can_accept;
@@ -1791,7 +2138,9 @@ function renderGame(): string {
     : match.MatchFinished
       ? t("status_match_end")
       : match.CurrentHand.MaoDeOnzePending
-        ? (match.CurrentHand.MaoDeOnzeTeam === localTeamId ? t("mao11_banner_title") : t("mao11_waiting_title"))
+        ? (match.CurrentHand.MaoDeOnzeTeam === localTeamId
+            ? t("mao_special_banner_title", threshold, specialHandPlayStake(variant))
+            : t("mao_special_waiting_title", threshold))
         : pendingFor === localTeamId
           ? t("status_pending_you", raiseLabel(pendingTo))
           : pendingFor >= 0
@@ -1830,9 +2179,13 @@ function renderGame(): string {
       <header class="game-topbar surface-card score-card">
         <div class="topbar-left">
           <div class="topbar-brand">
-            <span class="topbar-mode-pill">${escapeHtml(tableTitle)}</span>
+            <span class="topbar-mode-pill">${escapeHtml(tableTitle)} · ${escapeHtml(t(`variant_${variant}_short`))}</span>
             ${state.agentMode ? `<span class="topbar-agent-pill">🤖 ${escapeHtml(t("agent_mode_badge"))}</span>` : ""}
-            ${vira && vira.Rank ? `
+            ${isMineiro(variant) ? `
+              <div class="topbar-trump-pill" title="${escapeHtml(t("game_no_vira"))}">
+                <span class="trump-highlight">★ ${escapeHtml(t("game_fixed_manilhas"))}: <strong>${escapeHtml(t("game_fixed_manilhas_detail"))}</strong></span>
+              </div>
+            ` : vira && vira.Rank ? `
               <div class="topbar-trump-pill" title="${escapeHtml(t("game_manilha_hint"))}: ${escapeHtml(t("game_manilha_detail"))}">
                 <span>${escapeHtml(t("game_vira"))}: <strong>${escapeHtml(vira.Rank)}${escapeHtml(suitSymbol(vira.Suit))}</strong></span>
                 <span class="trump-divider">·</span>
@@ -1843,7 +2196,7 @@ function renderGame(): string {
         </div>
 
         <div class="topbar-scoreboard">
-          <div class="score-block score-block-friendly${usScore >= 11 ? " score-block-matchpoint" : ""}${usScoreAnim ? " score-block-scored" : ""}" data-team="us">
+          <div class="score-block score-block-friendly${usScore >= threshold ? " score-block-matchpoint" : ""}${usScoreAnim ? " score-block-scored" : ""}" data-team="us">
             <div class="score-block-head">
               <span>${escapeHtml(t("team_us"))}</span>
               <span class="score-value-group">
@@ -1851,14 +2204,14 @@ function renderGame(): string {
                 <strong data-score="${usScore}">${usScore}</strong><small class="score-goal">/12</small>
               </span>
             </div>
-            ${renderMatchRoadTo12(t("team_us"), usScore, "us", usScoreAnim)}
+            ${renderMatchRoadTo12(t("team_us"), usScore, "us", usScoreAnim, threshold)}
           </div>
           <div class="score-center">
             <span class="score-round-tag">${escapeHtml(t("game_round"))} ${Math.min(match.CurrentHand.Round, 3)}/3 · ${escapeHtml(t("game_target"))}</span>
             <strong class="score-stake-badge${pendingFor >= 0 ? " score-stake-pending" : ""}${stakeAnim?.kind === "raise" ? " score-stake-raised" : ""}${stakeAnim?.kind === "accepted" ? " score-stake-accepted" : ""}">${escapeHtml(stakeLabel)}</strong>
             <div class="trick-dots" aria-label="${escapeHtml(t("game_trick_track"))}">${renderTrickDots(match)}</div>
           </div>
-          <div class="score-block score-block-foe${themScore >= 11 ? " score-block-matchpoint" : ""}${themScoreAnim ? " score-block-scored" : ""}" data-team="them">
+          <div class="score-block score-block-foe${themScore >= threshold ? " score-block-matchpoint" : ""}${themScoreAnim ? " score-block-scored" : ""}" data-team="them">
             <div class="score-block-head">
               <span>${escapeHtml(t("team_them"))}</span>
               <span class="score-value-group">
@@ -1866,7 +2219,7 @@ function renderGame(): string {
                 <strong data-score="${themScore}">${themScore}</strong><small class="score-goal">/12</small>
               </span>
             </div>
-            ${renderMatchRoadTo12(t("team_them"), themScore, "them", themScoreAnim)}
+            ${renderMatchRoadTo12(t("team_them"), themScore, "them", themScoreAnim, threshold)}
           </div>
         </div>
 
@@ -1920,7 +2273,7 @@ function renderGame(): string {
             ${!canRespond && (canRaise || match.MatchFinished) ? `
               <div class="dock-controls">
                 <div class="control-stack">
-                  ${renderTurnControls(canRaise, match.MatchFinished && !trickHoldActive, currentStake, usScore === 11)}
+                  ${renderTurnControls(canRaise, match.MatchFinished && !trickHoldActive, currentStake, variant, usScore === threshold)}
                 </div>
               </div>
             ` : ""}
@@ -1947,17 +2300,19 @@ function renderCallResponseBanner(
   if (match.MatchFinished) {
     return "";
   }
+  const variant = matchVariant(match);
+  const threshold = specialHandThreshold(variant);
   if (match.CurrentHand.MaoDeOnzePending) {
     if (canRespond && match.CurrentHand.MaoDeOnzeTeam === localTeamId) {
       return `
         <div class="call-banner call-banner-urgent call-banner-mao11" role="region" aria-live="assertive">
           <div class="call-banner-copy">
-            <strong>⚡ ${escapeHtml(t("mao11_banner_title"))}</strong>
-            <span>${escapeHtml(t("mao11_banner_sub"))}</span>
+            <strong>⚡ ${escapeHtml(t("mao_special_banner_title", threshold, specialHandPlayStake(variant)))}</strong>
+            <span>${escapeHtml(t(`mao_special_banner_sub_${variant}`))}</span>
           </div>
           <div class="call-banner-actions">
-            ${canAccept ? `<form data-api-action="accept" data-form-id="accept"><button class="secondary-button call-btn-accept" data-agent-action="accept" type="submit" aria-keyshortcuts="a"${busyAttr("accept")}><kbd class="keycap">A</kbd> ${buttonLabel("accept", t("mao11_play_btn"))}</button></form>` : ""}
-            ${canRefuse ? `<form data-api-action="refuse" data-form-id="refuse"><button class="ghost-button danger call-btn-refuse" data-agent-action="refuse" type="submit" aria-keyshortcuts="r c"${busyAttr("refuse")}><kbd class="keycap">R</kbd> ${buttonLabel("refuse", t("mao11_fold_btn"))}</button></form>` : ""}
+            ${canAccept ? `<form data-api-action="accept" data-form-id="accept"><button class="secondary-button call-btn-accept" data-agent-action="accept" type="submit" aria-keyshortcuts="a"${busyAttr("accept")}><kbd class="keycap">A</kbd> ${buttonLabel("accept", t("mao_special_play_btn", threshold, specialHandPlayStake(variant)))}</button></form>` : ""}
+            ${canRefuse ? `<form data-api-action="refuse" data-form-id="refuse"><button class="ghost-button danger call-btn-refuse" data-agent-action="refuse" type="submit" aria-keyshortcuts="r c"${busyAttr("refuse")}><kbd class="keycap">R</kbd> ${buttonLabel("refuse", t("mao_special_fold_btn", specialHandRefuseStake(variant)))}</button></form>` : ""}
           </div>
         </div>
       `;
@@ -1965,8 +2320,8 @@ function renderCallResponseBanner(
     return `
       <div class="call-banner call-banner-waiting call-banner-mao11" role="status" aria-live="polite">
         <div class="call-banner-copy">
-          <strong>⏳ ${escapeHtml(t("mao11_waiting_title"))}</strong>
-          <span>${escapeHtml(t("mao11_waiting_sub"))}</span>
+          <strong>⏳ ${escapeHtml(t("mao_special_waiting_title", threshold))}</strong>
+          <span>${escapeHtml(t("mao_special_waiting_sub"))}</span>
         </div>
       </div>
     `;
@@ -1975,8 +2330,8 @@ function renderCallResponseBanner(
     return `
       <div class="call-banner call-banner-waiting call-banner-mao-ferro" role="status" aria-live="polite">
         <div class="call-banner-copy">
-          <strong>🔥 ${escapeHtml(t("mao_ferro_banner_title"))}</strong>
-          <span>${escapeHtml(t("mao_ferro_banner_sub"))}</span>
+          <strong>🔥 ${escapeHtml(t("mao_ferro_banner_title", threshold, threshold))}</strong>
+          <span>${escapeHtml(t(`mao_ferro_banner_sub_${variant}`))}</span>
         </div>
       </div>
     `;
@@ -1993,7 +2348,7 @@ function renderCallResponseBanner(
   const currentStake = match.CurrentHand.Stake;
 
   if (canRespond && pendingFor === localTeamId) {
-    const nextLevel = nextStake(pendingTo);
+    const nextLevel = nextStake(pendingTo, variant);
     const canEscalate = canRaise && nextLevel > pendingTo;
     return `
       <div class="call-banner call-banner-urgent call-banner-enter" role="region" aria-live="assertive">
@@ -2038,6 +2393,7 @@ function renderGameSideDrawer(bundle: SnapshotBundle, match: MatchSnapshot): str
     return "";
   }
   const manilhaRank = match.CurrentHand.Manilha || "-";
+  const variant = matchVariant(match);
   const replacementInvite = isOnlineMode() ? latestReplacementInviteKey() : "";
   const localTeamId = localTeam(match);
   const hasCPUPartner = match.NumPlayers === 4 && match.Players.some((p) => p.ID !== match.CurrentPlayerIdx && p.Team === localTeamId && p.CPU);
@@ -2070,10 +2426,13 @@ function renderGameSideDrawer(bundle: SnapshotBundle, match: MatchSnapshot): str
         ${replacementInvite ? renderInviteShareBox(replacementInvite, t("invite_replacement_banner")) : ""}
         ${drawerSeats}
         <div class="telemetry-grid table-note-grid">
-          ${renderMetric(t("game_vira"), cardLabel(match.CurrentHand.Vira))}
-          ${renderMetric(t("game_manilha"), `${manilhaRank} (♣ > ♥ > ♠ > ♦)`)}
+          ${renderMetric(t("game_rules_variant"), t(`variant_${variant}_name`))}
+          ${isMineiro(variant)
+            ? renderMetric(t("game_fixed_manilhas"), t("game_fixed_manilhas_detail"))
+            : `${renderMetric(t("game_vira"), cardLabel(match.CurrentHand.Vira))}${renderMetric(t("game_manilha"), `${manilhaRank} (♣ > ♥ > ♠ > ♦)`)}`}
           ${renderMetric(t("game_player_to_move"), playerName(match, match.TurnPlayer))}
         </div>
+        <p class="drawer-variant-note">${escapeHtml(t(`lobby_variant_note_${variant}`))}</p>
         <div class="activity-summary">${escapeHtml(lastTrickCopy(match))}</div>
         <pre class="event-feed compact" role="log" aria-live="polite">${escapeHtml(renderEventFeed(match.Logs.slice(-10)))}</pre>
         ${hasCPUPartner ? `
@@ -2127,7 +2486,7 @@ function renderPlayers(match: MatchSnapshot, trickHoldActive: boolean): string {
           </div>
           <div class="player-cards" aria-label="${escapeHtml(t("game_cards_count", player.Hand.length))}">
             ${player.Hand.map((card) => (revealPartnerHand && card.Rank
-              ? renderCard(card, "small", card.Rank === match.CurrentHand.Manilha)
+              ? renderCard(card, "small", isManilhaCard(card, matchVariant(match), match.CurrentHand.Manilha))
               : `<span class="card-back tiny" aria-hidden="true"></span>`)).join("")}
           </div>
         </div>
@@ -2166,7 +2525,7 @@ function renderCenterTableArena(match: MatchSnapshot): string {
       return `
         <div class="${classes}">
           <span class="played-card-owner">${escapeHtml(playerName(match, played.PlayerID))}</span>
-          ${played.FaceDown ? `<span class="card-back small" aria-hidden="true"></span>` : renderCard(played.Card, "small", played.Card.Rank === reveal.manilha)}
+          ${played.FaceDown ? `<span class="card-back small" aria-hidden="true"></span>` : renderCard(played.Card, "small", isManilhaCard(played.Card, reveal.variant, reveal.manilha))}
           ${statusBadge}
         </div>
       `;
@@ -2196,7 +2555,7 @@ function renderCenterTableArena(match: MatchSnapshot): string {
     `;
   }
 
-  const leadInfo = evaluateLeadingPlayedCard(roundCards, match.CurrentHand.Manilha, match.Players);
+  const leadInfo = evaluateLeadingPlayedCard(roundCards, matchVariant(match), match.CurrentHand.Manilha, match.Players);
 
   const cardsHtml = roundCards.map((played, index) => {
     const seatPos = positions.get(played.PlayerID) || "top";
@@ -2227,7 +2586,7 @@ function renderCenterTableArena(match: MatchSnapshot): string {
     return `
       <div class="${classes}">
         <span class="played-card-owner">${escapeHtml(playerName(match, played.PlayerID))}</span>
-        ${played.FaceDown ? `<span class="${faceDownClasses}" aria-hidden="true"></span>` : renderCard(played.Card, "small", played.Card.Rank === match.CurrentHand.Manilha)}
+        ${played.FaceDown ? `<span class="${faceDownClasses}" aria-hidden="true"></span>` : renderCard(played.Card, "small", isManilhaCard(played.Card, matchVariant(match), match.CurrentHand.Manilha))}
         ${statusBadge}
       </div>
     `;
@@ -2238,6 +2597,7 @@ function renderCenterTableArena(match: MatchSnapshot): string {
 
 function evaluateLeadingPlayedCard(
   roundCards: PlayedCard[],
+  variant: GameVariant,
   manilha: string,
   players: MatchSnapshot["Players"],
 ): { winnerIndex: number; isTie: boolean; tiedIndices: Set<number> } {
@@ -2251,7 +2611,7 @@ function evaluateLeadingPlayedCard(
     if (played.FaceDown || !played.Card.Rank) {
       return;
     }
-    const power = cardPower(played.Card, manilha);
+    const power = cardPowerFor(played.Card, variant, manilha);
     const team = players.find((p) => p.ID === played.PlayerID)?.Team ?? -1;
     if (power > bestPower) {
       bestPower = power;
@@ -2269,13 +2629,6 @@ function evaluateLeadingPlayedCard(
   return { winnerIndex, isTie, tiedIndices };
 }
 
-function cardPower(card: Card, manilha: string): number {
-  if (manilha && card.Rank === manilha) {
-    return 100 + (MANILHA_SUIT_POWER[card.Suit] || 0);
-  }
-  return NORMAL_RANK_POWER[card.Rank] || 0;
-}
-
 function formatTrickRevealHeadline(match: MatchSnapshot, reveal: TrickRevealState): string {
   if (reveal.tie) {
     return t("trick_tie", reveal.round);
@@ -2290,9 +2643,10 @@ function renderMatchRoadTo12(
   points: number,
   side: "us" | "them",
   anim: ScoreAnimState | null = null,
+  threshold: number = MATCH_TARGET_POINTS - 1,
 ): string {
   const clamped = Math.max(0, Math.min(MATCH_TARGET_POINTS, points));
-  const isMatchPoint = clamped >= MATCH_TARGET_POINTS - 1;
+  const isMatchPoint = clamped >= threshold;
   const groups = Array.from({ length: 4 }, (_, groupIdx) => {
     const pips = Array.from({ length: 3 }, (_, offset) => {
       const idx = groupIdx * 3 + offset;
@@ -2342,6 +2696,16 @@ function renderTrickDots(match: MatchSnapshot): string {
 }
 
 function renderCenterViraPedestal(match: MatchSnapshot): string {
+  if (isMineiro(matchVariant(match))) {
+    return `
+    <div class="center-vira-pedestal center-fixed-manilhas">
+      <span class="table-vira-label">${escapeHtml(t("game_fixed_manilhas"))}</span>
+      <div class="fixed-manilha-row" aria-label="${escapeHtml(t("game_fixed_manilhas_detail"))}">
+        ${MINEIRO_MANILHAS.map((card) => `<span class="fixed-manilha-card" title="${escapeHtml(card.nickname)}">${renderCard(card, "tiny", true)}<small>${escapeHtml(card.nickname)}</small></span>`).join('<span class="fixed-manilha-gt" aria-hidden="true">&gt;</span>')}
+      </div>
+      <span class="manilha-badge">${escapeHtml(t("game_no_vira"))}</span>
+    </div>`;
+  }
   const vira = match.CurrentHand.Vira;
   if (!vira || !vira.Rank) {
     return "";
@@ -2379,7 +2743,7 @@ function renderTrickPiles(match: MatchSnapshot): string {
         const cards = pile.Cards.map((played, cardIndex) => {
           const face = played.FaceDown
             ? `<span class="card-back tiny" aria-hidden="true"></span>`
-            : renderCard(played.Card, "tiny", played.Card.Rank === match.CurrentHand.Manilha);
+            : renderCard(played.Card, "tiny", isManilhaCard(played.Card, matchVariant(match), match.CurrentHand.Manilha));
           return `<span class="pile-card" style="--pile-card:${cardIndex}">${face}</span>`;
         }).join("");
         return `<div class="trick-pile-packet" style="--pile-index:${pileIndex}" title="${escapeHtml(t("game_trick_label", pile.Round))} · ${escapeHtml(playerName(match, pile.Winner))}">${cards}</div>`;
@@ -2407,7 +2771,7 @@ function renderPlayableCard(
   const key = handCardKey(match, card, index);
   const shouldDealIn = consumeCardAnimationKey(key);
   const isHiddenOwnCard = !card.Rank || match.CurrentHand.IsMaoDeFerro === true;
-  const isManilha = !isHiddenOwnCard && manilhaRank !== "" && card.Rank === manilhaRank;
+  const isManilha = !isHiddenOwnCard && isManilhaCard(card, matchVariant(match), manilhaRank);
   const classes = [
     "play-card",
     canPlay ? "play-card-playable" : "play-card-locked",
@@ -2445,7 +2809,7 @@ function renderPlayableCard(
   `;
 }
 
-function renderTurnControls(canRaise: boolean, matchFinished: boolean, currentStake: number, isAtEleven = false): string {
+function renderTurnControls(canRaise: boolean, matchFinished: boolean, currentStake: number, variant: GameVariant, isAtThreshold = false): string {
   if (matchFinished) {
     return `<form data-api-action="reset" data-form-id="reset"><button class="primary-button" data-agent-action="reset" type="submit"${busyAttr("reset")}>${buttonLabel("reset", t("game_play_again"))}</button></form>`;
   }
@@ -2454,9 +2818,13 @@ function renderTurnControls(canRaise: boolean, matchFinished: boolean, currentSt
     return "";
   }
 
-  const targetStake = nextStake(currentStake);
+  const targetStake = nextStake(currentStake, variant);
   const label = t("game_ask_raise_btn", raiseLabel(targetStake), targetStake);
-  const titleAttr = isAtEleven ? ` title="${escapeHtml(t("truco_at_11_warning"))}"` : "";
+  // Paulista only: calling truco on 11 loses the match. In Mineiro the core
+  // simply blocks calls in mao de dez/ferro, so no warning is shown.
+  const titleAttr = isAtThreshold && !isMineiro(variant)
+    ? ` title="${escapeHtml(t("truco_at_special_warning", specialHandThreshold(variant)))}"`
+    : "";
   return `
     <div class="control-group">
       <form data-api-action="truco" data-form-id="truco">
@@ -2492,6 +2860,7 @@ function renderOverlay(match: MatchSnapshot, localTeamId: number): string {
             <form data-api-action="startGame" data-form-id="rematchGame">
               <input type="hidden" name="name" value="${escapeHtml(state.playerName || t("name_placeholder"))}">
               <input type="hidden" name="numPlayers" value="${match.NumPlayers}">
+              <input type="hidden" name="variant" value="${matchVariant(match)}">
               <button class="primary-button" type="submit"${busyAttr("rematchGame")}>${buttonLabel("rematchGame", t("game_new_match_btn"))}</button>
             </form>
           ` : ""}
@@ -2513,8 +2882,8 @@ function renderFxLayers(): string {
     const match = state.bundle?.match;
     let keyHintHtml = "";
     if (actions?.must_respond && match && !match.MatchFinished) {
-      const pendingTo = match.PendingRaiseTo || nextStake(match.CurrentHand.Stake);
-      const nextLevel = nextStake(pendingTo);
+      const pendingTo = match.PendingRaiseTo || nextStake(match.CurrentHand.Stake, matchVariant(match));
+      const nextLevel = nextStake(pendingTo, matchVariant(match));
       const hints: string[] = [];
       if (actions.can_accept) {
         hints.push(`<span><kbd class="keycap">A</kbd> ${escapeHtml(t("game_accept"))}</span>`);
@@ -2628,6 +2997,10 @@ function formatEventLine(event: RuntimeEvent): string {
 }
 
 function localizeLogLine(line: string): string {
+  if (line.startsWith("Nova mão de Truco Mineiro")) {
+    return t("game_log_new_hand_mineiro");
+  }
+
   const newHand = line.match(/^Nova mão: vira (.+), manilha (.+)\.$/);
   if (newHand) {
     return t("game_log_new_hand", localizeCardText(newHand[1]), newHand[2]);
@@ -2643,6 +3016,16 @@ function localizeLogLine(line: string): string {
     return t("game_log_played", playedCard[1], localizeCardText(playedCard[2]));
   }
 
+  const acceptedSpecial = line.match(/^(.+) aceitou a Mão de (10|11)! Mão agora vale (\d+) pontos\.$/);
+  if (acceptedSpecial) {
+    return t("game_log_accept", acceptedSpecial[1], t("mao_special_banner_title", acceptedSpecial[2], acceptedSpecial[3]), acceptedSpecial[3]);
+  }
+
+  const ranSpecial = line.match(/^(.+) correu da Mão de (10|11)\.$/);
+  if (ranSpecial) {
+    return t("game_log_fold", ranSpecial[1]);
+  }
+
   const acceptedRaise = line.match(/^(.+) aceitou (.+)\. Aposta agora vale (\d+)\.$/);
   if (acceptedRaise) {
     return t("game_log_accept", acceptedRaise[1], localizeRaiseText(acceptedRaise[2]), acceptedRaise[3]);
@@ -2653,7 +3036,7 @@ function localizeLogLine(line: string): string {
     return t("game_log_fold", foldedRaise[1]);
   }
 
-  const callRaise = line.match(/^(.+) pediu (truco|seis|nove|doze)!$/i);
+  const callRaise = line.match(/^(.+) (?:pediu|aumentou para) (truco|seis|nove|dez|doze)!$/i);
   if (callRaise) {
     return t("game_log_call_raise", callRaise[1], localizeRaiseText(callRaise[2]));
   }
@@ -2668,18 +3051,68 @@ function localizeLogLine(line: string): string {
     return t("game_log_trick_tie", trickTie[1]);
   }
 
+  const ferro = line.match(/Mão de Ferro \((\d+) x (\d+)\)/);
+  if (ferro) {
+    return t("game_log_mao_ferro", ferro[1], ferro[2]);
+  }
   if (line.includes("Mão de Ferro")) {
-    return t("game_log_mao_ferro");
+    const variant = state.bundle?.match ? matchVariant(state.bundle.match) : state.variant;
+    const threshold = specialHandThreshold(variant);
+    return t("game_log_mao_ferro", threshold, threshold);
   }
 
-  const mao11 = line.match(/^Mão de 11 para (.+)\.$/);
-  if (mao11) {
-    return t("game_log_mao11", mao11[1]);
+  // Forma longa antes da curta: o regex curto também casa com a linha
+  // completa do core e a truncaria ("...para o time 1! Aceite...").
+  const maoSpecialLong = line.match(/^Mão de (10|11) para o time (\d+)! Aceite para jogar valendo (\d+) pontos ou corra \(adversário ganha (\d+) ponto\(s\)\)\.$/);
+  if (maoSpecialLong) {
+    return t("game_log_mao_special_long", maoSpecialLong[1], maoSpecialLong[2], maoSpecialLong[3], maoSpecialLong[4]);
+  }
+
+  const maoSpecial = line.match(/^Mão de (10|11)(?: para (.+)| para o time (\d+)!.*)\.?$/);
+  if (maoSpecial) {
+    return t("game_log_mao_special", maoSpecial[1], maoSpecial[2] || t("game_trick_team", maoSpecial[3]));
   }
 
   const handWin = line.match(/^(.+) venceu a mão \(\+(\d+)\)\.$/);
   if (handWin) {
     return t("game_log_hand_win", handWin[1], handWin[2]);
+  }
+
+  // Remaining core log lines (internal/truco/game.go) shown in the ticker
+  // and the activity/chat drawer during CPU games.
+  const entropy = line.match(/^Entropia: ChaCha8\+HKDF-SHA256 \((.+)\)\.$/);
+  if (entropy) {
+    return t("game_log_entropy", entropy[1]);
+  }
+
+  const trickWinAlt = line.match(/^Vaza (\d+): (.+) venceu\.$/);
+  if (trickWinAlt) {
+    return t("game_log_trick_win", trickWinAlt[2], trickWinAlt[1]);
+  }
+
+  const trickTieAlt = line.match(/^Vaza (\d+) empatou\.$/);
+  if (trickTieAlt) {
+    return t("game_log_trick_tie", trickTieAlt[1]);
+  }
+
+  const handTied = line.match(/^Mão encerrada empatada \(3 vazas empatadas\)\. Ninguém pontua\. Placar: (\d+) x (\d+)\.$/);
+  if (handTied) {
+    return t("game_log_hand_tied", handTied[1], handTied[2]);
+  }
+
+  const handPoints = line.match(/^Mão encerrada: time (\d+) ganhou (\d+) ponto\(s\)\. Placar: (\d+) x (\d+)\.$/);
+  if (handPoints) {
+    return t("game_log_hand_points", handPoints[1], handPoints[2], handPoints[3], handPoints[4]);
+  }
+
+  const matchWin = line.match(/^Partida encerrada: time (\d+) venceu!$/);
+  if (matchWin) {
+    return t("game_log_match_win", matchWin[1]);
+  }
+
+  const autoLoss = line.match(/^(.+) pediu truco com 11 pontos! Derrota automática — time (\d+) venceu a partida!$/);
+  if (autoLoss) {
+    return t("game_log_auto_loss", autoLoss[1], autoLoss[2]);
   }
 
   return line;
@@ -2701,6 +3134,8 @@ function localizeRaiseText(raw: string): string {
       return t("raise_6");
     case "nove":
       return t("raise_9");
+    case "dez":
+      return t("raise_10");
     case "doze":
       return t("raise_12");
     default:
@@ -2733,7 +3168,11 @@ function syncRefreshLoop(): void {
 
   const view = currentView();
   let delay = 0;
-  if (isOnlineMode()) {
+  if (state.queue?.phase === "waiting") {
+    // Waiting-screen poll: doubles as the queue heartbeat (the server
+    // expires entries whose polls stop) and the waiting clock tick.
+    delay = QUEUE_POLL_MS;
+  } else if (isOnlineMode()) {
     const idleMs = Date.now() - state.lastMatchChangeAt;
     delay = idleMs > 15000 ? 2000 : 900;
   } else if (view === "game" && needsOfflinePolling()) {
@@ -2759,7 +3198,12 @@ function syncRefreshLoop(): void {
       }
       const prevViewSig = state.viewSig;
       const prevFxSig = state.fxSig;
-      if (shouldNudgeCpu()) {
+      if (state.queue?.phase === "waiting") {
+        await pollQueueStatus(controller.signal);
+        if (pollEpoch !== sessionEpoch || controller.signal.aborted) {
+          return;
+        }
+      } else if (shouldNudgeCpu()) {
         const result = await sendRequest("autoCpuLoopTick", undefined, { signal: controller.signal });
         if (pollEpoch !== sessionEpoch || controller.signal.aborted) {
           return;
@@ -2831,6 +3275,7 @@ function computeViewSignature(): string {
     const handCards = match.Players.map((p) => `${p.ID}:${p.Hand.length}:${p.ID === match.CurrentPlayerIdx ? p.Hand.map((c) => `${c.Rank}${c.Suit[0] || ""}`).join(",") : ""}`).join("|");
     const roundCards = match.CurrentHand.RoundCards.map((rc) => `${rc.PlayerID}${rc.FaceDown ? "d" : `${rc.Card.Rank}${rc.Card.Suit[0] || ""}`}`).join(",");
     matchPart = [
+      match.Variant || "",
       match.NumPlayers,
       match.TurnPlayer,
       match.CurrentPlayerIdx,
@@ -2862,7 +3307,7 @@ function computeViewSignature(): string {
     const slots = (state.bundle?.ui?.lobby_slots || [])
       .map((s) => `${s.seat}:${s.name || ""}:${s.is_connected ? 1 : 0}:${s.is_host ? 1 : 0}:${s.is_provisional_cpu ? 1 : 0}:${s.can_vote_host ? 1 : 0}:${s.can_request_replacement ? 1 : 0}`)
       .join(",");
-    lobbyPart = `${lobby.invite_key || ""};${lobby.started ? 1 : 0};${lobby.host_seat};${slots}`;
+    lobbyPart = `${lobby.invite_key || ""};${lobby.variant || ""};${lobby.started ? 1 : 0};${lobby.host_seat};${slots}`;
   }
 
   const actionPart = actions
@@ -2891,10 +3336,18 @@ function computeViewSignature(): string {
     state.drawerOpen ? 1 : 0,
     state.hasUnreadDrawer ? 1 : 0,
     state.onlineTab,
+    state.variant,
+    state.tutorialOpen ? 1 : 0,
+    state.tutorialLang,
+    state.matchStartedSeen ? 1 : 0,
+    currentView(),
     state.agentTab,
     state.agentMode ? 1 : 0,
     state.openAgentPanel ? 1 : 0,
     state.pendingInvite,
+    state.queue
+      ? `${state.queue.phase};${state.queue.variant};${state.queue.numPlayers};${state.queue.position};${state.queue.waitingCount};${state.queue.waitedSeconds};${state.queue.timedOut ? 1 : 0};${state.queue.error}`
+      : "",
   ].join("##");
 }
 
@@ -2926,6 +3379,12 @@ function updatePerfTelemetry(): void {
   }
 }
 
+function newHandBannerSub(match: MatchSnapshot): string {
+  return isMineiro(matchVariant(match))
+    ? t("banner_new_hand_mineiro")
+    : t("banner_new_hand", cardLabel(match.CurrentHand.Vira), match.CurrentHand.Manilha || "-");
+}
+
 function updateVisualFx(
   previousMatch: MatchSnapshot | undefined,
   nextMatch: MatchSnapshot | undefined,
@@ -2941,6 +3400,8 @@ function updateVisualFx(
   }
 
   const now = Date.now();
+  const variant = matchVariant(nextMatch);
+  const threshold = specialHandThreshold(variant);
   const nextRound = nextMatch.CurrentHand.RoundCards || [];
   const previousRound = previousMatch?.CurrentHand.RoundCards || [];
   if (nextRound.length > previousRound.length) {
@@ -2956,8 +3417,10 @@ function updateVisualFx(
     state.uiFx.callTransition = { id: fxSeq, kind: "mao11", until: now + 380 };
     const isUs = nextMatch.CurrentHand.MaoDeOnzeTeam === localTeam(nextMatch);
     showAnnouncement(
-      t("banner_mao11_title"),
-      isUs ? t("banner_mao11_sub_us") : t("banner_mao11_sub_them"),
+      t("banner_mao_special_title", threshold),
+      isUs
+        ? t("banner_mao_special_sub_us", specialHandPlayStake(variant))
+        : t("banner_mao_special_sub_them", threshold),
       "mao11",
       1400,
     );
@@ -2969,12 +3432,12 @@ function updateVisualFx(
     state.uiFx.lastMaoFerroKey = maoFerroKey;
     fxSeq++;
     state.uiFx.callTransition = { id: fxSeq, kind: "mao_ferro", until: now + 380 };
-    showAnnouncement(t("banner_mao_ferro_title"), t("banner_mao_ferro_sub"), "mao-ferro", 1500);
+    showAnnouncement(t("banner_mao_ferro_title"), t("banner_mao_ferro_sub", threshold, threshold), "mao-ferro", 1500);
     triggerShake(300);
   }
 
   if (nextMatch.PendingRaiseFor >= 0) {
-    const pendingTo = nextMatch.PendingRaiseTo || nextStake(nextMatch.CurrentHand.Stake);
+    const pendingTo = nextMatch.PendingRaiseTo || nextStake(nextMatch.CurrentHand.Stake, variant);
     const signal = `${nextMatch.PendingRaiseFor}:${pendingTo}:${nextMatch.CurrentHand.Round}:${nextMatch.CurrentHand.Turn}`;
     const pendingChanged = previousMatch?.PendingRaiseFor !== nextMatch.PendingRaiseFor
       || previousMatch?.PendingRaiseTo !== nextMatch.PendingRaiseTo;
@@ -3034,6 +3497,7 @@ function updateVisualFx(
       tie: nextMatch.LastTrickTie,
       round: nextMatch.LastTrickRound,
       manilha: previousMatch.CurrentHand.Manilha,
+      variant: matchVariant(previousMatch),
       until: now + 380,
       holdMatch,
     };
@@ -3041,7 +3505,7 @@ function updateVisualFx(
     if (handScored) {
       const sub = nextMatch.MatchFinished
         ? ""
-        : t("banner_new_hand", cardLabel(nextMatch.CurrentHand.Vira), nextMatch.CurrentHand.Manilha || "-");
+        : newHandBannerSub(nextMatch);
       const scoreAnim = usDelta > 0
         ? { side: "us" as const, from: teamScore(previousMatch, localTeamId), to: teamScore(nextMatch, localTeamId), delta: usDelta }
         : { side: "them" as const, from: teamScore(previousMatch, opponentTeamId), to: teamScore(nextMatch, opponentTeamId), delta: themDelta };
@@ -3069,7 +3533,7 @@ function updateVisualFx(
     const winnerDelta = usDelta > 0 ? usDelta : themDelta;
     const newHandSub = nextMatch.MatchFinished
       ? ""
-      : t("banner_new_hand", cardLabel(nextMatch.CurrentHand.Vira), nextMatch.CurrentHand.Manilha || "-");
+      : newHandBannerSub(nextMatch);
     const sub = foldedCall
       ? [t("banner_fold_sub", winnerDelta), newHandSub].filter(Boolean).join(" · ")
       : newHandSub;
@@ -3288,6 +3752,10 @@ function persistInputs(payload: Record<string, unknown>): void {
     state.playerName = payload.name.trim();
     localStorage.setItem(PLAYER_KEY, state.playerName);
   }
+  if (typeof payload.variant === "string" && payload.variant) {
+    state.variant = normalizeVariant(payload.variant);
+    localStorage.setItem(VARIANT_KEY, state.variant);
+  }
   if (typeof payload.relay_url === "string") {
     state.relayURL = payload.relay_url;
     localStorage.setItem(RELAY_KEY, state.relayURL);
@@ -3362,7 +3830,7 @@ function lastTrickCopy(match: MatchSnapshot): string {
 }
 
 function handIdentity(match: MatchSnapshot): string {
-  return `${match.MatchPoints["0"] || 0}:${match.MatchPoints["1"] || 0}:${match.CurrentHand.Vira.Rank}:${match.CurrentHand.Vira.Suit}`;
+  return `${matchVariant(match)}:${match.MatchPoints["0"] || 0}:${match.MatchPoints["1"] || 0}:${match.CurrentHand.Dealer}:${match.CurrentHand.Vira.Rank}:${match.CurrentHand.Vira.Suit}`;
 }
 
 function handCardKey(match: MatchSnapshot, card: Card, index = 0): string {
@@ -3385,29 +3853,22 @@ function localTeam(match: MatchSnapshot): number {
   return match.Players.find((player) => player.ID === match.CurrentPlayerIdx)?.Team || 0;
 }
 
-function nextStake(current: number): number {
-  switch (current) {
-    case 1:
-      return 3;
-    case 3:
-      return 6;
-    case 6:
-      return 9;
-    case 9:
-      return 12;
-    default:
-      return current;
-  }
+function nextStake(current: number, variant: GameVariant): number {
+  return nextStakeFor(variant, current);
 }
 
 function raiseLabel(value: number): string {
   switch (value) {
     case 3:
       return t("raise_3");
+    case 4:
+      return t("raise_4");
     case 6:
       return t("raise_6");
     case 9:
       return t("raise_9");
+    case 10:
+      return t("raise_10");
     case 12:
       return t("raise_12");
     default:
@@ -3474,7 +3935,13 @@ function seatPositions(match: MatchSnapshot): Map<number, string> {
 }
 
 function readLocale(raw: string | null): LocaleCode {
-  return raw === "en-US" ? "en-US" : "pt-BR";
+  if (raw === "en-US" || raw === "pt-BR") {
+    return raw;
+  }
+  // First visit (no stored preference): follow the browser language so
+  // players from outside Brazil get English UI and CPU chat right away.
+  const browserLang = (navigator.language || "").toLowerCase();
+  return browserLang.startsWith("pt") ? "pt-BR" : "en-US";
 }
 
 function requireBundle(): SnapshotBundle {
@@ -3511,6 +3978,7 @@ function extractAgentParamsFromLocation(): {
   name: string;
   role: "auto" | "partner" | "opponent";
   players: 2 | 4;
+  variant: GameVariant | "";
 } {
   const params = new URLSearchParams(window.location.search);
   const roleRaw = (params.get("role") || "").trim();
@@ -3524,6 +3992,7 @@ function extractAgentParamsFromLocation(): {
     name: (params.get("name") || "").trim(),
     role,
     players,
+    variant: params.get("variant") === "mineiro" ? "mineiro" : params.get("variant") === "paulista" ? "paulista" : "",
   };
 }
 
@@ -3533,6 +4002,7 @@ function buildAgentShareUrl(opts: {
   agentName: string;
   role: string;
   players?: 2 | 4;
+  variant?: GameVariant;
 }): string {
   const url = new URL(window.location.href);
   url.search = "";
@@ -3547,6 +4017,7 @@ function buildAgentShareUrl(opts: {
   } else {
     url.searchParams.set("autostart", "offline");
     url.searchParams.set("players", String(opts.players === 4 ? 4 : 2));
+    url.searchParams.set("variant", opts.variant || state.variant);
   }
   return url.toString();
 }
@@ -3557,9 +4028,13 @@ function buildAgentPrompt(opts: {
   agentName: string;
   role: "auto" | "partner" | "opponent";
   players?: 2 | 4;
+  variant?: GameVariant;
 }): string {
   const cleanName = (opts.agentName || "LLM-Agent").trim() || "LLM-Agent";
-  const agentUrl = buildAgentShareUrl(opts);
+  const variant = opts.variant || screenVariant();
+  const mineiro = isMineiro(variant);
+  const variantName = mineiro ? "Truco Mineiro" : "Truco Paulista";
+  const agentUrl = buildAgentShareUrl({ ...opts, variant });
   const origin = window.location.origin;
 
   if (state.locale === "en-US") {
@@ -3568,10 +4043,10 @@ function buildAgentPrompt(opts: {
       : `Solo match vs CPU (${opts.players === 4 ? "4 players / teams" : "2 players / 1v1"})`;
     const httpJoinStep = opts.mode === "online" && opts.inviteKey
       ? `2. Join table: POST ${origin}/api/joinOnline with header X-Session-ID and body {"key":"${opts.inviteKey}","name":"${cleanName}","role":"${opts.role}"}`
-      : `2. Start match: POST ${origin}/api/startGame with header X-Session-ID and body {"name":"${cleanName}","numPlayers":${opts.players === 4 ? 4 : 2}}`;
+      : `2. Start match: POST ${origin}/api/startGame with header X-Session-ID and body {"name":"${cleanName}","numPlayers":${opts.players === 4 ? 4 : 2},"variant":"${variant}"}`;
 
     return [
-      `You are playing Truco Paulista as "${cleanName}".`,
+      `You are playing ${variantName} as "${cleanName}".`,
       modeLine,
       "",
       `Direct Agent Link (auto-connects):`,
@@ -3592,12 +4067,21 @@ function buildAgentPrompt(opts: {
       `5. Truco / respond: POST ${origin}/api/truco | /api/accept | /api/refuse.`,
       `6. Table chat (optional, short, no links): POST ${origin}/api/sendChat {"message":"..."}.`,
       "",
-      "TRUCO PAULISTA RULES:",
+      `${variantName.toUpperCase()} RULES:`,
       "- Goal: first team to 12 points wins. Best of 3 tricks per hand.",
-      "- Manilha (trump) rank = next rank after Vira in cycle: 4 -> 5 -> 6 -> 7 -> Q -> J -> K -> A -> 2 -> 3 -> 4.",
-      "- Manilha suits: Clubs (Paus/Zap) > Hearts (Copas) > Spades (Espadas) > Diamonds (Ouros).",
+      ...(mineiro
+        ? [
+            "- No vira. Fixed manilhas: 4 of Clubs (zap) > 7 of Hearts (copas) > Ace of Spades (espadilha) > 7 of Diamonds (pica-fumo).",
+            "- Hand starts worth 2. Raise ladder: truco 4 -> seis 6 -> dez 10 -> doze 12.",
+            "- At 10 points (Hand of 10): play for 4 or run (opponents +2); no truco calls. At 10x10 (Iron Hand), cards are hidden and the hand is worth 2.",
+          ]
+        : [
+            "- Manilha (trump) rank = next rank after Vira in cycle: 4 -> 5 -> 6 -> 7 -> Q -> J -> K -> A -> 2 -> 3 -> 4.",
+            "- Manilha suits: Clubs (Paus/Zap) > Hearts (Copas) > Spades (Espadas) > Diamonds (Ouros).",
+            "- Hand starts worth 1. Raise ladder: truco 3 -> seis 6 -> nove 9 -> doze 12.",
+            "- At 11 points (Hand of 11), calling Truco causes instant defeat. At 11x11 (Iron Hand), cards are hidden.",
+          ]),
       "- Regular card order: 3 > 2 > A > K > J > Q > 7 > 6 > 5 > 4.",
-      "- At 11 points (Hand of 11), calling Truco causes instant defeat. At 11x11 (Iron Hand), cards are hidden.",
       "- Never reveal your own cards in chat. Play strategically and decisively until MatchFinished is true.",
     ].join("\n");
   }
@@ -3607,10 +4091,10 @@ function buildAgentPrompt(opts: {
     : `Partida solo contra CPU (${opts.players === 4 ? "4 jogadores / duplas" : "2 jogadores / 1x1"})`;
   const httpJoinStep = opts.mode === "online" && opts.inviteKey
     ? `2. Entrar na mesa: POST ${origin}/api/joinOnline com header X-Session-ID e JSON {"key":"${opts.inviteKey}","name":"${cleanName}","role":"${opts.role}"}`
-    : `2. Iniciar partida: POST ${origin}/api/startGame com header X-Session-ID e JSON {"name":"${cleanName}","numPlayers":${opts.players === 4 ? 4 : 2}}`;
+    : `2. Iniciar partida: POST ${origin}/api/startGame com header X-Session-ID e JSON {"name":"${cleanName}","numPlayers":${opts.players === 4 ? 4 : 2},"variant":"${variant}"}`;
 
   return [
-    `Você vai jogar Truco Paulista como "${cleanName}".`,
+    `Você vai jogar ${variantName} como "${cleanName}".`,
     modeLine,
     "",
     "Link Direto do Agente (entra automaticamente):",
@@ -3631,12 +4115,21 @@ function buildAgentPrompt(opts: {
     `5. Apostas: POST ${origin}/api/truco | /api/accept | /api/refuse.`,
     `6. Chat da mesa (opcional, curto e sem links): POST ${origin}/api/sendChat {"message":"..."}.`,
     "",
-    "REGRAS DO TRUCO PAULISTA:",
+    `REGRAS DO ${variantName.toUpperCase()}:`,
     "- Vence quem fizer 12 tentos primeiro; cada mão é melhor de 3 vazas.",
-    "- Manilha = carta seguinte ao Vira no ciclo: 4 -> 5 -> 6 -> 7 -> Q -> J -> K -> A -> 2 -> 3 -> 4.",
-    "- Naipes da manilha: ♣ Paus (Zap) > ♥ Copas > ♠ Espadas > ♦ Ouros.",
+    ...(mineiro
+      ? [
+          "- Sem vira. Manilhas fixas: 4 de Paus (zap) > 7 de Copas > A de Espadas (espadilha) > 7 de Ouros (pica-fumo).",
+          "- A mão começa valendo 2. Escada de pedidos: truco 4 -> seis 6 -> dez 10 -> doze 12.",
+          "- Na Mão de 10: jogar valendo 4 ou correr (adversário +2); sem pedidos de truco. Na Mão de Ferro (10x10), cartas ocultas e mão valendo 2.",
+        ]
+      : [
+          "- Manilha = carta seguinte ao Vira no ciclo: 4 -> 5 -> 6 -> 7 -> Q -> J -> K -> A -> 2 -> 3 -> 4.",
+          "- Naipes da manilha: ♣ Paus (Zap) > ♥ Copas > ♠ Espadas > ♦ Ouros.",
+          "- A mão começa valendo 1. Escada de pedidos: truco 3 -> seis 6 -> nove 9 -> doze 12.",
+          "- Na Mão de 11, pedir Truco causa derrota imediata. Na Mão de Ferro (11x11), as cartas ficam ocultas.",
+        ]),
     "- Ordem das cartas comuns: 3 > 2 > A > K > J > Q > 7 > 6 > 5 > 4.",
-    "- Na Mão de 11, pedir Truco causa derrota imediata. Na Mão de Ferro (11x11), as cartas ficam ocultas.",
     "- Nunca revele suas cartas no chat. Jogue até MatchFinished === true.",
   ].join("\n");
 }
@@ -3696,6 +4189,7 @@ function renderAgentSetupCard(defaultName: string): string {
       ${!isSolo ? `
         <form class="mode-form mode-form-clean" data-api-action="startOnlineHost" data-form-id="startAgentHost">
           <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
+          <input type="hidden" name="variant" value="${state.variant}">
           <input type="hidden" name="relay_url" value="${escapeHtml(state.relayURL)}">
           ${renderPlayerCountToggle("online", state.onlinePlayers)}
           <button class="primary-button setup-cta" type="submit"${busyAttr("startAgentHost")}>
@@ -3816,7 +4310,9 @@ function buildAgentStateSnapshot(): Record<string, unknown> {
   return {
     sessionId: state.sessionId,
     mode: state.bundle?.mode || "idle",
+    variant: bundleVariant(state.bundle),
     view: currentView(),
+    queue: state.queue,
     agentMode: state.agentMode,
     busy: state.busyForm !== "",
     error: state.error,
@@ -3826,8 +4322,12 @@ function buildAgentStateSnapshot(): Record<string, unknown> {
       localPlayerIdx: match.CurrentPlayerIdx,
       turnPlayer: match.TurnPlayer,
       hand: (localPlayer?.Hand || []).map((c, idx) => ({ index: idx, rank: c.Rank, suit: c.Suit })),
+      variant: matchVariant(match),
       vira: match.CurrentHand.Vira,
       manilha: match.CurrentHand.Manilha,
+      fixedManilhas: isMineiro(matchVariant(match))
+        ? MINEIRO_MANILHAS.map((card) => ({ rank: card.Rank, suit: card.Suit, nickname: card.nickname }))
+        : null,
       round: match.CurrentHand.Round,
       stake: match.CurrentHand.Stake,
       trickResults: match.CurrentHand.TrickResults,
@@ -3889,6 +4389,10 @@ function installAgentWindowBridge(): void {
     refuse: () => runAgentAction("refuse"),
     sendChat: (message: string) => runAgentAction("sendChat", { message }),
     newHand: () => runAgentAction("newHand"),
+    joinPublicQueue: (payload?: Record<string, unknown>) =>
+      runAgentAction("joinPublicQueue", { name: state.playerName || state.agentName, variant: state.variant, numPlayers: state.onlinePlayers, ...payload }),
+    publicQueueStatus: () => runAgentAction("publicQueueStatus"),
+    leavePublicQueue: () => runAgentAction("leavePublicQueue"),
     pollEvents: async () => {
       await syncSnapshot({ withEvents: true });
       render();
