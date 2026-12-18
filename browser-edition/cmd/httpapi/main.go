@@ -269,8 +269,8 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 			return http.StatusBadRequest, errResult("invalid_variant", "variant must be \"paulista\" or \"mineiro\"")
 		}
 		numPlayers := sanitizeNumPlayers(intVal(body, "numPlayers", 2))
-		name := strVal(body, "name", "Voce")
-		names, cpus := offlinePlayers(name, numPlayers)
+		name := strVal(body, "name", "") // empty -> localized default in offlinePlayers
+		names, cpus := offlinePlayers(name, numPlayers, bs.rt.Locale())
 		if err := dispatchIntent(bs.rt, appcore.IntentNewOfflineGame, appcore.NewOfflineGamePayload{
 			PlayerNames: names,
 			CPUFlags:    cpus,
@@ -409,7 +409,22 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 	}
 }
 
-func offlineCPUName(seat int) string {
+// offlineCPUName names a CPU seat in the session locale, so the chat
+// author reads naturally ("CPU-partner" in English, "CPU-amiga" in
+// Portuguese) alongside the already-localized CPU chat lines.
+func offlineCPUName(seat int, locale string) string {
+	if strings.HasPrefix(strings.ToLower(locale), "en") {
+		switch seat {
+		case 1:
+			return "CPU-opp-1"
+		case 2:
+			return "CPU-partner"
+		case 3:
+			return "CPU-opp-2"
+		default:
+			return "CPU-" + strconv.Itoa(seat+1)
+		}
+	}
 	switch seat {
 	case 1:
 		return "CPU-adv-1"
@@ -422,18 +437,22 @@ func offlineCPUName(seat int) string {
 	}
 }
 
-func offlinePlayers(name string, numPlayers int) ([]string, []bool) {
+func offlinePlayers(name string, numPlayers int, locale string) ([]string, []bool) {
 	names := make([]string, numPlayers)
 	cpus := make([]bool, numPlayers)
 	for i := 0; i < numPlayers; i++ {
 		if i == 0 {
 			names[i] = strings.TrimSpace(name)
 			if names[i] == "" {
-				names[i] = "Voce"
+				if strings.HasPrefix(strings.ToLower(locale), "en") {
+					names[i] = "You"
+				} else {
+					names[i] = "Voce"
+				}
 			}
 			continue
 		}
-		names[i] = offlineCPUName(i)
+		names[i] = offlineCPUName(i, locale)
 		cpus[i] = true
 	}
 	return names, cpus

@@ -3,6 +3,7 @@ package appcore
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"truco-tui/internal/netp2p"
@@ -480,5 +481,23 @@ func TestRuntimeOfflinePartnerQA(t *testing.T) {
 	}
 	if !foundReply {
 		t.Fatalf("expected EventChat reply from Parceiro-CPU after partner claim")
+	}
+}
+
+func TestRecordIntentRedactsInviteKey(t *testing.T) {
+	rt := NewRuntime()
+	defer func() { _ = rt.Close() }()
+	rt.mu.Lock()
+	rt.recordIntentLocked(AppIntent{Kind: "join_session", Payload: json.RawMessage(`{"key":"segredo-123","name":"Ana"}`)})
+	rt.mu.Unlock()
+	log := rt.SnapshotBundle().Diagnostics.EventLog
+	if len(log) != 1 {
+		t.Fatalf("event log len = %d, want 1", len(log))
+	}
+	if strings.Contains(log[0], "segredo-123") {
+		t.Fatalf("invite key leaked into event log: %s", log[0])
+	}
+	if !strings.Contains(log[0], `"key":"***"`) || !strings.Contains(log[0], `"name":"Ana"`) {
+		t.Fatalf("unexpected redacted log entry: %s", log[0])
 	}
 }

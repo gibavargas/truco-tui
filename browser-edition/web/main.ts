@@ -3195,6 +3195,13 @@ function localizeLogLine(line: string): string {
     return t("game_log_mao_ferro", threshold, threshold);
   }
 
+  // Forma longa antes da curta: o regex curto também casa com a linha
+  // completa do core e a truncaria ("...para o time 1! Aceite...").
+  const maoSpecialLong = line.match(/^Mão de (10|11) para o time (\d+)! Aceite para jogar valendo (\d+) pontos ou corra \(adversário ganha (\d+) ponto\(s\)\)\.$/);
+  if (maoSpecialLong) {
+    return t("game_log_mao_special_long", maoSpecialLong[1], maoSpecialLong[2], maoSpecialLong[3], maoSpecialLong[4]);
+  }
+
   const maoSpecial = line.match(/^Mão de (10|11)(?: para (.+)| para o time (\d+)!.*)\.?$/);
   if (maoSpecial) {
     return t("game_log_mao_special", maoSpecial[1], maoSpecial[2] || t("game_trick_team", maoSpecial[3]));
@@ -3203,6 +3210,43 @@ function localizeLogLine(line: string): string {
   const handWin = line.match(/^(.+) venceu a mão \(\+(\d+)\)\.$/);
   if (handWin) {
     return t("game_log_hand_win", handWin[1], handWin[2]);
+  }
+
+  // Remaining core log lines (internal/truco/game.go) shown in the ticker
+  // and the activity/chat drawer during CPU games.
+  const entropy = line.match(/^Entropia: ChaCha8\+HKDF-SHA256 \((.+)\)\.$/);
+  if (entropy) {
+    return t("game_log_entropy", entropy[1]);
+  }
+
+  const trickWinAlt = line.match(/^Vaza (\d+): (.+) venceu\.$/);
+  if (trickWinAlt) {
+    return t("game_log_trick_win", trickWinAlt[2], trickWinAlt[1]);
+  }
+
+  const trickTieAlt = line.match(/^Vaza (\d+) empatou\.$/);
+  if (trickTieAlt) {
+    return t("game_log_trick_tie", trickTieAlt[1]);
+  }
+
+  const handTied = line.match(/^Mão encerrada empatada \(3 vazas empatadas\)\. Ninguém pontua\. Placar: (\d+) x (\d+)\.$/);
+  if (handTied) {
+    return t("game_log_hand_tied", handTied[1], handTied[2]);
+  }
+
+  const handPoints = line.match(/^Mão encerrada: time (\d+) ganhou (\d+) ponto\(s\)\. Placar: (\d+) x (\d+)\.$/);
+  if (handPoints) {
+    return t("game_log_hand_points", handPoints[1], handPoints[2], handPoints[3], handPoints[4]);
+  }
+
+  const matchWin = line.match(/^Partida encerrada: time (\d+) venceu!$/);
+  if (matchWin) {
+    return t("game_log_match_win", matchWin[1]);
+  }
+
+  const autoLoss = line.match(/^(.+) pediu truco com 11 pontos! Derrota automática — time (\d+) venceu a partida!$/);
+  if (autoLoss) {
+    return t("game_log_auto_loss", autoLoss[1], autoLoss[2]);
   }
 
   return line;
@@ -4025,7 +4069,13 @@ function seatPositions(match: MatchSnapshot): Map<number, string> {
 }
 
 function readLocale(raw: string | null): LocaleCode {
-  return raw === "en-US" ? "en-US" : "pt-BR";
+  if (raw === "en-US" || raw === "pt-BR") {
+    return raw;
+  }
+  // First visit (no stored preference): follow the browser language so
+  // players from outside Brazil get English UI and CPU chat right away.
+  const browserLang = (navigator.language || "").toLowerCase();
+  return browserLang.startsWith("pt") ? "pt-BR" : "en-US";
 }
 
 function requireBundle(): SnapshotBundle {

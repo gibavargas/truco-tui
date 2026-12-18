@@ -228,6 +228,14 @@ func (r *Runtime) currentVariantLocked(match *truco.Snapshot, lobby *LobbySnapsh
 	return r.variant.Normalize()
 }
 
+// Locale returns the session locale ("pt-BR" or "en-US") so hosts can
+// localize generated names (e.g. CPU seats) the same way chat is localized.
+func (r *Runtime) Locale() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.activeLocale()
+}
+
 func (r *Runtime) activeLocale() string {
 	if r.locale == "" {
 		return LocalePTBR
@@ -274,11 +282,61 @@ func (r *Runtime) snapshotBundleLocked() SnapshotBundle {
 func (r *Runtime) recordIntentLocked(intent AppIntent) {
 	raw := intent.Kind
 	if len(intent.Payload) > 0 {
-		raw += ":" + string(intent.Payload)
+		raw += ":" + string(redactIntentPayload(intent.Payload))
 	}
 	r.eventLog = append(r.eventLog, raw)
 	if len(r.eventLog) > 256 {
 		r.eventLog = r.eventLog[len(r.eventLog)-256:]
+	}
+}
+
+// redactIntentPayload mascara segredos (ex.: a chave de convite do
+// join_session) antes de o payload entrar no event_log, que vai no
+// bundle.diagnostics entregue ao browser. Payload não-JSON é omitido
+// por segurança se contiver um campo "key" aparente.
+func redactIntentPayload(payload json.RawMessage) json.RawMessage {
+	var decoded any
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		if strings.Contains(string(payload), `"key"`) {
+			return json.RawMessage(`{"redacted":true}`)
+		}
+		return payload
+	}
+	if !redactValue(decoded) {
+		return payload
+	}
+	out, err := json.Marshal(decoded)
+	if err != nil {
+		return json.RawMessage(`{"redacted":true}`)
+	}
+	return out
+}
+
+func redactValue(v any) bool {
+	switch node := v.(type) {
+	case map[string]any:
+		changed := false
+		for k, child := range node {
+			if k == "key" || k == "invite_key" || k == "inviteKey" {
+				node[k] = "***"
+				changed = true
+				continue
+			}
+			if redactValue(child) {
+				changed = true
+			}
+		}
+		return changed
+	case []any:
+		changed := false
+		for _, child := range node {
+			if redactValue(child) {
+				changed = true
+			}
+		}
+		return changed
+	default:
+		return false
 	}
 }
 
