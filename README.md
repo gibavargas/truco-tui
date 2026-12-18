@@ -9,7 +9,7 @@ Monorepo for a Truco Paulista + Truco Mineiro implementation centered on a share
 The repository contains:
 
 - A terminal client built with Bubble Tea and Lip Gloss.
-- A browser client backed by a Go HTTP API.
+- A browser client with Go HTTP API online sessions and a Go/WASM offline solo engine.
 - A Wails desktop app (`desktop/wails`), the supported desktop direction for Windows and Linux.
 - Native desktop shells for macOS (supported) plus deprecated Linux GTK and Windows WinUI clients.
 - A C++ CPU strategy engine (`native/ai-engine`) linked into the Go runtime through CGO.

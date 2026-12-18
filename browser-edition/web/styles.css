@@ -1270,6 +1270,7 @@ button:disabled {
   align-items: center;
   gap: 0.5rem;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .topbar-mode-pill {
@@ -1307,7 +1308,11 @@ button:disabled {
   background: rgba(229, 184, 92, 0.13);
   border: 1px solid rgba(229, 184, 92, 0.35);
   color: var(--ink);
-  white-space: nowrap;
+  /* The mineiro line (fixed manilhas) is far longer than the paulista one:
+     wrap inside the left column instead of running under the scoreboard. */
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
 }
 
 .trump-divider {

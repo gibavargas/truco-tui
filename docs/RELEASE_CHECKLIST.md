@@ -30,7 +30,7 @@ Use this checklist before cutting a release or sharing build artifacts outside l
 ## Output Review
 
 - Confirm TUI and GUI artifact names follow `docs/BINARY_NAMING.md`
-- Confirm `browser-edition/dist` contains only the static web bundle plus the compiled `truco-api` binary
+- Confirm `browser-edition/dist` contains the static web bundle, `assets/truco.wasm`, matching `assets/wasm_exec.js`, plus the compiled `truco-api` binary
 - Confirm generated build output is not being treated as source-of-truth
 - Confirm browser and native adapters still consume the runtime contract from `docs/PARITY.md`
 - Confirm the WinUI bundle contains `truco-core-ffi.dll` plus `libgcc_s_seh-1.dll`, `libstdc++-6.dll`, and `libwinpthread-1.dll`
@@ -38,8 +38,8 @@ Use this checklist before cutting a release or sharing build artifacts outside l
 
 ## Smoke Tests
 
-- Offline 2-player match starts and reaches live gameplay
-- Offline 4-player match starts and reaches live gameplay
+- Offline 2-player match starts and reaches live gameplay with the API unavailable (WASM path)
+- Offline 4-player match starts and reaches live gameplay with the API unavailable (WASM path)
 - Offline mineiro match (browser and TUI) shows fixed manilhas, no vira, stake 2, and the 4-6-10-12 ladder
 - Mineiro host table: guest sees the variant in the lobby and is dragged to the table on start
 - Browser public queue pairs a 1x1 and a 2x2 table per variant and starts automatically; leaving and the 90s soft-timeout fallbacks work
