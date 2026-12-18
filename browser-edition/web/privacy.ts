@@ -83,7 +83,7 @@ function privacyPt(): string {
     horário de início e contagem de sessões expiradas), sem conteúdo de chat.
     O servidor web que entrega o site mantém logs técnicos de acesso (data e
     hora, endereço pedido, status, referer e navegador), rotacionados a cada
-    dia e guardados por até 14 dias; pelo túnel da Cloudflare eles não
+    dia e guardados por até 15 dias; pelo túnel da Cloudflare eles não
     registram o seu IP.
     Não vendemos nem compartilhamos dados com anunciantes. O compartilhamento se
     limita à infraestrutura necessária para o jogo funcionar (Cloudflare/hospedagem
@@ -187,7 +187,7 @@ function privacyEn(): string {
     only minimal technical operation logs (for example, start time and expired-session
     counts), with no chat content. The web server that delivers the site keeps
     technical access logs (date and time, requested address, status, referer
-    and browser), rotated daily and kept for up to 14 days; through the
+    and browser), rotated daily and kept for up to 15 days; through the
     Cloudflare tunnel they do not record your IP. We do not sell or share data
     with advertisers.
     Sharing is limited to the infrastructure needed for the game to run

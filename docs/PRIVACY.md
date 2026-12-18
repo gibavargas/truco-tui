@@ -64,7 +64,7 @@ sessão/mesa existe e são apagados ao fechar ou expirar. O servidor mantém
 apenas registros técnicos mínimos de operação, sem conteúdo de chat. O
 servidor web que entrega o site mantém logs técnicos de acesso (data e
 hora, endereço pedido, status, referer e navegador), rotacionados a cada
-dia e guardados por até 14 dias; pelo túnel da Cloudflare eles não
+dia e guardados por até 15 dias; pelo túnel da Cloudflare eles não
 registram o seu IP. Não
 vendemos nem compartilhamos dados com anunciantes; o compartilhamento se
 limita à infraestrutura necessária (Cloudflare/hospedagem e serviços de
@@ -149,7 +149,7 @@ and is deleted when it closes or expires. The server keeps only minimal
 technical operation logs, with no chat content. The web server that
 delivers the site keeps technical access logs (date and time, requested
 address, status, referer and browser), rotated daily and kept for up to
-14 days; through the Cloudflare tunnel they do not record your IP. We do
+15 days; through the Cloudflare tunnel they do not record your IP. We do
 not sell or share data
 with advertisers; sharing is limited to the infrastructure needed to run the
 game (Cloudflare/hosting and the randomness services mentioned).

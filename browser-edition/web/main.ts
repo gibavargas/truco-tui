@@ -220,7 +220,7 @@ const state: AppState = {
   tutorialOpen: window.location.hash === "#how-to-play" || window.location.hash === "#como-jogar",
   tutorialLang: readLocale(localStorage.getItem(LOCALE_KEY)),
   privacyOpen: window.location.hash === "#privacidade" || window.location.hash === "#privacy",
-  privacyLang: readLocale(localStorage.getItem(LOCALE_KEY)),
+  privacyLang: window.location.hash === "#privacy" ? "en-US" : window.location.hash === "#privacidade" ? "pt-BR" : readLocale(localStorage.getItem(LOCALE_KEY)),
   matchStartedSeen: false,
   queue: null,
   onlineTab: initialInviteFromUrl ? "join" : "public",
@@ -1807,8 +1807,8 @@ function renderView(): string {
       });
     case "privacy":
       return renderPrivacy(state.privacyLang, {
-        title: t("privacy_title"),
-        back: t("tutorial_back"),
+        title: translate(state.privacyLang, "privacy_title"),
+        back: translate(state.privacyLang, "tutorial_back"),
       });
     case "lobby":
     case "starting":

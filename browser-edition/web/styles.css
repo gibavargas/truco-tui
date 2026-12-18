@@ -4304,7 +4304,7 @@ button:disabled {
 }
 
 /* Tutorial page */
-.app-shell-tutorial {
+.app-shell-tutorial, .app-shell-privacy {
   width: min(880px, 100%);
   align-content: start;
 }
