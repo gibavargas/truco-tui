@@ -3,6 +3,7 @@ import { mkdir, cp, readFile, writeFile, rename } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
 import * as esbuild from "esbuild";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -12,6 +13,17 @@ const outdir = process.env.TRUCO_BROWSER_OUTDIR || path.join(browserEditionDir, 
 
 await mkdir(outdir, { recursive: true });
 await mkdir(path.join(outdir, "assets"), { recursive: true });
+
+// The solo engine is the same Go rules/CPU package used by the server. Build
+// it for js/wasm so solo matches remain playable when the API is unreachable.
+const wasmPath = path.join(outdir, "assets", "truco.wasm");
+execFileSync("go", ["build", "-o", wasmPath, "./cmd/truco-wasm"], {
+  cwd: rootDir,
+  env: { ...process.env, GOOS: "js", GOARCH: "wasm", CGO_ENABLED: "0" },
+  stdio: "inherit",
+});
+const goRoot = execFileSync("go", ["env", "GOROOT"], { encoding: "utf8" }).trim();
+await cp(path.join(goRoot, "lib", "wasm", "wasm_exec.js"), path.join(outdir, "assets", "wasm_exec.js"));
 
 await esbuild.build({
   entryPoints: [path.join(browserEditionDir, "web", "main.ts")],
