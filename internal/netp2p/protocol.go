@@ -201,8 +201,12 @@ type Message struct {
 	Assigned        int          `json:"assigned"`
 	NumPlayers      int          `json:"num_players,omitempty"`
 	Started         bool         `json:"started,omitempty"`
-	InviteKey       string       `json:"invite_key,omitempty"`
-	Error           string       `json:"error,omitempty"`
+	// Variant é aditivo/opcional ("paulista"/"mineiro"); ausência = paulista.
+	// Vai em join_ok, lobby_update e game_start para o convidado conhecer a
+	// variante já no lobby; na partida a fonte autoritativa é o snapshot.
+	Variant   string `json:"variant,omitempty"`
+	InviteKey string `json:"invite_key,omitempty"`
+	Error     string `json:"error,omitempty"`
 
 	// Campos de ação de partida (cliente -> host).
 	Action        string `json:"action,omitempty"` // play|truco|accept|refuse

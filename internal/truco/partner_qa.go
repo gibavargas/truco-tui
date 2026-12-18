@@ -367,14 +367,20 @@ func GenerateCPUQuestion(g *Game, humanID int, locale string) (string, string, b
 	}
 
 	team := g.TeamOfPlayer(cpuID)
-	strong, medium := countStrongCards(cards, snap.CurrentHand.Manilha)
-	hq := evaluateHand(cards, snap.CurrentHand.Manilha)
+	strong, medium := countStrongCards(cards, snap.Variant.Normalize(), snap.CurrentHand.Manilha)
+	hq := evaluateHand(cards, snap.Variant.Normalize(), snap.CurrentHand.Manilha)
 	isEN := strings.HasPrefix(strings.ToLower(locale), "en")
 
 	var question string
 	switch {
 	case snap.CurrentHand.MaoDeOnzePending && snap.CurrentHand.MaoDeOnzeTeam == team:
-		if isEN {
+		if snap.Variant.Normalize().IsMineiro() {
+			if isEN {
+				question = "Hand of 10! Got anything strong there, or should we fold?"
+			} else {
+				question = "Mão de 10! Tem algo forte aí, parceiro, ou melhor correr?"
+			}
+		} else if isEN {
 			question = "Hand of 11! Got anything strong there, or should we fold?"
 		} else {
 			question = "Mão de 11! Tem algo forte aí, parceiro, ou melhor correr?"
@@ -443,14 +449,17 @@ func HandlePartnerChat(g *Game, humanID int, text string, locale string) (replyA
 
 	if snap.CurrentHand.IsMaoDeFerro {
 		if isEN {
+			if snap.Variant.Normalize().IsMineiro() {
+				return cpuName, "Iron Hand (10x10), partner — we're playing blind!", true
+			}
 			return cpuName, "Iron Hand (11x11), partner — we're playing blind!", true
 		}
 		return cpuName, "Mão de Ferro, parceiro — tá tudo no escuro!", true
 	}
 
 	cards := g.HandCards(cpuID)
-	strong, medium := countStrongCards(cards, snap.CurrentHand.Manilha)
-	hq := evaluateHand(cards, snap.CurrentHand.Manilha)
+	strong, medium := countStrongCards(cards, snap.Variant.Normalize(), snap.CurrentHand.Manilha)
+	hq := evaluateHand(cards, snap.Variant.Normalize(), snap.CurrentHand.Manilha)
 
 	// 1. Usuário informou força da mão ou intenção tática (inclusive em mensagens mistas como "Tenho zap! Truco?")
 	if parsed.Strength != PartnerStrengthUnknown || parsed.Intent != PartnerIntentNone {
