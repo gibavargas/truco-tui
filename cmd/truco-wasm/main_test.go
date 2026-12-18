@@ -14,7 +14,7 @@ import (
 // Keeps the browser-local solo engine on the same seat names as the server
 // (browser-edition/cmd/httpapi.offlinePlayers, test of the same name there).
 func TestOfflinePlayersUseFriendlyAndOpponentCPUNames(t *testing.T) {
-	names2, cpus2 := offlinePlayers("Joao", 2)
+	names2, cpus2 := offlinePlayers("Joao", 2, "pt-BR")
 	want2 := []string{"Joao", "CPU-adv-1"}
 	if len(names2) != len(want2) || len(cpus2) != len(want2) {
 		t.Fatalf("2p len mismatch: names=%v cpus=%v", names2, cpus2)
@@ -25,7 +25,7 @@ func TestOfflinePlayersUseFriendlyAndOpponentCPUNames(t *testing.T) {
 		}
 	}
 
-	names4, cpus4 := offlinePlayers("  Joao  ", 4)
+	names4, cpus4 := offlinePlayers("  Joao  ", 4, "pt-BR")
 	want4 := []string{"Joao", "CPU-adv-1", "CPU-amiga", "CPU-adv-2"}
 	if len(names4) != len(want4) || len(cpus4) != len(want4) {
 		t.Fatalf("4p len mismatch: names=%v cpus=%v", names4, cpus4)
@@ -39,10 +39,74 @@ func TestOfflinePlayersUseFriendlyAndOpponentCPUNames(t *testing.T) {
 		t.Fatalf("4p cpu flags = %v, want [false true true true]", cpus4)
 	}
 
-	blank, _ := offlinePlayers("", 2)
+	blank, _ := offlinePlayers("", 2, "pt-BR")
 	if got := blank[0]; got != "Voce" {
 		t.Fatalf("empty name fallback = %q, want Voce", got)
 	}
+}
+
+// Mirrors httpapi.TestOfflinePlayersLocalizedNames: seat names follow the
+// session locale (the CPU seat is the chat author).
+func TestOfflinePlayersLocalizedNames(t *testing.T) {
+	namesEN, _ := offlinePlayers("", 4, "en-US")
+	wantEN := []string{"You", "CPU-opp-1", "CPU-partner", "CPU-opp-2"}
+	for i, want := range wantEN {
+		if namesEN[i] != want {
+			t.Errorf("en-US seat %d = %q, want %q", i, namesEN[i], want)
+		}
+	}
+	namesPT, _ := offlinePlayers("", 4, "pt-BR")
+	wantPT := []string{"Voce", "CPU-adv-1", "CPU-amiga", "CPU-adv-2"}
+	for i, want := range wantPT {
+		if namesPT[i] != want {
+			t.Errorf("pt-BR seat %d = %q, want %q", i, namesPT[i], want)
+		}
+	}
+}
+
+// The bridge must apply the locale the page set with setLocale to the seat
+// names of a solo match started afterwards (default pt-BR after init).
+func TestStartGameUsesSessionLocaleForSeatNames(t *testing.T) {
+	defer closeGame(js.Undefined(), nil)
+	names := func(res map[string]any) []string {
+		out := []string{}
+		for _, p := range dig(t, res, "bundle", "match", "Players").([]any) {
+			out = append(out, dig(t, map[string]any{"p": p}, "p", "Name").(string))
+		}
+		return out
+	}
+
+	initGame(js.Undefined(), nil)
+	started := dispatchJSON(t, "startGame", `{"name":"","numPlayers":4}`)
+	if got, want := names(started), []string{"Voce", "CPU-adv-1", "CPU-amiga", "CPU-adv-2"}; !namesEq(got, want) {
+		t.Fatalf("default locale names = %v, want %v", got, want)
+	}
+
+	if got := dispatchJSON(t, "setLocale", `{"locale":"en-US"}`); got["ok"] != true {
+		t.Fatalf("setLocale(en-US) failed: %v", got["error"])
+	}
+	started = dispatchJSON(t, "startGame", `{"name":"","numPlayers":4}`)
+	if got, want := names(started), []string{"You", "CPU-opp-1", "CPU-partner", "CPU-opp-2"}; !namesEq(got, want) {
+		t.Fatalf("en-US names = %v, want %v", got, want)
+	}
+	started = dispatchJSON(t, "startGame", `{"name":"Joao","numPlayers":2}`)
+	if got, want := names(started), []string{"Joao", "CPU-opp-1"}; !namesEq(got, want) {
+		t.Fatalf("en-US 2p names = %v, want %v", got, want)
+	}
+
+	if got := dispatchJSON(t, "setLocale", `{"locale":"pt-BR"}`); got["ok"] != true {
+		t.Fatalf("setLocale(pt-BR) failed: %v", got["error"])
+	}
+	started = dispatchJSON(t, "startGame", `{"name":"","numPlayers":2}`)
+	if got, want := names(started), []string{"Voce", "CPU-adv-1"}; !namesEq(got, want) {
+		t.Fatalf("pt-BR names after switching back = %v, want %v", got, want)
+	}
+}
+
+func namesEq(a, b []string) bool {
+	ja, _ := json.Marshal(a)
+	jb, _ := json.Marshal(b)
+	return string(ja) == string(jb)
 }
 
 // dispatchJSON drives the bridge the way the page does and decodes the JSON
