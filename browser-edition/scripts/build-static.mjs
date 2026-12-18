@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { mkdir, cp, readFile, writeFile, rename } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -46,10 +46,15 @@ const cssName = `app.${cssHash}.css`;
 await rename(path.join(outdir, "assets", "app.js"), path.join(outdir, "assets", jsName));
 await rename(path.join(outdir, "assets", "app.css"), path.join(outdir, "assets", cssName));
 
-// Inject hashed filenames into index.html
+// Inject hashed filenames and real bundle sizes into index.html. The boot
+// skeleton uses the byte counts to show honest download progress.
+const jsBytes = statSync(path.join(outdir, "assets", jsName)).size;
+const cssBytes = statSync(path.join(outdir, "assets", cssName)).size;
 let html = await readFile(path.join(browserEditionDir, "web", "index.html"), "utf8");
 html = html.replace("assets/app.css", `assets/${cssName}`);
 html = html.replace("assets/app.js", `assets/${jsName}`);
+html = html.replace("__TRUCO_JS_BYTES__", String(jsBytes));
+html = html.replace("__TRUCO_CSS_BYTES__", String(cssBytes));
 await writeFile(path.join(outdir, "index.html"), html, "utf8");
 
 const publicDir = path.join(browserEditionDir, "public");
@@ -57,4 +62,5 @@ await cp(publicDir, outdir, { recursive: true });
 
 console.log(`Browser frontend bundled to ${path.relative(rootDir, outdir)}`);
 console.log(`  CSS: ${cssName}`);
-console.log(`  JS:  ${jsName}`);
+console.log(`  JS:  ${jsName} (${jsBytes} bytes)`);
+console.log(`  CSS bytes: ${cssBytes}`);

@@ -26,10 +26,123 @@
     <link rel="icon" type="image/png" sizes="512x512" href="/favicon.png">
     <link rel="icon" href="/favicon.ico" sizes="any">
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+    <!-- Critical CSS for the boot skeleton only: it must paint before the
+         bundle arrives, so it cannot live in app.css. Keep it tiny. -->
+    <style>
+      html,body{margin:0;min-height:100dvh;background:#06130e;color:#f7f1e3;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+      .boot-shell{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:1rem;box-sizing:border-box}
+      .boot-card{width:min(26rem,100%);background:rgba(9,26,19,.92);border:1px solid rgba(235,206,152,.18);border-radius:24px;padding:1.5rem;box-sizing:border-box}
+      .boot-title{font-family:Georgia,serif;font-size:1.5rem;margin:0 0 .25rem}
+      .boot-stage{color:#c8bca6;margin:0 0 1rem}
+      .boot-track{height:.65rem;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden}
+      .boot-fill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#9c6f23,#e5b85c,#ffd97d);transition:width .35s ease}
+      .boot-meta{display:flex;justify-content:space-between;gap:1rem;color:#938875;font-size:.85rem;margin-top:.6rem}
+      .boot-percent{color:#ffd97d;font-weight:700}
+      .boot-retry{margin-top:1rem;border:0;border-radius:13px;padding:.8rem 1.2rem;background:#e5b85c;color:#23140b;font-weight:800;cursor:pointer}
+      .boot-error{color:#f47c63}
+    </style>
     <link rel="stylesheet" href="/assets/app.css">
     <script type="module" src="/assets/app.js"></script>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <!-- Boot skeleton: replaced by main.ts once the bundle runs. The bar
+           only moves when a bundle file actually finishes downloading
+           (PerformanceResourceTiming), never on a timer. -->
+      <main class="boot-shell" id="boot-skeleton">
+        <section class="boot-card" aria-label="Truco Paulista">
+          <h1 class="boot-title">Truco Paulista</h1>
+          <p class="boot-stage" id="boot-stage" aria-live="polite">Baixando o jogo…</p>
+          <div class="boot-track">
+            <div class="boot-fill" id="boot-fill" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Baixando o jogo…"></div>
+          </div>
+          <div class="boot-meta">
+            <span id="boot-detail"></span>
+            <span class="boot-percent" id="boot-percent">0%</span>
+          </div>
+          <div id="boot-action"></div>
+        </section>
+      </main>
+    </div>
+    <script>
+      (function () {
+        // Real bundle sizes, injected by scripts/build-static.mjs.
+        var JS_BYTES = Number("__TRUCO_JS_BYTES__") || 0;
+        var CSS_BYTES = Number("__TRUCO_CSS_BYTES__") || 0;
+        var TOTAL = JS_BYTES + CSS_BYTES;
+        // The download stage owns 50 of the 100 overall points (see
+        // web/boot-progress.ts BOOT_STAGE_WEIGHTS).
+        var DOWNLOAD_WEIGHT = 50;
+        var en = false;
+        try { en = localStorage.getItem("truco-browser-locale") === "en-US"; } catch (e) {}
+        var text = en
+          ? { stage: "Downloading the game…", of: "of", downloaded: "downloaded", slow: "This is taking a while — check your connection.", failed: "Could not download the game. Check your connection.", retry: "Try again" }
+          : { stage: "Baixando o jogo…", of: "de", downloaded: "baixados", slow: "Está demorando — confira sua conexão.", failed: "Não consegui baixar o jogo. Confira sua conexão.", retry: "Tentar de novo" };
+        var stageEl = document.getElementById("boot-stage");
+        var fillEl = document.getElementById("boot-fill");
+        var detailEl = document.getElementById("boot-detail");
+        var percentEl = document.getElementById("boot-percent");
+        var actionEl = document.getElementById("boot-action");
+        if (!stageEl || !fillEl) return;
+        stageEl.textContent = text.stage;
+        fillEl.setAttribute("aria-label", text.stage);
+
+        function kb(bytes) { return Math.max(1, Math.round(bytes / 1024)) + " KB"; }
+        var arrived = { js: 0, css: 0 };
+        function render() {
+          if (!document.getElementById("boot-skeleton")) return;
+          var got = arrived.js + arrived.css;
+          var fraction = TOTAL > 0 ? Math.min(1, got / TOTAL) : 0;
+          var percent = Math.floor(fraction * DOWNLOAD_WEIGHT);
+          fillEl.style.width = percent + "%";
+          fillEl.setAttribute("aria-valuenow", String(percent));
+          percentEl.textContent = percent + "%";
+          detailEl.textContent = TOTAL > 0
+            ? kb(got) + " " + text.of + " " + kb(TOTAL) + " " + text.downloaded
+            : "";
+        }
+        function showRetry(message) {
+          if (!document.getElementById("boot-skeleton") || actionEl.firstChild) return;
+          stageEl.textContent = message;
+          stageEl.className = "boot-stage boot-error";
+          var button = document.createElement("button");
+          button.type = "button";
+          button.className = "boot-retry";
+          button.textContent = text.retry;
+          button.addEventListener("click", function () { window.location.reload(); });
+          actionEl.appendChild(button);
+        }
+        function noteResource(entry) {
+          var name = entry.name || "";
+          // encodedBodySize is the real transferred body size; fall back to
+          // the build-time size when the browser reports 0 (cache/opaque).
+          if (/\/assets\/app(\.[a-f0-9]+)?\.js($|\?)/.test(name)) {
+            arrived.js = entry.encodedBodySize > 0 ? Math.min(entry.encodedBodySize, JS_BYTES || entry.encodedBodySize) : JS_BYTES;
+          } else if (/\/assets\/app(\.[a-f0-9]+)?\.css($|\?)/.test(name)) {
+            arrived.css = entry.encodedBodySize > 0 ? Math.min(entry.encodedBodySize, CSS_BYTES || entry.encodedBodySize) : CSS_BYTES;
+          } else {
+            return;
+          }
+          render();
+        }
+        try {
+          performance.getEntriesByType("resource").forEach(noteResource);
+          var observer = new PerformanceObserver(function (list) {
+            list.getEntries().forEach(noteResource);
+          });
+          observer.observe({ type: "resource", buffered: true });
+        } catch (e) { /* older browser: bar completes when main.ts runs */ }
+        window.addEventListener("error", function (event) {
+          var target = event.target;
+          if (target && (target.tagName === "SCRIPT" || target.tagName === "LINK")) {
+            showRetry(text.failed);
+          }
+        }, true);
+        // Not progress, just honesty: if the bundle still has not booted
+        // after 25s, say so and offer a retry instead of spinning silently.
+        window.setTimeout(function () { showRetry(text.slow); }, 25000);
+        render();
+      })();
+    </script>
   </body>
 </html>
