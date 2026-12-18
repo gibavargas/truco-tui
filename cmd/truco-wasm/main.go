@@ -43,10 +43,11 @@ type wasmBundle struct {
 		ProtocolVersion int `json:"protocol_version"`
 		SnapshotSchema  int `json:"snapshot_schema_version"`
 	} `json:"versions"`
-	Mode   string          `json:"mode"`
-	Locale string          `json:"locale"`
-	Match  *truco.Snapshot `json:"match,omitempty"`
-	UI     struct {
+	Mode    string          `json:"mode"`
+	Locale  string          `json:"locale"`
+	Variant string          `json:"variant,omitempty"`
+	Match   *truco.Snapshot `json:"match,omitempty"`
+	UI      struct {
 		Actions actionSnapshot `json:"actions"`
 	} `json:"ui"`
 	Connection struct {
@@ -74,6 +75,17 @@ var locale = "pt-BR"
 var nextEvent int64
 var events []wasmEvent
 
+// variant is the rules variant chosen by the last startGame, like
+// appcore.Runtime.variant: the running match decides what the bundle
+// reports, and this is the fallback before/after one exists.
+var variant = truco.VariantPaulista
+
+// errInvalidVariant marks a startGame payload whose "variant" is not a rule
+// set the engine knows. dispatch reports it with the same error code the
+// server uses (browser-edition/cmd/httpapi startGame), instead of the
+// generic game_action_failed.
+var errInvalidVariant = errors.New("invalid_variant")
+
 func main() {
 	js.Global().Set("trucoWasmInit", js.FuncOf(initGame))
 	js.Global().Set("trucoWasmDispatch", js.FuncOf(dispatch))
@@ -86,6 +98,7 @@ func main() {
 func initGame(js.Value, []js.Value) any {
 	game = nil
 	locale = "pt-BR"
+	variant = truco.VariantPaulista
 	events = nil
 	nextEvent = 0
 	return encode(okResult())
@@ -131,13 +144,18 @@ func dispatch(_ js.Value, args []js.Value) any {
 		err = sendChat(payload)
 	case "closeSession", "reset":
 		game = nil
+		variant = truco.VariantPaulista
 		emit("session_closed", nil)
 		return encode(wasmResult{OK: true, SessionClosed: true})
 	default:
 		err = fmt.Errorf("unsupported local action: %s", action)
 	}
 	if err != nil {
-		return encode(failResult(err.Error(), "game_action_failed"))
+		code := "game_action_failed"
+		if errors.Is(err, errInvalidVariant) {
+			code = "invalid_variant"
+		}
+		return encode(failResult(err.Error(), code))
 	}
 	return encode(okResult())
 }
@@ -146,24 +164,66 @@ func snapshot(js.Value, []js.Value) any { return encode(okResult()) }
 
 func closeGame(js.Value, []js.Value) any {
 	game = nil
+	variant = truco.VariantPaulista
 	events = nil
 	return encode(wasmResult{OK: true, SessionClosed: true})
 }
 
+// startGame mirrors the server path for a solo match: the browser sends the
+// same payload to both (browser-edition/cmd/httpapi startGame →
+// appcore.NewOfflineGamePayload.Variant → truco.NewGameWithVariant). Since
+// the browser's solo startGame always goes through this bridge, a variant
+// ignored here would play paulista under a mineiro table.
 func startGame(payload map[string]any) error {
 	name, _ := payload["name"].(string)
 	n := intValue(payload, "numPlayers", 2)
 	if n != 4 {
 		n = 2
 	}
-	names, cpus := offlinePlayers(name, n)
-	var err error
-	game, err = truco.NewGame(names, cpus)
-	if err == nil {
-		emit("session_ready", map[string]any{"mode": "offline_match"})
-		emit("match_updated", nil)
+	v, err := parseVariant(payload)
+	if err != nil {
+		// Like the server: a bad variant fails before anything is torn
+		// down, so a match already in progress survives the request.
+		return err
 	}
-	return err
+	names, cpus := offlinePlayers(name, n)
+	game, err = truco.NewGameWithVariant(names, cpus, v)
+	if err != nil {
+		return err
+	}
+	variant = game.Variant().Normalize()
+	emit("session_ready", map[string]any{"mode": "offline_match"})
+	emit("match_updated", nil)
+	return nil
+}
+
+// parseVariant reads the optional "variant" field exactly like the server
+// (httpapi.variantVal + truco.ParseVariant): absent or null means paulista,
+// a non-string or unknown value is a client error (invalid_variant).
+func parseVariant(payload map[string]any) (truco.Variant, error) {
+	raw, present := payload["variant"]
+	if !present || raw == nil {
+		return truco.VariantPaulista, nil
+	}
+	text, isString := raw.(string)
+	if !isString {
+		return "", fmt.Errorf("%w: variant must be %q or %q", errInvalidVariant, truco.VariantPaulista, truco.VariantMineiro)
+	}
+	v, err := truco.ParseVariant(strings.TrimSpace(text))
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", errInvalidVariant, err)
+	}
+	return v, nil
+}
+
+// currentVariant mirrors appcore.Runtime.currentVariantLocked for the solo
+// session: a running match decides; otherwise the last startGame choice
+// (paulista when nothing was started or after a close).
+func currentVariant() truco.Variant {
+	if game != nil {
+		return game.Variant().Normalize()
+	}
+	return variant.Normalize()
 }
 
 // offlinePlayers mirrors browser-edition/cmd/httpapi.offlinePlayers so a solo
@@ -305,6 +365,7 @@ func bundle() wasmBundle {
 	out.Versions.SnapshotSchema = 2
 	out.Mode = "idle"
 	out.Locale = locale
+	out.Variant = string(currentVariant())
 	out.Connection.Status = "idle"
 	if game != nil {
 		snap := game.Snapshot(0)

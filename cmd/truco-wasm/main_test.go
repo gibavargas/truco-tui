@@ -2,7 +2,14 @@
 
 package main
 
-import "testing"
+import (
+	"encoding/json"
+	"errors"
+	"syscall/js"
+	"testing"
+
+	"truco-tui/internal/truco"
+)
 
 // Keeps the browser-local solo engine on the same seat names as the server
 // (browser-edition/cmd/httpapi.offlinePlayers, test of the same name there).
@@ -35,5 +42,127 @@ func TestOfflinePlayersUseFriendlyAndOpponentCPUNames(t *testing.T) {
 	blank, _ := offlinePlayers("", 2)
 	if got := blank[0]; got != "Voce" {
 		t.Fatalf("empty name fallback = %q, want Voce", got)
+	}
+}
+
+// dispatchJSON drives the bridge the way the page does and decodes the JSON
+// the browser would receive, so the test sees exactly the contract the
+// client reads (bundle.variant, bundle.match, error_code).
+func dispatchJSON(t *testing.T, action, payloadJSON string) map[string]any {
+	t.Helper()
+	raw, ok := dispatch(js.Undefined(), []js.Value{js.ValueOf(action), js.ValueOf(payloadJSON)}).(string)
+	if !ok {
+		t.Fatalf("dispatch(%s) did not return a JSON string", action)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("dispatch(%s) returned invalid JSON %q: %v", action, raw, err)
+	}
+	return out
+}
+
+func dig(t *testing.T, node map[string]any, path ...string) any {
+	t.Helper()
+	var cur any = node
+	for _, key := range path {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			t.Fatalf("path %v: %q is not an object (%T)", path, key, cur)
+		}
+		cur = m[key]
+	}
+	return cur
+}
+
+// The browser's solo startGame always goes through this bridge, so the
+// Paulista/Mineiro selector only works offline if the variant reaches the
+// engine here exactly as on the server (httpapi startGame →
+// appcore.NewOfflineGamePayload.Variant → truco.NewGameWithVariant).
+func TestStartGameAppliesVariant(t *testing.T) {
+	defer closeGame(js.Undefined(), nil)
+
+	initGame(js.Undefined(), nil)
+	if got := bundle().Variant; got != string(truco.VariantPaulista) {
+		t.Fatalf("idle bundle variant = %q, want paulista", got)
+	}
+
+	// Mineiro: fixed manilhas, no vira, hand worth 2 — on the bundle and
+	// inside the match snapshot (the table UI follows match.Variant).
+	started := dispatchJSON(t, "startGame", `{"name":"Joao","numPlayers":2,"variant":"mineiro"}`)
+	if started["ok"] != true {
+		t.Fatalf("startGame(mineiro) failed: %v", started["error"])
+	}
+	if got := dig(t, started, "bundle", "variant"); got != "mineiro" {
+		t.Fatalf("bundle.variant = %v, want mineiro", got)
+	}
+	if got := dig(t, started, "bundle", "match", "Variant"); got != "mineiro" {
+		t.Fatalf("match.Variant = %v, want mineiro", got)
+	}
+	if got := dig(t, started, "bundle", "match", "CurrentHand", "Stake"); got != float64(2) {
+		t.Fatalf("mineiro CurrentHand.Stake = %v, want 2", got)
+	}
+	if got := dig(t, started, "bundle", "match", "CurrentHand", "Vira", "Rank"); got != "" {
+		t.Fatalf("mineiro Vira.Rank = %v, want empty (no vira)", got)
+	}
+	if got := dispatchJSON(t, "snapshot", ""); dig(t, got, "bundle", "variant") != "mineiro" {
+		t.Fatalf("snapshot after mineiro start: bundle.variant = %v, want mineiro", dig(t, got, "bundle", "variant"))
+	}
+
+	// Paulista stays the default when the field is absent, empty or null.
+	for _, payload := range []string{
+		`{"name":"Joao","numPlayers":4}`,
+		`{"name":"Joao","numPlayers":4,"variant":""}`,
+		`{"name":"Joao","numPlayers":4,"variant":null}`,
+		`{"name":"Joao","numPlayers":4,"variant":"Paulista"}`,
+	} {
+		got := dispatchJSON(t, "startGame", payload)
+		if got["ok"] != true {
+			t.Fatalf("startGame(%s) failed: %v", payload, got["error"])
+		}
+		if v := dig(t, got, "bundle", "variant"); v != "paulista" {
+			t.Fatalf("startGame(%s): bundle.variant = %v, want paulista", payload, v)
+		}
+		if v := dig(t, got, "bundle", "match", "Variant"); v != "paulista" {
+			t.Fatalf("startGame(%s): match.Variant = %v, want paulista", payload, v)
+		}
+		if s := dig(t, got, "bundle", "match", "CurrentHand", "Stake"); s != float64(1) {
+			t.Fatalf("startGame(%s): CurrentHand.Stake = %v, want 1", payload, s)
+		}
+		if r := dig(t, got, "bundle", "match", "CurrentHand", "Vira", "Rank"); r == "" {
+			t.Fatalf("startGame(%s): Vira.Rank is empty, want the turned-up vira", payload)
+		}
+	}
+
+	// The server trims and lower-cases before validating.
+	if got := dispatchJSON(t, "startGame", `{"name":"Joao","numPlayers":2,"variant":" Mineiro "}`); dig(t, got, "bundle", "match", "Variant") != "mineiro" {
+		t.Fatalf(`startGame(" Mineiro "): match.Variant = %v, want mineiro`, dig(t, got, "bundle", "match", "Variant"))
+	}
+
+	// Unknown or non-string variants fail with the server's error code and
+	// leave the match in progress untouched.
+	before := game
+	for _, payload := range []string{`{"variant":"carioca"}`, `{"variant":3}`} {
+		got := dispatchJSON(t, "startGame", payload)
+		if got["ok"] != false {
+			t.Fatalf("startGame(%s) = ok, want failure", payload)
+		}
+		if code := got["error_code"]; code != "invalid_variant" {
+			t.Fatalf("startGame(%s): error_code = %v, want invalid_variant", payload, code)
+		}
+	}
+	if game == nil || game != before {
+		t.Fatalf("a rejected variant replaced the running match")
+	}
+	_, err := parseVariant(map[string]any{"variant": "carioca"})
+	if !errors.Is(err, errInvalidVariant) {
+		t.Fatalf("parseVariant(carioca) error = %v, want one wrapping errInvalidVariant", err)
+	}
+
+	// Closing the session goes back to paulista, like the server's reset.
+	if got := dispatchJSON(t, "closeSession", ""); got["sessionClosed"] != true {
+		t.Fatalf("closeSession: sessionClosed = %v, want true", got["sessionClosed"])
+	}
+	if got := bundle().Variant; got != string(truco.VariantPaulista) {
+		t.Fatalf("bundle variant after closeSession = %q, want paulista", got)
 	}
 }
