@@ -26,6 +26,7 @@ type Runtime struct {
 	host       *netp2p.HostSession
 	client     *netp2p.ClientSession
 	game       *truco.Game
+	variant    truco.Variant
 	localSeat  int
 	inviteKey  string
 	seedLo     uint64
@@ -215,6 +216,26 @@ func (r *Runtime) Close() error {
 	return nil
 }
 
+// currentVariantLocked resolve a variante exposta no bundle: a da partida
+// em andamento manda; sem partida, a da sessão/lobby; padrão paulista.
+func (r *Runtime) currentVariantLocked(match *truco.Snapshot, lobby *LobbySnapshot) truco.Variant {
+	if match != nil {
+		return match.Variant.Normalize()
+	}
+	if lobby != nil && lobby.Variant != "" {
+		return truco.Variant(lobby.Variant).Normalize()
+	}
+	return r.variant.Normalize()
+}
+
+// Locale returns the session locale ("pt-BR" or "en-US") so hosts can
+// localize generated names (e.g. CPU seats) the same way chat is localized.
+func (r *Runtime) Locale() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.activeLocale()
+}
+
 func (r *Runtime) activeLocale() string {
 	if r.locale == "" {
 		return LocalePTBR
@@ -237,6 +258,7 @@ func (r *Runtime) snapshotBundleLocked() SnapshotBundle {
 		Versions: r.Versions(),
 		Mode:     r.mode,
 		Locale:   r.activeLocale(),
+		Variant:  string(r.currentVariantLocked(match, lobby)),
 		Match:    match,
 		Lobby:    lobby,
 		UI:       r.uiStateLocked(match, lobby),
@@ -260,11 +282,61 @@ func (r *Runtime) snapshotBundleLocked() SnapshotBundle {
 func (r *Runtime) recordIntentLocked(intent AppIntent) {
 	raw := intent.Kind
 	if len(intent.Payload) > 0 {
-		raw += ":" + string(intent.Payload)
+		raw += ":" + string(redactIntentPayload(intent.Payload))
 	}
 	r.eventLog = append(r.eventLog, raw)
 	if len(r.eventLog) > 256 {
 		r.eventLog = r.eventLog[len(r.eventLog)-256:]
+	}
+}
+
+// redactIntentPayload mascara segredos (ex.: a chave de convite do
+// join_session) antes de o payload entrar no event_log, que vai no
+// bundle.diagnostics entregue ao browser. Payload não-JSON é omitido
+// por segurança se contiver um campo "key" aparente.
+func redactIntentPayload(payload json.RawMessage) json.RawMessage {
+	var decoded any
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		if strings.Contains(string(payload), `"key"`) {
+			return json.RawMessage(`{"redacted":true}`)
+		}
+		return payload
+	}
+	if !redactValue(decoded) {
+		return payload
+	}
+	out, err := json.Marshal(decoded)
+	if err != nil {
+		return json.RawMessage(`{"redacted":true}`)
+	}
+	return out
+}
+
+func redactValue(v any) bool {
+	switch node := v.(type) {
+	case map[string]any:
+		changed := false
+		for k, child := range node {
+			if k == "key" || k == "invite_key" || k == "inviteKey" {
+				node[k] = "***"
+				changed = true
+				continue
+			}
+			if redactValue(child) {
+				changed = true
+			}
+		}
+		return changed
+	case []any:
+		changed := false
+		for _, child := range node {
+			if redactValue(child) {
+				changed = true
+			}
+		}
+		return changed
+	default:
+		return false
 	}
 }
 
@@ -314,6 +386,7 @@ func (r *Runtime) detachSessionLocked() (*netp2p.HostSession, *netp2p.ClientSess
 	r.host = nil
 	r.client = nil
 	r.game = nil
+	r.variant = truco.VariantPaulista
 	r.match = nil
 	r.lobby = nil
 	r.network = nil
@@ -333,23 +406,25 @@ func (r *Runtime) teardownSessionLocked() {
 }
 
 func (r *Runtime) startOfflineLocked(payload NewOfflineGamePayload) error {
+	variant, err := truco.ParseVariant(payload.Variant)
+	if err != nil {
+		return r.failLocked("invalid_variant", err)
+	}
 	r.teardownSessionLocked()
 	r.clearErrorLocked()
 
-	var (
-		game *truco.Game
-		err  error
-	)
+	var game *truco.Game
 	if payload.SeedLo != 0 || payload.SeedHi != 0 {
 		r.seedLo, r.seedHi, r.useSeed = payload.SeedLo, payload.SeedHi, true
-		game, err = truco.NewGameWithSeed(payload.PlayerNames, payload.CPUFlags, payload.SeedLo, payload.SeedHi)
+		game, err = truco.NewGameWithSeedAndVariant(payload.PlayerNames, payload.CPUFlags, variant, payload.SeedLo, payload.SeedHi)
 	} else {
 		r.seedLo, r.seedHi, r.useSeed = 0, 0, false
-		game, err = truco.NewGame(payload.PlayerNames, payload.CPUFlags)
+		game, err = truco.NewGameWithVariant(payload.PlayerNames, payload.CPUFlags, variant)
 	}
 	if err != nil {
 		return r.failLocked("create_offline_failed", err)
 	}
+	r.variant = variant
 	r.game = game
 	r.mode = ModeOfflineMatch
 	r.localSeat = 0
@@ -386,14 +461,20 @@ func (r *Runtime) newHandLocked() error {
 }
 
 func (r *Runtime) createHostLocked(payload CreateHostPayload) error {
+	variant, err := truco.ParseVariant(payload.Variant)
+	if err != nil {
+		return r.failLocked("invalid_variant", err)
+	}
 	r.teardownSessionLocked()
 	r.clearErrorLocked()
+	r.variant = variant
 	if payload.BindAddr == "" {
 		payload.BindAddr = "0.0.0.0:0"
 	}
 	coordinatorURL := firstNonEmpty(payload.CoordinatorURL, r.config.CoordinatorURL)
 	tailnetControlURL := firstNonEmpty(payload.TailnetControlURL, r.config.TailnetControlURL)
 	host, key, err := netp2p.NewHostSessionWithConfig(payload.BindAddr, payload.HostName, payload.NumPlayers, netp2p.HostConfig{
+		Variant:               string(variant),
 		RelayURL:              payload.RelayURL,
 		TransportMode:         payload.TransportMode,
 		TailnetCoordinatorURL: coordinatorURL,
@@ -421,7 +502,7 @@ func (r *Runtime) startHostedMatchLocked() error {
 	if err := r.host.StartGame(); err != nil {
 		return r.failLocked("start_hosted_match_failed", err)
 	}
-	game, err := truco.NewGame(r.host.Slots(), make([]bool, len(r.host.Slots())))
+	game, err := truco.NewGameWithVariant(r.host.Slots(), make([]bool, len(r.host.Slots())), r.variant)
 	if err != nil {
 		return r.failLocked("create_host_game_failed", err)
 	}
@@ -669,6 +750,7 @@ func (r *Runtime) updateHostLobbyLocked() {
 		}
 	}
 	r.lobby = &LobbySnapshot{
+		Variant:        string(r.variant.Normalize()),
 		InviteKey:      r.inviteKey,
 		Slots:          slots,
 		AssignedSeat:   0,
@@ -688,10 +770,22 @@ func (r *Runtime) updateClientLobbyLocked() {
 		return
 	}
 	role := ""
+	variant := string(r.variant.Normalize())
+	if r.client != nil {
+		// Variante anunciada pelo host já no lobby (join_ok/lobby_update).
+		variant = string(r.client.Variant())
+	}
 	if r.lobby != nil {
 		role = r.lobby.Role
+		if r.client == nil && r.lobby.Variant != "" {
+			variant = r.lobby.Variant
+		}
+	}
+	if r.match != nil {
+		variant = string(r.match.Variant.Normalize())
 	}
 	r.lobby = &LobbySnapshot{
+		Variant:        variant,
 		Slots:          r.client.Slots(),
 		AssignedSeat:   r.client.AssignedSeat(),
 		NumPlayers:     len(r.client.Slots()),
@@ -911,10 +1005,22 @@ func (r *Runtime) runClientLoop(gen uint64, client *netp2p.ClientSession) {
 					r.mu.Unlock()
 					return
 				}
+				// Primeiro estado da partida: o convidado sai do lobby para a
+				// mesa sem precisar de ação própria. Além do snapshot
+				// (mode=client_match, lobby.started=true, match presente),
+				// emite match_started — o mesmo evento que o host recebe —
+				// para clientes que chaveiam a transição de tela por evento.
+				enteredMatch := r.mode != ModeClientMatch
 				r.mode = ModeClientMatch
 				r.localSeat = client.AssignedSeat()
 				r.setMatchLocked(state)
 				r.updateClientLobbyLocked()
+				if enteredMatch {
+					r.queueEventLocked(EventMatchStarted, map[string]any{
+						"mode":    r.mode,
+						"variant": string(state.Variant.Normalize()),
+					})
+				}
 				r.mu.Unlock()
 			}
 		}
@@ -1042,6 +1148,7 @@ func (r *Runtime) handleClientFailover(gen uint64, client *netp2p.ClientSession)
 				TableHostSeat:         0,
 			},
 			netp2p.HostConfig{
+				Variant:               string(game.Variant()),
 				HandoffPort:           fs.HandoffPort,
 				AdvertiseHost:         hostAddr,
 				RelayURL:              inv.RelayURL,
@@ -1077,6 +1184,7 @@ func (r *Runtime) handleClientFailover(gen uint64, client *netp2p.ClientSession)
 		r.client = nil
 		r.host = host
 		r.game = game
+		r.variant = game.Variant()
 		r.mode = ModeHostMatch
 		r.localSeat = 0
 		r.inviteKey = ""

@@ -18,8 +18,11 @@ const (
 // HandReveal contém os dados revelados apenas ao término da mão para auditoria
 // pós-quântica (SHA3-512) do baralho distribuído pelo host.
 type HandReveal struct {
-	NonceHex     string       `json:"nonce_hex"`
-	Dealer       int          `json:"dealer"`
+	NonceHex string `json:"nonce_hex"`
+	Dealer   int    `json:"dealer"`
+	// Variant é aditivo: ausência significa paulista (revelações antigas).
+	// No mineiro, Vira/Manilha ficam vazios (manilhas fixas, sem vira).
+	Variant      Variant      `json:"variant,omitempty"`
 	Vira         Card         `json:"vira"`
 	Manilha      Rank         `json:"manilha"`
 	InitialHands [][]Card     `json:"initial_hands"`
@@ -35,7 +38,7 @@ type HandAudit struct {
 	Reveal          *HandReveal `json:"reveal,omitempty"`
 }
 
-func newHandAudit(handNumber, dealer int, vira Card, manilha Rank, players []Player) (HandAudit, HandReveal) {
+func newHandAudit(variant Variant, handNumber, dealer int, vira Card, manilha Rank, players []Player) (HandAudit, HandReveal) {
 	nonce := make([]byte, 32)
 	if _, err := cryptorand.Read(nonce); err != nil {
 		// Fallback determinístico em caso extremo de erro do CSPRNG.
@@ -46,13 +49,22 @@ func newHandAudit(handNumber, dealer int, vira Card, manilha Rank, players []Pla
 	for i := range players {
 		hands[i] = append([]Card(nil), players[i].Hand...)
 	}
-	return BuildHandAudit(handNumber, dealer, vira, manilha, hands, nonce)
+	return BuildHandAuditForVariant(variant, handNumber, dealer, vira, manilha, hands, nonce)
 }
 
-// BuildHandAudit calcula os compromissos SHA3-512 da mão completa e de cada assento.
+// BuildHandAudit calcula os compromissos SHA3-512 da mão completa e de cada
+// assento no Truco Paulista.
 func BuildHandAudit(handNumber, dealer int, vira Card, manilha Rank, initialHands [][]Card, nonce []byte) (HandAudit, HandReveal) {
+	return BuildHandAuditForVariant(VariantPaulista, handNumber, dealer, vira, manilha, initialHands, nonce)
+}
+
+// BuildHandAuditForVariant é BuildHandAudit na variante indicada. No
+// mineiro vira/manilha devem vir vazios; a variante entra no compromisso
+// (exceto no paulista, cujo hash histórico é preservado byte a byte).
+func BuildHandAuditForVariant(variant Variant, handNumber, dealer int, vira Card, manilha Rank, initialHands [][]Card, nonce []byte) (HandAudit, HandReveal) {
+	variant = variant.Normalize()
 	nonceHex := hex.EncodeToString(nonce)
-	commitment := computeDeckCommitment(handNumber, dealer, vira, manilha, initialHands, nonce)
+	commitment := computeDeckCommitment(variant, handNumber, dealer, vira, manilha, initialHands, nonce)
 	seatCommits := make([]string, len(initialHands))
 	for seat, hand := range initialHands {
 		seatCommits[seat] = computeSeatCommitment(handNumber, seat, hand, nonce)
@@ -61,6 +73,7 @@ func BuildHandAudit(handNumber, dealer int, vira Card, manilha Rank, initialHand
 	reveal := HandReveal{
 		NonceHex:     nonceHex,
 		Dealer:       dealer,
+		Variant:      variant,
 		Vira:         vira,
 		Manilha:      manilha,
 		InitialHands: handsCopy,
@@ -90,7 +103,12 @@ func VerifyHandAudit(expectedCommitment string, audit HandAudit, playedCards []P
 	if err != nil || len(nonce) < 16 {
 		return errors.New("nonce de auditoria inválido")
 	}
+	variant, err := ParseVariant(string(audit.Reveal.Variant))
+	if err != nil {
+		return err
+	}
 	recomputed := computeDeckCommitment(
+		variant,
 		audit.HandNumber,
 		audit.Reveal.Dealer,
 		audit.Reveal.Vira,
@@ -115,12 +133,19 @@ func VerifyHandAudit(expectedCommitment string, audit HandAudit, playedCards []P
 
 	// Verifica unicidade e validade das cartas distribuídas + vira no baralho de 40 cartas.
 	seen := make(map[Card]bool, 16)
-	if !isValidTrucoCard(audit.Reveal.Vira) {
-		return errors.New("carta vira inválida na revelação")
-	}
-	seen[audit.Reveal.Vira] = true
-	if NextRank(audit.Reveal.Vira.Rank) != audit.Reveal.Manilha {
-		return errors.New("manilha inconsistente com a vira revelada")
+	if variant.IsMineiro() {
+		// Sem vira no mineiro: qualquer vira/manilha revelada é inconsistente.
+		if audit.Reveal.Vira != (Card{}) || audit.Reveal.Manilha != "" {
+			return errors.New("revelação mineira não deve trazer vira/manilha")
+		}
+	} else {
+		if !isValidTrucoCard(audit.Reveal.Vira) {
+			return errors.New("carta vira inválida na revelação")
+		}
+		seen[audit.Reveal.Vira] = true
+		if NextRank(audit.Reveal.Vira.Rank) != audit.Reveal.Manilha {
+			return errors.New("manilha inconsistente com a vira revelada")
+		}
 	}
 	seatRemaining := make([]map[Card]int, len(audit.Reveal.InitialHands))
 	for seat, hand := range audit.Reveal.InitialHands {
@@ -156,13 +181,17 @@ func VerifyHandAudit(expectedCommitment string, audit HandAudit, playedCards []P
 	return nil
 }
 
-func computeDeckCommitment(handNumber, dealer int, vira Card, manilha Rank, hands [][]Card, nonce []byte) string {
+func computeDeckCommitment(variant Variant, handNumber, dealer int, vira Card, manilha Rank, hands [][]Card, nonce []byte) string {
 	h := sha3.New512()
 	_, _ = h.Write([]byte(pqHandCommitDomain))
 	var hdr [16]byte
 	binary.BigEndian.PutUint64(hdr[0:8], uint64(handNumber))
 	binary.BigEndian.PutUint64(hdr[8:16], uint64(dealer))
 	_, _ = h.Write(hdr[:])
+	if variant.Normalize().IsMineiro() {
+		// Domain separation da variante sem alterar o hash paulista histórico.
+		writeStringHash(h, string(VariantMineiro))
+	}
 	writeCardHash(h, vira)
 	writeStringHash(h, string(manilha))
 	var nSeats [4]byte

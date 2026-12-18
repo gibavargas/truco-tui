@@ -5,6 +5,9 @@ native/ai-engine/libtruco_ai.so
 # Go build artifacts
 httpapi
 truco-api
+# ...but not the httpapi source package (matchmaking.go etc.)
+!browser-edition/cmd/httpapi/
+!browser-edition/cmd/httpapi/*.go
 
 # Binaries / native build output
 bin/
