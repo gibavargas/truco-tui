@@ -1,10 +1,11 @@
 # Browser Edition
 
-The browser client is now a TypeScript single-page app backed by the local Go HTTP API. The API delegates game and online session behavior to `internal/appcore`, so browser behavior stays aligned with the TUI and native clients while the packaged build runs without PHP.
+The browser client is a TypeScript single-page app. Online sessions use the Go HTTP API; solo matches run through the same shared Go rules/CPU engine compiled to WebAssembly, so they remain playable when the API is unavailable. The API delegates online session behavior to `internal/appcore`, keeping browser behavior aligned with the TUI and native clients.
 
 ## Structure
 
-- `cmd/httpapi`: local API server used by the browser frontend
+- `cmd/httpapi`: local API server used by online browser sessions
+- `cmd/truco-wasm`: js/wasm bridge for offline solo rules, CPU turns, and snapshots
 - `web/`: editable TypeScript and CSS frontend source
 - `public/`: static icons copied into the packaged app
 - `dist/`: packaged output produced by the browser build script
@@ -53,9 +54,11 @@ make browser
 This script:
 
 - compiles the Go API into `browser-edition/dist/truco-api`
+- compiles `cmd/truco-wasm` into `browser-edition/dist/assets/truco.wasm`
+- copies Go's matching `wasm_exec.js` runtime into `browser-edition/dist/assets/`
 - bundles the TypeScript frontend into `browser-edition/dist/`
 - copies static icons into `browser-edition/dist/`
-- validates the expected static layout plus the compiled API binary
+- validates the expected static layout plus the compiled API binary and WASM assets
 
 Run the packaged output with:
 

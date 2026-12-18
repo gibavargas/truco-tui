@@ -41,6 +41,8 @@ cat <<'EOF' | sort >"$tmp_expected"
 ./favicon.png
 ./favicon.svg
 ./index.html
+./assets/truco.wasm
+./assets/wasm_exec.js
 EOF
 printf '%s\n' "$css_assets" "$js_assets" >>"$tmp_expected"
 sort -o "$tmp_expected" "$tmp_expected"
@@ -93,6 +95,8 @@ if command -v curl >/dev/null 2>&1 && [[ -x "$api_bin" ]]; then
   curl -fsS "http://127.0.0.1:${port}/favicon.ico" >/dev/null
   curl -fsS "http://127.0.0.1:${port}/${css_assets#./}" >/dev/null
   curl -fsS "http://127.0.0.1:${port}/${js_assets#./}" >/dev/null
+  curl -fsS "http://127.0.0.1:${port}/assets/truco.wasm" >/dev/null
+  curl -fsS "http://127.0.0.1:${port}/assets/wasm_exec.js" >/dev/null
 
   cleanup
   trap 'rm -f "$tmp_expected" "$tmp_actual"' EXIT
