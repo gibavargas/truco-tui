@@ -3061,6 +3061,13 @@ function localizeLogLine(line: string): string {
     return t("game_log_mao_ferro", threshold, threshold);
   }
 
+  // Forma longa antes da curta: o regex curto também casa com a linha
+  // completa do core e a truncaria ("...para o time 1! Aceite...").
+  const maoSpecialLong = line.match(/^Mão de (10|11) para o time (\d+)! Aceite para jogar valendo (\d+) pontos ou corra \(adversário ganha (\d+) ponto\(s\)\)\.$/);
+  if (maoSpecialLong) {
+    return t("game_log_mao_special_long", maoSpecialLong[1], maoSpecialLong[2], maoSpecialLong[3], maoSpecialLong[4]);
+  }
+
   const maoSpecial = line.match(/^Mão de (10|11)(?: para (.+)| para o time (\d+)!.*)\.?$/);
   if (maoSpecial) {
     return t("game_log_mao_special", maoSpecial[1], maoSpecial[2] || t("game_trick_team", maoSpecial[3]));
@@ -3106,11 +3113,6 @@ function localizeLogLine(line: string): string {
   const autoLoss = line.match(/^(.+) pediu truco com 11 pontos! Derrota automática — time (\d+) venceu a partida!$/);
   if (autoLoss) {
     return t("game_log_auto_loss", autoLoss[1], autoLoss[2]);
-  }
-
-  const maoSpecialLong = line.match(/^Mão de (10|11) para o time (\d+)! Aceite para jogar valendo (\d+) pontos ou corra \(adversário ganha (\d+) ponto\(s\)\)\.$/);
-  if (maoSpecialLong) {
-    return t("game_log_mao_special_long", maoSpecialLong[1], maoSpecialLong[2], maoSpecialLong[3], maoSpecialLong[4]);
   }
 
   return line;
