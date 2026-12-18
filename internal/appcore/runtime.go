@@ -228,6 +228,14 @@ func (r *Runtime) currentVariantLocked(match *truco.Snapshot, lobby *LobbySnapsh
 	return r.variant.Normalize()
 }
 
+// Locale returns the session locale ("pt-BR" or "en-US") so hosts can
+// localize generated names (e.g. CPU seats) the same way chat is localized.
+func (r *Runtime) Locale() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.activeLocale()
+}
+
 func (r *Runtime) activeLocale() string {
 	if r.locale == "" {
 		return LocalePTBR

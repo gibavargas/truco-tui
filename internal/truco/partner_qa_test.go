@@ -1,6 +1,9 @@
 package truco
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParsePartnerMessageQuestionsClaimsAndIntents(t *testing.T) {
 	cases := []struct {
@@ -254,5 +257,69 @@ func TestPartnerSignalGuidesTrucoOutcome(t *testing.T) {
 		if act.Kind != "accept" && act.Kind != "raise" {
 			t.Errorf("[%s] expected accept/raise when partner claims Manilha+Truco, got %+v", name, act)
 		}
+	}
+}
+
+// CPU chat must follow the session locale: English lines for en-US,
+// Portuguese unchanged for pt-BR (both variants share the same lines).
+func TestCPUChatFollowsLocale(t *testing.T) {
+	ptMarkers := []string{"parceiro", "Tem algo", "Beleza", "Fechado", "Entendido", "Tranquilo", "Vish", "Bora", "Show"}
+
+	// Single-word markers match whole words ("tô" -> "to" must not hit
+	// English "to"); phrases match as substrings.
+	hasMarker := func(line, marker string) bool {
+		normLine, normMarker := normalizePartnerText(line), normalizePartnerText(marker)
+		if strings.Contains(normMarker, " ") {
+			return strings.Contains(normLine, normMarker)
+		}
+		return containsWord(normLine, normMarker)
+	}
+	assertNoPT := func(t *testing.T, label, line string) {
+		t.Helper()
+		for _, m := range ptMarkers {
+			if hasMarker(line, m) {
+				t.Errorf("%s: English line %q contains Portuguese marker %q", label, line, m)
+			}
+		}
+	}
+
+	for _, variant := range []Variant{VariantPaulista, VariantMineiro} {
+		g, err := NewGameWithVariant([]string{"You", "CPU-opp-1", "CPU-partner", "CPU-opp-2"},
+			[]bool{false, true, true, true}, variant)
+		if err != nil {
+			t.Fatalf("NewGameWithVariant(%s): %v", variant, err)
+		}
+		author, q, ok := GenerateCPUQuestion(g, 0, "en-US")
+		if !ok || author != "CPU-partner" || q == "" {
+			t.Fatalf("%s: expected EN CPU question, got author=%q q=%q ok=%v", variant, author, q, ok)
+		}
+		assertNoPT(t, "question", q)
+
+		for _, msg := range []string{"Got anything?", "I have manilha", "I'm weak", "Play face-down", "Call truco"} {
+			_, reply, replied := HandlePartnerChat(g, 0, msg, "en-US")
+			if !replied || reply == "" {
+				t.Fatalf("%s: expected EN reply to %q", variant, msg)
+			}
+			assertNoPT(t, "reply to "+msg, reply)
+		}
+	}
+
+	// pt-BR stays Portuguese.
+	g, err := NewGame([]string{"Você", "CPU-1", "Parceiro-CPU", "CPU-2"}, []bool{false, true, true, true})
+	if err != nil {
+		t.Fatalf("NewGame: %v", err)
+	}
+	_, q, ok := GenerateCPUQuestion(g, 0, "pt-BR")
+	if !ok || q == "" {
+		t.Fatalf("expected PT CPU question")
+	}
+	found := false
+	for _, m := range ptMarkers {
+		if hasMarker(q, m) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("pt-BR question %q lost its Portuguese wording", q)
 	}
 }
