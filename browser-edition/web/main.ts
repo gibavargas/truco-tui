@@ -321,7 +321,13 @@ root.addEventListener("click", (event) => {
   if (closePrivacy) {
     state.privacyOpen = false;
     if (window.location.hash === "#privacidade" || window.location.hash === "#privacy") {
-      window.history.replaceState({}, "", window.location.pathname + window.location.search);
+      window.history.replaceState(
+        {},
+        "",
+        state.tutorialOpen
+          ? "#how-to-play"
+          : window.location.pathname + window.location.search,
+      );
     }
     render();
     window.scrollTo({ top: 0, left: 0 });
@@ -3521,13 +3527,15 @@ function computeViewSignature(): string {
     state.variant,
     state.tutorialOpen ? 1 : 0,
     state.tutorialLang,
+    state.privacyOpen ? 1 : 0,
+    state.privacyLang,
     state.matchStartedSeen ? 1 : 0,
     currentView(),
     state.agentTab,
     state.agentMode ? 1 : 0,
     state.openAgentPanel ? 1 : 0,
     state.pendingInvite,
-    state.queue
+    state.queue && !state.privacyOpen
       ? `${state.queue.phase};${state.queue.variant};${state.queue.numPlayers};${state.queue.position};${state.queue.waitingCount};${state.queue.waitedSeconds};${state.queue.timedOut ? 1 : 0};${state.queue.error}`
       : "",
   ].join("##");
