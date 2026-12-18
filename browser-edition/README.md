@@ -93,7 +93,9 @@ Notable actions include:
 - `pullOnlineEvents`
 
 An unknown `variant` value is rejected with `invalid_variant`; omitting
-it means paulista, so older clients keep working unchanged.
+it means paulista, so older clients keep working unchanged. The offline solo
+bridge (`cmd/truco-wasm`) reads the same `startGame` fields and reports the
+same errors, so the variant selector works without the API.
 
 ## Variants, Tutorial, and Public Matchmaking
 
