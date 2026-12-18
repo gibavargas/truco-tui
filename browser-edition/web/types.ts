@@ -1,5 +1,8 @@
 export type LocaleCode = "pt-BR" | "en-US";
 
+/** Rule variant: "paulista" (vira/manilha dinâmica) or "mineiro" (manilhas fixas). */
+export type GameVariant = "paulista" | "mineiro";
+
 export interface CoreVersions {
   core_api_version: number;
   protocol_version: number;
@@ -56,6 +59,8 @@ export interface HandState {
 }
 
 export interface MatchSnapshot {
+  /** "paulista" | "mineiro" (capital V, as serialized by the core snapshot). */
+  Variant?: GameVariant;
   Players: Player[];
   NumPlayers: number;
   CurrentHand: HandState;
@@ -80,6 +85,8 @@ export interface MatchSnapshot {
 }
 
 export interface LobbySnapshot {
+  /** Variant announced by the host; guests see it before the match starts. */
+  variant?: GameVariant;
   invite_key?: string;
   slots: string[];
   assigned_seat: number;
@@ -166,6 +173,8 @@ export interface SnapshotBundle {
   versions: CoreVersions;
   mode: string;
   locale: LocaleCode;
+  /** Mirrors the current session/match variant; absent means paulista. */
+  variant?: GameVariant;
   match?: MatchSnapshot;
   lobby?: LobbySnapshot;
   ui: UIStateSnapshot;
@@ -175,6 +184,7 @@ export interface SnapshotBundle {
 
 export interface SessionView {
   mode?: string;
+  variant?: GameVariant;
   inviteKey?: string;
   numPlayers?: number;
   assignedSeat?: number;
@@ -193,6 +203,26 @@ export interface RuntimeEvent {
   payload?: Record<string, unknown>;
 }
 
+/**
+ * Public matchmaking state returned under "queue" by joinPublicQueue,
+ * publicQueueStatus and leavePublicQueue. Counts only — the server never
+ * exposes who else is waiting.
+ */
+export interface PublicQueueSnapshot {
+  status: "waiting" | "matched" | "failed" | "none";
+  variant?: GameVariant;
+  numPlayers?: number;
+  position?: number;
+  waitingCount?: number;
+  waitedSeconds?: number;
+  softTimeoutSeconds?: number;
+  timedOut?: boolean;
+  seat?: number;
+  role?: string;
+  error_code?: string;
+  error?: string;
+}
+
 export interface ApiResult {
   ok: boolean;
   error?: string;
@@ -204,4 +234,5 @@ export interface ApiResult {
   events?: RuntimeEvent[];
   snapshot?: string;
   sessionClosed?: boolean;
+  queue?: PublicQueueSnapshot;
 }

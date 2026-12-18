@@ -46,6 +46,7 @@ func TestContractEnumeratesStableRuntimeSurface(t *testing.T) {
 	}
 	wantLocales := []string{"pt-BR", "en-US"}
 	wantRoles := []string{"auto", "partner", "opponent"}
+	wantVariants := []string{"paulista", "mineiro"}
 
 	if got := SupportedIntentKinds(); !reflect.DeepEqual(got, wantIntents) {
 		t.Fatalf("SupportedIntentKinds = %v, want %v", got, wantIntents)
@@ -61,6 +62,9 @@ func TestContractEnumeratesStableRuntimeSurface(t *testing.T) {
 	}
 	if got := SupportedDesiredRoles(); !reflect.DeepEqual(got, wantRoles) {
 		t.Fatalf("SupportedDesiredRoles = %v, want %v", got, wantRoles)
+	}
+	if got := SupportedVariants(); !reflect.DeepEqual(got, wantVariants) {
+		t.Fatalf("SupportedVariants = %v, want %v", got, wantVariants)
 	}
 }
 

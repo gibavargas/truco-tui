@@ -47,17 +47,17 @@ func (m UIModel) buildStatusLead() string {
 
 	if s.CurrentHand.MaoDeOnzePending {
 		if s.CurrentHand.MaoDeOnzeTeam == localTeam {
-			return m.renderAlert(tr("status_mao_de_onze_respond_format"))
+			return m.renderAlert(m.specialHandRespondLabel())
 		}
-		return m.renderAlert(fmt.Sprintf(tr("status_mao_de_onze_wait_format"), s.CurrentHand.MaoDeOnzeTeam+1))
+		return m.renderAlert(m.specialHandWaitLabel(s.CurrentHand.MaoDeOnzeTeam + 1))
 	}
 
 	if s.PendingRaiseFor == localTeam {
 		raiseTo := s.PendingRaiseTo
 		if raiseTo == 0 {
-			raiseTo = nextStakeUI(s.CurrentHand.Stake)
+			raiseTo = m.nextStake(s.CurrentHand.Stake)
 		}
-		raiseName := raiseLabelUI(raiseTo)
+		raiseName := m.raiseLabel(raiseTo)
 		raiseBy := safePlayerName(s.Players, s.CurrentHand.RaiseRequester)
 		return m.renderAlert(fmt.Sprintf(
 			tr("status_truco_response_owner_format"),
@@ -71,7 +71,7 @@ func (m UIModel) buildStatusLead() string {
 	if s.PendingRaiseFor != -1 {
 		raiseTo := s.PendingRaiseTo
 		if raiseTo == 0 {
-			raiseTo = nextStakeUI(s.CurrentHand.Stake)
+			raiseTo = m.nextStake(s.CurrentHand.Stake)
 		}
 		raiseBy := safePlayerName(s.Players, s.CurrentHand.RaiseRequester)
 		waiting := tr("ui_role_opponent")
@@ -80,7 +80,7 @@ func (m UIModel) buildStatusLead() string {
 		}
 		return m.renderAlert(fmt.Sprintf(
 			tr("status_truco_wait_owner_format"),
-			strings.ToUpper(raiseLabelUI(raiseTo)),
+			strings.ToUpper(m.raiseLabel(raiseTo)),
 			raiseTo,
 			raiseBy,
 			waiting,
@@ -90,7 +90,7 @@ func (m UIModel) buildStatusLead() string {
 	turnName := safePlayerName(s.Players, s.CurrentHand.Turn)
 	turnInfo := fmt.Sprintf(tr("status_turn_format"), turnName)
 	if s.CurrentHand.IsMaoDeFerro {
-		turnInfo = tr("status_mao_de_ferro") + "  │  " + turnInfo
+		turnInfo = m.ferroStatusLabel() + "  │  " + turnInfo
 	}
 
 	provisional := make([]string, 0, len(s.Players))
@@ -124,8 +124,8 @@ func (m UIModel) helpControlHints() []string {
 	if m.mustRespondNow() {
 		parts = append(parts, renderKeyHint("[a]", tr("help_accept_short")))
 		if m.canRaisePendingNow() {
-			nextTo := nextStakeUI(m.pendingRaiseTarget())
-			parts = append(parts, renderKeyHint("[t]", fmt.Sprintf(tr("help_raise_short_format"), strings.ToUpper(raiseLabelUI(nextTo)), nextTo)))
+			nextTo := m.nextStake(m.pendingRaiseTarget())
+			parts = append(parts, renderKeyHint("[t]", fmt.Sprintf(tr("help_raise_short_format"), strings.ToUpper(m.raiseLabel(nextTo)), nextTo)))
 		}
 		parts = append(parts, renderKeyHint("[r]", tr("help_fold_short")))
 	} else if m.canAskOrRaiseNow() {
@@ -162,8 +162,8 @@ func (m UIModel) gameplayActionHints() []string {
 	if m.mustRespondNow() {
 		parts = append(parts, renderKeyHint("[a]", tr("help_accept_short")))
 		if m.canRaisePendingNow() {
-			nextTo := nextStakeUI(m.pendingRaiseTarget())
-			parts = append(parts, renderKeyHint("[t]", fmt.Sprintf(tr("help_raise_short_format"), strings.ToUpper(raiseLabelUI(nextTo)), nextTo)))
+			nextTo := m.nextStake(m.pendingRaiseTarget())
+			parts = append(parts, renderKeyHint("[t]", fmt.Sprintf(tr("help_raise_short_format"), strings.ToUpper(m.raiseLabel(nextTo)), nextTo)))
 		}
 		parts = append(parts, renderKeyHint("[r]", tr("help_fold_short")))
 	} else if m.canAskOrRaiseNow() {
@@ -231,7 +231,7 @@ func (m UIModel) pendingRaiseTarget() int {
 	if m.snapshot.PendingRaiseTo > 0 {
 		return m.snapshot.PendingRaiseTo
 	}
-	return nextStakeUI(m.snapshot.CurrentHand.Stake)
+	return m.nextStake(m.snapshot.CurrentHand.Stake)
 }
 
 func (m UIModel) canRaisePendingNow() bool {
@@ -254,7 +254,7 @@ func (m UIModel) renderTrucoDisputeControls(maxW int) string {
 		return keyHintStyle.Render(clip(tr("overlay_truco_wait_response"), maxW))
 	}
 	pendingTo := m.pendingRaiseTarget()
-	nextTo := nextStakeUI(pendingTo)
+	nextTo := m.nextStake(pendingTo)
 
 	acceptKey := lipgloss.NewStyle().Foreground(lipgloss.Color("78")).Bold(true).Render("[A]")
 	acceptLbl := lipgloss.NewStyle().Foreground(lgWhite).Bold(true).Render(fmt.Sprintf(" %s (%d)", tr("help_accept_short"), pendingTo))
@@ -272,7 +272,7 @@ func (m UIModel) renderTrucoDisputeControls(maxW int) string {
 	if m.canRaisePendingNow() {
 		raiseKey := lipgloss.NewStyle().Foreground(lgYellow).Bold(true).Render("[T]")
 		raiseFull := raiseKey + lipgloss.NewStyle().Foreground(lgWhite).Bold(true).Render(
-			fmt.Sprintf(" %s (%s %d)", tr("help_raise_short"), strings.ToUpper(raiseLabelUI(nextTo)), nextTo),
+			fmt.Sprintf(" %s (%s %d)", tr("help_raise_short"), strings.ToUpper(m.raiseLabel(nextTo)), nextTo),
 		)
 		raiseShort := raiseKey + lipgloss.NewStyle().Foreground(lgWhite).Bold(true).Render(
 			fmt.Sprintf(" %s %d", tr("help_raise_short"), nextTo),
@@ -385,10 +385,10 @@ func (m UIModel) renderRoleLane(width int) string {
 		raiseBy := safePlayerName(m.snapshot.Players, m.snapshot.CurrentHand.RaiseRequester)
 		raiseTo := m.snapshot.PendingRaiseTo
 		if raiseTo == 0 {
-			raiseTo = nextStakeUI(m.snapshot.CurrentHand.Stake)
+			raiseTo = m.nextStake(m.snapshot.CurrentHand.Stake)
 		}
 		extras = append(extras, alertStyle.Render(
-			fmt.Sprintf(tr("role_lane_raise_pending_format"), raiseBy, strings.ToUpper(raiseLabelUI(raiseTo)), raiseTo),
+			fmt.Sprintf(tr("role_lane_raise_pending_format"), raiseBy, strings.ToUpper(m.raiseLabel(raiseTo)), raiseTo),
 		))
 	}
 	if m.isOnline {
@@ -451,50 +451,23 @@ func renderKeyHint(key, label string) string {
 	return keyHintKeyStyle.Render(key) + " " + keyHintStyle.Render(label)
 }
 
+// nextStakeUI is the paulista ladder step, kept for callers/tests that
+// do not have a model. Table rendering uses UIModel.nextStake, which
+// follows the match variant.
 func nextStakeUI(s int) int {
-	switch s {
-	case 1:
-		return 3
-	case 3:
-		return 6
-	case 6:
-		return 9
-	case 9:
-		return 12
-	default:
-		return s
-	}
+	return truco.VariantPaulista.NextStake(s)
 }
 
+// raiseLabelUI is the paulista raise label, kept for callers/tests
+// without a model. Table rendering uses UIModel.raiseLabel.
 func raiseLabelUI(stake int) string {
-	switch stake {
-	case 3:
-		return tr("truco_call_truco")
-	case 6:
-		return tr("truco_call_six")
-	case 9:
-		return tr("truco_call_nine")
-	case 12:
-		return tr("truco_call_twelve")
-	default:
-		return fmt.Sprintf("%d", stake)
-	}
+	return raiseLabelForVariant(truco.VariantPaulista, stake)
 }
 
+// stakeLadderLabel is the paulista ladder label, kept for callers/tests
+// without a model. Table rendering uses UIModel.stakeLadderLabelFor.
 func stakeLadderLabel(current, pending int) string {
-	steps := []int{1, 3, 6, 9, 12}
-	parts := make([]string, 0, len(steps))
-	for _, step := range steps {
-		switch {
-		case pending == step:
-			parts = append(parts, fmt.Sprintf("{%d}", step))
-		case current == step:
-			parts = append(parts, fmt.Sprintf("[%d]", step))
-		default:
-			parts = append(parts, fmt.Sprintf("%d", step))
-		}
-	}
-	return strings.Join(parts, ">")
+	return stakeLadderLabelForVariant(truco.VariantPaulista, current, pending)
 }
 
 func joinSegmentsWithinWidth(width int, segments ...string) string {

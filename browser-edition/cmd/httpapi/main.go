@@ -168,10 +168,13 @@ func (s *sessionStore) delete(id string) bool {
 
 type apiServer struct {
 	store *sessionStore
+	queue *publicQueue
 }
 
 func newAPIServer() *apiServer {
-	return &apiServer{store: newSessionStore()}
+	srv := &apiServer{store: newSessionStore(), queue: newPublicQueue()}
+	srv.queue.createTable = srv.createPublicTable
+	return srv
 }
 
 func (srv *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -221,11 +224,11 @@ func (srv *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body = map[string]interface{}{}
 	}
 
-	status, result := srv.dispatch(action, sessionID, body)
+	status, result := srv.dispatch(action, sessionID, clientIP(r), body)
 	writeJSON(w, status, result)
 }
 
-func (srv *apiServer) dispatch(action, sessionID string, body map[string]interface{}) (int, map[string]interface{}) {
+func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]interface{}) (int, map[string]interface{}) {
 	if action == "createSession" {
 		id := srv.store.create()
 		if id == "" {
@@ -248,13 +251,30 @@ func (srv *apiServer) dispatch(action, sessionID string, body map[string]interfa
 		}
 		return http.StatusOK, runtimeResult(bs.rt, true)
 
+	case "joinPublicQueue":
+		return srv.joinPublicQueue(sessionID, ip, body)
+
+	case "publicQueueStatus":
+		return srv.publicQueueStatus(sessionID)
+
+	case "leavePublicQueue":
+		return srv.leavePublicQueue(sessionID)
+
 	case "startGame":
+		// Starting anything else leaves the public queue for real, so no
+		// ghost entry can be paired afterwards.
+		srv.queue.forget(sessionID)
+		variant, ok := variantVal(body)
+		if !ok {
+			return http.StatusBadRequest, errResult("invalid_variant", "variant must be \"paulista\" or \"mineiro\"")
+		}
 		numPlayers := sanitizeNumPlayers(intVal(body, "numPlayers", 2))
 		name := strVal(body, "name", "Voce")
 		names, cpus := offlinePlayers(name, numPlayers)
 		if err := dispatchIntent(bs.rt, appcore.IntentNewOfflineGame, appcore.NewOfflineGamePayload{
 			PlayerNames: names,
 			CPUFlags:    cpus,
+			Variant:     variant,
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "start_game_failed", err)
 		}
@@ -298,20 +318,28 @@ func (srv *apiServer) dispatch(action, sessionID string, body map[string]interfa
 		return http.StatusOK, runtimeResult(bs.rt, false)
 
 	case "reset":
+		srv.queue.forget(sessionID)
 		if err := dispatchIntent(bs.rt, appcore.IntentCloseSession, nil); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "close_session_failed", err)
 		}
 		return http.StatusOK, runtimeResult(bs.rt, true)
 
 	case "leaveSession", "closeSession":
+		srv.queue.forget(sessionID)
 		if !srv.store.delete(sessionID) {
 			return http.StatusNotFound, errResult("session_not_found", "session not found")
 		}
 		return http.StatusOK, map[string]interface{}{"ok": true, "sessionClosed": true}
 
 	case "startOnlineHost":
+		srv.queue.forget(sessionID)
+		variant, ok := variantVal(body)
+		if !ok {
+			return http.StatusBadRequest, errResult("invalid_variant", "variant must be \"paulista\" or \"mineiro\"")
+		}
 		if err := dispatchIntent(bs.rt, appcore.IntentCreateHostSession, appcore.CreateHostPayload{
 			HostName:          strings.TrimSpace(strVal(body, "name", "Host")),
+			Variant:           variant,
 			NumPlayers:        sanitizeNumPlayers(intVal(body, "numPlayers", 2)),
 			RelayURL:          strings.TrimSpace(strVal(body, "relay_url", "")),
 			TransportMode:     strings.TrimSpace(strVal(body, "transport_mode", "")),
@@ -323,6 +351,7 @@ func (srv *apiServer) dispatch(action, sessionID string, body map[string]interfa
 		return http.StatusOK, runtimeResult(bs.rt, true)
 
 	case "joinOnline":
+		srv.queue.forget(sessionID)
 		if err := dispatchIntent(bs.rt, appcore.IntentJoinSession, appcore.JoinSessionPayload{
 			Key:         strings.TrimSpace(strVal(body, "key", "")),
 			PlayerName:  strings.TrimSpace(strVal(body, "name", "Player")),
@@ -429,6 +458,7 @@ func runtimeResult(rt *appcore.Runtime, includeEvents bool) map[string]interface
 		"ok":      true,
 		"bundle":  normalizedBundle,
 		"mode":    bundle.Mode,
+		"variant": bundle.Variant,
 		"session": sessionFromBundle(bundle),
 	}
 	if matchSnapshot, ok := normalizedBundle["match"]; ok && matchSnapshot != nil {
@@ -456,6 +486,7 @@ func sessionFromBundle(bundle appcore.SnapshotBundle) map[string]interface{} {
 	}
 	return map[string]interface{}{
 		"mode":         mode,
+		"variant":      bundle.Lobby.Variant,
 		"inviteKey":    bundle.Lobby.InviteKey,
 		"numPlayers":   bundle.Lobby.NumPlayers,
 		"assignedSeat": bundle.Lobby.AssignedSeat,
@@ -525,6 +556,7 @@ func runtimeErrResult(rt *appcore.Runtime, fallbackCode string, err error) map[s
 	out := errResult(code, message)
 	out["bundle"] = normalizedBundle
 	out["mode"] = bundle.Mode
+	out["variant"] = bundle.Variant
 	out["session"] = sessionFromBundle(bundle)
 	return out
 }
@@ -610,6 +642,22 @@ func strVal(body map[string]interface{}, key, fallback string) string {
 		}
 	}
 	return fallback
+}
+
+// variantVal reads the optional "variant" field ("paulista" default when
+// absent, "mineiro" for Truco Mineiro). A present non-string value is a
+// client error; unknown strings are passed through so the core rejects
+// them with its invalid_variant error.
+func variantVal(body map[string]interface{}) (string, bool) {
+	raw, present := body["variant"]
+	if !present || raw == nil {
+		return "", true
+	}
+	variant, isString := raw.(string)
+	if !isString {
+		return "", false
+	}
+	return strings.TrimSpace(variant), true
 }
 
 func intVal(body map[string]interface{}, key string, fallback int) int {
