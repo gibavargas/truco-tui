@@ -9,6 +9,7 @@ import {
   type BootStageId,
 } from "./boot-progress";
 import { renderTutorial } from "./tutorial";
+import { renderPrivacy } from "./privacy";
 import {
   formatWaited,
   nextQueueUIState,
@@ -60,7 +61,7 @@ declare global {
 }
 
 /** "starting" = host started, match snapshot still in flight (see variant.ts). */
-type DisplayView = ViewName | "tutorial" | "queue";
+type DisplayView = ViewName | "tutorial" | "privacy" | "queue";
 
 interface TrickRevealState {
   seq: number;
@@ -124,6 +125,8 @@ interface AppState {
   variant: GameVariant;
   tutorialOpen: boolean;
   tutorialLang: LocaleCode;
+  privacyOpen: boolean;
+  privacyLang: LocaleCode;
   /** A match_started event arrived before the match snapshot did. */
   matchStartedSeen: boolean;
   /** Public matchmaking waiting-screen state; null outside that flow. */
@@ -216,6 +219,8 @@ const state: AppState = {
   variant: initialAgentParams.variant || normalizeVariant(localStorage.getItem(VARIANT_KEY)),
   tutorialOpen: window.location.hash === "#how-to-play" || window.location.hash === "#como-jogar",
   tutorialLang: readLocale(localStorage.getItem(LOCALE_KEY)),
+  privacyOpen: window.location.hash === "#privacidade" || window.location.hash === "#privacy",
+  privacyLang: readLocale(localStorage.getItem(LOCALE_KEY)),
   matchStartedSeen: false,
   queue: null,
   onlineTab: initialInviteFromUrl ? "join" : "public",
@@ -298,6 +303,34 @@ root.addEventListener("click", (event) => {
   const tutorialLangBtn = target.closest<HTMLElement>("[data-tutorial-lang]");
   if (tutorialLangBtn) {
     state.tutorialLang = tutorialLangBtn.dataset.tutorialLang === "en-US" ? "en-US" : "pt-BR";
+    render();
+    return;
+  }
+
+  const openPrivacy = target.closest<HTMLElement>("[data-open-privacy]");
+  if (openPrivacy) {
+    state.privacyOpen = true;
+    state.privacyLang = state.locale;
+    window.history.replaceState({}, "", state.locale === "en-US" ? "#privacy" : "#privacidade");
+    render();
+    window.scrollTo({ top: 0, left: 0 });
+    return;
+  }
+
+  const closePrivacy = target.closest<HTMLElement>("[data-close-privacy]");
+  if (closePrivacy) {
+    state.privacyOpen = false;
+    if (window.location.hash === "#privacidade" || window.location.hash === "#privacy") {
+      window.history.replaceState({}, "", window.location.pathname + window.location.search);
+    }
+    render();
+    window.scrollTo({ top: 0, left: 0 });
+    return;
+  }
+
+  const privacyLangBtn = target.closest<HTMLElement>("[data-privacy-lang]");
+  if (privacyLangBtn) {
+    state.privacyLang = privacyLangBtn.dataset.privacyLang === "en-US" ? "en-US" : "pt-BR";
     render();
     return;
   }
@@ -841,6 +874,7 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
     }
     if (action === "startGame" || action === "startOnlineHost" || action === "joinOnline" || action === "startOnlineMatch" || action === "joinPublicQueue") {
       state.tutorialOpen = false;
+      state.privacyOpen = false;
     }
 
     viewChanged = currentView() !== viewBeforeSubmit;
@@ -1286,6 +1320,7 @@ function updateStateFromResult(result: ApiResult): void {
     state.matchStartedSeen = nextMatchStartedSeen(state.matchStartedSeen, state.bundle, freshEventKinds);
     if (state.bundle.match) {
       state.tutorialOpen = false;
+      state.privacyOpen = false;
     }
   }
 
@@ -1486,6 +1521,9 @@ function scheduleFxRefresh(): void {
 
 function currentView(): DisplayView {
   const view = resolveView(state.bundle, state.matchStartedSeen);
+  if (state.privacyOpen && view !== "game") {
+    return "privacy";
+  }
   if (state.tutorialOpen && view !== "game") {
     return "tutorial";
   }
@@ -1661,7 +1699,7 @@ function renderAppContent(): string {
       </section>`
     : "";
   const heroVariant = screenVariant();
-  const chrome = view === "game" || view === "tutorial" ? "" : `
+  const chrome = view === "game" || view === "tutorial" || view === "privacy" ? "" : `
         <header class="hero-card">
           <div class="hero-brand-wrap">
             <div class="hero-emblem" aria-hidden="true">
@@ -1690,11 +1728,16 @@ function renderAppContent(): string {
           </form>
         </header>`;
 
+  const footer = view === "game" || view === "privacy" ? "" : `
+      <footer class="app-footer">
+        <button type="button" class="app-footer-link" data-open-privacy="true">${escapeHtml(t("privacy_link"))}</button>
+      </footer>`;
   return `
     <main class="app-shell app-shell-${view === "starting" ? "lobby" : view}">
       ${chrome}
       ${banner}
       ${renderView()}
+      ${footer}
     </main>
   `;
 }
@@ -1754,6 +1797,11 @@ function renderView(): string {
     case "tutorial":
       return renderTutorial(state.tutorialLang, screenVariant(), {
         title: t("tutorial_title"),
+        back: t("tutorial_back"),
+      });
+    case "privacy":
+      return renderPrivacy(state.privacyLang, {
+        title: t("privacy_title"),
         back: t("tutorial_back"),
       });
     case "lobby":

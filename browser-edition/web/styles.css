@@ -4607,3 +4607,24 @@ button:disabled {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.app-footer {
+  display: flex;
+  justify-content: center;
+  padding: 0.4rem 0 1.2rem;
+}
+
+.app-footer-link {
+  background: none;
+  border: none;
+  color: var(--muted, #9db8a6);
+  font: inherit;
+  font-size: 0.85rem;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0.4rem 0.8rem;
+}
+
+.app-footer-link:hover {
+  color: var(--gold, #e5b85c);
+}
