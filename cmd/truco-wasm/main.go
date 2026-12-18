@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"syscall/js"
 	"time"
 
@@ -150,20 +152,11 @@ func closeGame(js.Value, []js.Value) any {
 
 func startGame(payload map[string]any) error {
 	name, _ := payload["name"].(string)
-	if name == "" {
-		name = "Voce"
-	}
 	n := intValue(payload, "numPlayers", 2)
 	if n != 4 {
 		n = 2
 	}
-	names := make([]string, n)
-	cpus := make([]bool, n)
-	names[0] = name
-	for i := 1; i < n; i++ {
-		names[i] = fmt.Sprintf("CPU-%d", i+1)
-		cpus[i] = true
-	}
+	names, cpus := offlinePlayers(name, n)
 	var err error
 	game, err = truco.NewGame(names, cpus)
 	if err == nil {
@@ -171,6 +164,39 @@ func startGame(payload map[string]any) error {
 		emit("match_updated", nil)
 	}
 	return err
+}
+
+// offlinePlayers mirrors browser-edition/cmd/httpapi.offlinePlayers so a solo
+// match shows the same seat names with or without the server.
+func offlinePlayers(name string, numPlayers int) ([]string, []bool) {
+	names := make([]string, numPlayers)
+	cpus := make([]bool, numPlayers)
+	for i := 0; i < numPlayers; i++ {
+		if i == 0 {
+			names[i] = strings.TrimSpace(name)
+			if names[i] == "" {
+				names[i] = "Voce"
+			}
+			continue
+		}
+		names[i] = offlineCPUName(i)
+		cpus[i] = true
+	}
+	return names, cpus
+}
+
+// offlineCPUName mirrors browser-edition/cmd/httpapi.offlineCPUName.
+func offlineCPUName(seat int) string {
+	switch seat {
+	case 1:
+		return "CPU-adv-1"
+	case 2:
+		return "CPU-amiga"
+	case 3:
+		return "CPU-adv-2"
+	default:
+		return "CPU-" + strconv.Itoa(seat+1)
+	}
 }
 
 func gameAction(payload map[string]any, action string) error {
