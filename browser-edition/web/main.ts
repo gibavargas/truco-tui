@@ -337,6 +337,7 @@ root.addEventListener("click", (event) => {
   const privacyLangBtn = target.closest<HTMLElement>("[data-privacy-lang]");
   if (privacyLangBtn) {
     state.privacyLang = privacyLangBtn.dataset.privacyLang === "en-US" ? "en-US" : "pt-BR";
+    window.history.replaceState({}, "", state.privacyLang === "en-US" ? "#privacy" : "#privacidade");
     render();
     return;
   }

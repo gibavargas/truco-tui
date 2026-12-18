@@ -38,11 +38,11 @@ assert.ok(pt.includes('data-privacy-lang="en-US" aria-pressed="false"'));
 assert.ok(en.includes('data-privacy-lang="en-US" aria-pressed="true"'));
 assert.ok(en.includes('data-privacy-lang="pt-BR" aria-pressed="false"'));
 
-// Access-log disclosure (nginx, daily rotation, 14 days, no visitor IP
+// Access-log disclosure (nginx, daily rotation, 15 days, no visitor IP
 // through the Cloudflare tunnel) is present in both languages.
 assert.ok(pt.includes("logs técnicos de acesso"));
-assert.ok(pt.includes("14 dias"));
+assert.ok(pt.includes("15 dias"));
 assert.ok(en.includes("technical access logs"));
-assert.ok(en.includes("14 days"));
+assert.ok(en.includes("15 days"));
 
 console.log("test-privacy: ok");
