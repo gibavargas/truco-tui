@@ -800,7 +800,11 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
       throw new Error(result.error || action);
     }
 
-    if (action === "closeSession") {
+    // In local (WASM) mode "Voltar ao menu" (reset) also has to leave the local
+    // engine: the bridge only knows solo actions, so staying local would answer
+    // the online tabs with "unsupported local action" until a reload. A new
+    // solo match re-enters the local engine by itself (startGame below).
+    if (action === "closeSession" || (action === "reset" && state.localWasm)) {
       if (state.localWasm) {
         await leaveLocalWasm();
         state.initialized = true;
