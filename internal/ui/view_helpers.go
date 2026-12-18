@@ -451,24 +451,8 @@ func renderKeyHint(key, label string) string {
 	return keyHintKeyStyle.Render(key) + " " + keyHintStyle.Render(label)
 }
 
-// nextStakeUI is the paulista ladder step, kept for callers/tests that
-// do not have a model. Table rendering uses UIModel.nextStake, which
-// follows the match variant.
-func nextStakeUI(s int) int {
-	return truco.VariantPaulista.NextStake(s)
-}
 
-// raiseLabelUI is the paulista raise label, kept for callers/tests
-// without a model. Table rendering uses UIModel.raiseLabel.
-func raiseLabelUI(stake int) string {
-	return raiseLabelForVariant(truco.VariantPaulista, stake)
-}
 
-// stakeLadderLabel is the paulista ladder label, kept for callers/tests
-// without a model. Table rendering uses UIModel.stakeLadderLabelFor.
-func stakeLadderLabel(current, pending int) string {
-	return stakeLadderLabelForVariant(truco.VariantPaulista, current, pending)
-}
 
 func joinSegmentsWithinWidth(width int, segments ...string) string {
 	if width <= 0 {
