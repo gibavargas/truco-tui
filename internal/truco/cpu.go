@@ -222,8 +222,11 @@ func shouldAcceptRaise(s Snapshot, team int, effQuality float64, effStrong, ownS
 		return true
 	}
 
-	// Parceiro afirmou estar fraco e nós também não temos manilha nem vantagem de vazas
-	if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthWeak && ownStrong == 0 && ourWins <= theirWins {
+	// Parceiro afirmou estar fraco e nós também não temos manilha nem vantagem de vazas.
+	// No primeiro pedido da mão isso não é fuga automática: correr de todo
+	// truco na 1ª vaza entrega o ponto inicial de graça e transforma o blefe
+	// em estratégia dominante (bug reportado em 19/12/2026).
+	if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthWeak && ownStrong == 0 && ourWins <= theirWins && level >= 1 {
 		return false
 	}
 
@@ -243,8 +246,29 @@ func shouldAcceptRaise(s Snapshot, team int, effQuality float64, effStrong, ownS
 	if level <= 1 && s.CurrentHand.Round <= 2 && (effStrong >= 1 || medium >= 2 || effQuality >= 3.2) {
 		return true
 	}
+	// Primeiro pedido da mão (truco na 1ª vaza): pagar pra ver com frequência
+	// razoável mesmo sem manilha. Fugir custa o ponto inicial e, se for a
+	// resposta padrão, pedir truco sempre vira estratégia dominante para o
+	// adversário. Com mão decente (qualidade >= 1.8, ex.: um 2 ou um 3) aceita;
+	// com mão fraca aceita numa fração das vezes — o suficiente para o blefe deixar de ser
+	// lucro garantido, sem pagar 3 pontos com lixo sempre.
+	// Exceção: se aceitar e perder fecha a partida para eles, mas correr
+	// ainda mantém o jogo vivo, o piso não se aplica.
+	if level == 0 && s.CurrentHand.Round == 1 {
+		variant := s.Variant.Normalize()
+		acceptLosesMatch := s.MatchPoints[1-team]+variant.NextStake(stake) >= TargetPoints
+		refuseKeepsAlive := s.MatchPoints[1-team]+stake < TargetPoints
+		if !(acceptLosesMatch && refuseKeepsAlive) {
+			if effQuality >= 1.8 {
+				return true
+			}
+			if rand.Float64() < 0.30 {
+				return true
+			}
+		}
+	}
 	// Bluff ocasional: aceita aposta baixa mesmo com mão fraca (evita se parceiro disse estar seco)
-	if level <= 1 && (!ctx.hasPartnerSig || ctx.partnerSig.Strength != PartnerStrengthWeak) && rand.Float64() < 0.15 {
+	if level <= 1 && (!ctx.hasPartnerSig || ctx.partnerSig.Strength != PartnerStrengthWeak) && rand.Float64() < 0.30 {
 		return true
 	}
 	return false
@@ -432,7 +456,7 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 			if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFaceDown {
 				return weakest, true
 			}
-			if weakPower <= 5 && rand.Float64() < 0.45 {
+			if weakPower <= 5 && rand.Float64() < 0.30 {
 				return weakest, true
 			}
 		}
