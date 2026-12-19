@@ -3,6 +3,8 @@
 **Truco Paulista e Truco Mineiro online grátis** — jogue no navegador ou no terminal, contra a CPU, por convite com amigos ou na fila pública. Multiplayer P2P, chat em tempo real e animações. Construído em Go com Bubble Tea.
 
 > 🎮 **Jogue agora:** [truco.jvguidi.com.br](https://truco.jvguidi.com.br) — sem cadastro, direto no navegador
+>
+> 🔒 **Privacidade:** sem cadastro, sem anúncios e sem rastreamento — [Política de Privacidade](docs/PRIVACY.md) ([site](https://truco.jvguidi.com.br/#privacidade) · [EN](https://truco.jvguidi.com.br/#privacy))
 
 Monorepo for a Truco Paulista + Truco Mineiro implementation centered on a shared Go runtime. Paulista is the default variant everywhere; Mineiro is selected explicitly when a match or table is created.
 
