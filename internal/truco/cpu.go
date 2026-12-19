@@ -2,7 +2,29 @@ package truco
 
 import (
 	"math/rand"
+	"sync"
+	"time"
 )
+
+// cpuRand é o gerador das decisões probabilísticas do CPU. Instância
+// própria (em vez do rand global) para os testes poderem semear uma
+// sequência determinística sem rand.Seed, depreciado desde o Go 1.20.
+var (
+	cpuRandMu sync.Mutex
+	cpuRand   = rand.New(rand.NewSource(time.Now().UnixNano()))
+)
+
+func cpuFloat64() float64 {
+	cpuRandMu.Lock()
+	defer cpuRandMu.Unlock()
+	return cpuRand.Float64()
+}
+
+func cpuIntn(n int) int {
+	cpuRandMu.Lock()
+	defer cpuRandMu.Unlock()
+	return cpuRand.Intn(n)
+}
 
 // CPUAction descreve a ação escolhida pela IA.
 type CPUAction struct {
@@ -131,7 +153,7 @@ func DecideCPUAction(g *Game, playerID int) CPUAction {
 
 	// === Mão de Ferro (11x11 paulista / 10x10 mineiro): cartas no escuro ===
 	if snap.CurrentHand.IsMaoDeFerro {
-		return CPUAction{Kind: "play", CardIndex: rand.Intn(len(cards))}
+		return CPUAction{Kind: "play", CardIndex: cpuIntn(len(cards))}
 	}
 
 	effQuality, effStrong := teamEffectiveEvaluation(handQuality, strong, ctx)
@@ -262,13 +284,13 @@ func shouldAcceptRaise(s Snapshot, team int, effQuality float64, effStrong, ownS
 			if effQuality >= 1.8 {
 				return true
 			}
-			if rand.Float64() < 0.30 {
+			if cpuFloat64() < 0.30 {
 				return true
 			}
 		}
 	}
 	// Bluff ocasional: aceita aposta baixa mesmo com mão fraca (evita se parceiro disse estar seco)
-	if level <= 1 && (!ctx.hasPartnerSig || ctx.partnerSig.Strength != PartnerStrengthWeak) && rand.Float64() < 0.30 {
+	if level <= 1 && (!ctx.hasPartnerSig || ctx.partnerSig.Strength != PartnerStrengthWeak) && cpuFloat64() < 0.30 {
 		return true
 	}
 	return false
@@ -341,7 +363,7 @@ func shouldAskTruco(s Snapshot, team int, effQuality float64, effStrong, ownStro
 		return true
 	}
 	// Bluff: pede truco com mão fraca às vezes (10% chance), desde que parceiro não tenha pedido calma
-	if level == 0 && s.CurrentHand.Round == 1 && (!ctx.hasPartnerSig || ctx.partnerSig.Strength != PartnerStrengthWeak) && rand.Float64() < 0.10 {
+	if level == 0 && s.CurrentHand.Round == 1 && (!ctx.hasPartnerSig || ctx.partnerSig.Strength != PartnerStrengthWeak) && cpuFloat64() < 0.10 {
 		return true
 	}
 	return false
@@ -394,7 +416,7 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 		if canFaceDown && s.CurrentHand.Round == 2 && ctx.round1Status == 0 {
 			partnerHasFirepower := ctx.hasPartnerSig && (ctx.partnerSig.Strength >= PartnerStrengthStrong || ctx.partnerSig.Intent == PartnerIntentFaceDown || ctx.partnerSig.Intent == PartnerIntentCover)
 			hasStrongBackup := strongPower >= 9 && weakPower <= 6
-			if partnerHasFirepower || (hasStrongBackup && (strongPower >= 100 || rand.Float64() < 0.65)) {
+			if partnerHasFirepower || (hasStrongBackup && (strongPower >= 100 || cpuFloat64() < 0.65)) {
 				return weakest, true
 			}
 		}
@@ -420,7 +442,7 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 			if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthWeak && strongPower >= 9 {
 				return middleCardIndex(cards, variant, manilha), false
 			}
-			r := rand.Float64()
+			r := cpuFloat64()
 			if r < 0.12 {
 				return strongest, false
 			}
@@ -456,7 +478,7 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 			if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFaceDown {
 				return weakest, true
 			}
-			if weakPower <= 5 && rand.Float64() < 0.30 {
+			if weakPower <= 5 && cpuFloat64() < 0.30 {
 				return weakest, true
 			}
 		}
@@ -517,7 +539,7 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 		}
 		// Rodada 1: evitar gastar manilha logo de cara se ainda temos opções (30% de chance)
 		if winPower >= 100 && s.CurrentHand.Round == 1 && !mustWinTrick && len(cards) > 1 {
-			if rand.Float64() < 0.30 {
+			if cpuFloat64() < 0.30 {
 				return weakest, false
 			}
 		}
