@@ -270,7 +270,7 @@ Decision BalancedStrategy::respondToRaise(const GameState& state, const HandQual
 
     if (state.partnerSignalStrength == kSigStrengthManilha && stake <= 6) return {Decision::ACCEPT, -1};
     if (state.partnerSignalIntent == kSigIntentTruco && stake <= 6 && hq.score >= 3.0) return {Decision::ACCEPT, -1};
-    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas == 0 && state.ourTrickWins <= state.theirTrickWins) {
+    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas == 0 && state.ourTrickWins <= state.theirTrickWins && stake > 1) {
         return {Decision::REFUSE, -1};
     }
 
@@ -278,7 +278,16 @@ Decision BalancedStrategy::respondToRaise(const GameState& state, const HandQual
     if (hq.highCards >= 2 && stake <= 3) return {Decision::ACCEPT, -1};
     if (state.ourTrickWins > state.theirTrickWins && stake <= 9) return {Decision::ACCEPT, -1};
     if (stake <= 3 && state.round <= 2 && (hq.manilhas >= 1 || hq.highCards >= 2 || hq.score >= 3.2)) return {Decision::ACCEPT, -1};
-    if (stake <= 3 && state.partnerSignalStrength != kSigStrengthWeak && random() < 0.15) return {Decision::ACCEPT, -1};
+    // Primeiro pedido da mao (truco na 1a vaza): pagar pra ver com
+    // frequencia razoavel mesmo sem manilha. Correr de todo truco na
+    // primeira entrega o ponto inicial e torna o blefe sempre dominante
+    // (bug reportado em 19/12/2026). Espelha shouldAcceptRaise no Go.
+    if (stake == 1 && state.round == 1 &&
+        !(state.theirMatchScore + 3 >= 12 && state.theirMatchScore + 1 < 12)) {
+        if (hq.score >= 1.8) return {Decision::ACCEPT, -1};
+        if (random() < 0.30) return {Decision::ACCEPT, -1};
+    }
+    if (stake <= 3 && state.partnerSignalStrength != kSigStrengthWeak && random() < 0.30) return {Decision::ACCEPT, -1};
     return {Decision::REFUSE, -1};
 }
 
@@ -329,7 +338,12 @@ Decision AggressiveStrategy::respondToRaise(const GameState& state, const HandQu
     if (hq.manilhas >= 1) return {Decision::ACCEPT, -1};
     if (hq.highCards >= 2 && stake <= 6) return {Decision::ACCEPT, -1};
     if (state.ourTrickWins > state.theirTrickWins) return {Decision::ACCEPT, -1};
-    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas == 0) return {Decision::REFUSE, -1};
+    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas == 0 && stake > 1) return {Decision::REFUSE, -1};
+    // Primeiro pedido: nao fugir sempre (ver BalancedStrategy).
+    if (stake == 1 && state.round == 1 &&
+        !(state.theirMatchScore + 3 >= 12 && state.theirMatchScore + 1 < 12)) {
+        if (hq.score >= 1.8 || random() < 0.40) return {Decision::ACCEPT, -1};
+    }
     if (stake <= 6 && random() < 0.25) return {Decision::ACCEPT, -1};
     if (stake <= 3 && random() < 0.15) return {Decision::RAISE, -1};
     return {Decision::REFUSE, -1};
@@ -370,7 +384,7 @@ Decision ConservativeStrategy::respondToRaise(const GameState& state, const Hand
     int stake = state.stake;
     HandQuality own = evaluateHand(state.myHand, state.manilha);
     if (state.partnerSignalIntent == kSigIntentFold && own.manilhas < 2) return {Decision::REFUSE, -1};
-    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas == 0 && state.ourTrickWins <= state.theirTrickWins) {
+    if (state.partnerSignalStrength == kSigStrengthWeak && own.manilhas == 0 && state.ourTrickWins <= state.theirTrickWins && stake > 1) {
         return {Decision::REFUSE, -1};
     }
 
@@ -381,6 +395,12 @@ Decision ConservativeStrategy::respondToRaise(const GameState& state, const Hand
     if (hq.manilhas >= 1 && stake <= 3) return {Decision::ACCEPT, -1};
     if (state.ourTrickWins > state.theirTrickWins && stake <= 6) return {Decision::ACCEPT, -1};
     if (stake <= 3 && hq.highCards >= 2) return {Decision::ACCEPT, -1};
+    // Mesmo conservador, nao pode correr de todo truco na 1a vaza: e o que
+    // alimenta o blefe sempre (ver BalancedStrategy).
+    if (stake == 1 && state.round == 1 &&
+        !(state.theirMatchScore + 3 >= 12 && state.theirMatchScore + 1 < 12)) {
+        if (hq.score >= 1.8 || random() < 0.30) return {Decision::ACCEPT, -1};
+    }
     return {Decision::REFUSE, -1};
 }
 
