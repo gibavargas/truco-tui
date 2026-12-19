@@ -63,9 +63,10 @@ Não há banco de dados de jogadores. Dados de partida existem enquanto a
 sessão/mesa existe e são apagados ao fechar ou expirar. O servidor mantém
 apenas registros técnicos mínimos de operação, sem conteúdo de chat. O
 servidor web que entrega o site mantém logs técnicos de acesso (data e
-hora, endereço pedido, status, referer e navegador), rotacionados a cada
-dia e guardados por até 15 dias; pelo túnel da Cloudflare eles não
-registram o seu IP. Não
+hora, endereço pedido, status, referer e navegador). Num servidor, eles
+são rotacionados a cada dia e guardados por até 15 dias; no outro, ficam
+só em memória e são apagados quando a máquina reinicia (ou truncados
+manualmente). Pelo túnel da Cloudflare eles não registram o seu IP. Não
 vendemos nem compartilhamos dados com anunciantes; o compartilhamento se
 limita à infraestrutura necessária (Cloudflare/hospedagem e serviços de
 aleatoriedade citados).
@@ -148,8 +149,10 @@ There is no player database. Match data exists while the session/table exists
 and is deleted when it closes or expires. The server keeps only minimal
 technical operation logs, with no chat content. The web server that
 delivers the site keeps technical access logs (date and time, requested
-address, status, referer and browser), rotated daily and kept for up to
-15 days; through the Cloudflare tunnel they do not record your IP. We do
+address, status, referer and browser). On one server they are rotated
+daily and kept for up to 15 days; on the other they live only in memory
+and are erased when the machine restarts (or truncated manually). Through
+the Cloudflare tunnel they do not record your IP. We do
 not sell or share data
 with advertisers; sharing is limited to the infrastructure needed to run the
 game (Cloudflare/hosting and the randomness services mentioned).
