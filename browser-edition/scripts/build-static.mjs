@@ -51,20 +51,29 @@ function fileHash(filePath) {
 
 const jsHash = fileHash(path.join(outdir, "assets", "app.js"));
 const cssHash = fileHash(path.join(outdir, "assets", "app.css"));
+const wasmHash = fileHash(wasmPath);
+const wasmExecHash = fileHash(path.join(outdir, "assets", "wasm_exec.js"));
 
 const jsName = `app.${jsHash}.js`;
 const cssName = `app.${cssHash}.css`;
+const wasmName = `truco.${wasmHash}.wasm`;
+const wasmExecName = `wasm_exec.${wasmExecHash}.js`;
 
 await rename(path.join(outdir, "assets", "app.js"), path.join(outdir, "assets", jsName));
 await rename(path.join(outdir, "assets", "app.css"), path.join(outdir, "assets", cssName));
+await rename(wasmPath, path.join(outdir, "assets", wasmName));
+await rename(path.join(outdir, "assets", "wasm_exec.js"), path.join(outdir, "assets", wasmExecName));
 
 // Inject hashed filenames and real bundle sizes into index.html. The boot
 // skeleton uses the byte counts to show honest download progress.
 const jsBytes = statSync(path.join(outdir, "assets", jsName)).size;
 const cssBytes = statSync(path.join(outdir, "assets", cssName)).size;
+const wasmBytes = statSync(path.join(outdir, "assets", wasmName)).size;
 let html = await readFile(path.join(browserEditionDir, "web", "index.html"), "utf8");
 html = html.replace("assets/app.css", `assets/${cssName}`);
 html = html.replace("assets/app.js", `assets/${jsName}`);
+html = html.replace("assets/wasm_exec.js", `assets/${wasmExecName}`);
+html = html.replace("assets/truco.wasm", `assets/${wasmName}`);
 html = html.replace("__TRUCO_JS_BYTES__", String(jsBytes));
 html = html.replace("__TRUCO_CSS_BYTES__", String(cssBytes));
 await writeFile(path.join(outdir, "index.html"), html, "utf8");
@@ -75,4 +84,6 @@ await cp(publicDir, outdir, { recursive: true });
 console.log(`Browser frontend bundled to ${path.relative(rootDir, outdir)}`);
 console.log(`  CSS: ${cssName}`);
 console.log(`  JS:  ${jsName} (${jsBytes} bytes)`);
+console.log(`  WASM: ${wasmName} (${wasmBytes} bytes)`);
+console.log(`  WASM exec: ${wasmExecName}`);
 console.log(`  CSS bytes: ${cssBytes}`);

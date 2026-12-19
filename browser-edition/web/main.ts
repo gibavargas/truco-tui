@@ -622,6 +622,53 @@ async function bootstrap(): Promise<void> {
 
 let localWasmLoad: Promise<void> | null = null;
 
+const ONLINE_ONLY_ACTIONS = new Set([
+  "createSession",
+  "startOnlineHost",
+  "joinOnline",
+  "startOnlineMatch",
+  "joinPublicQueue",
+  "publicQueueStatus",
+  "leavePublicQueue",
+  "sendHostVote",
+  "requestReplacementInvite",
+  "pullOnlineEvents",
+  "leaveSession",
+]);
+
+function isOnlineOnlyAction(action: string): boolean {
+  return ONLINE_ONLY_ACTIONS.has(action);
+}
+
+function resolveWasmUrl(): string {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="truco-wasm-url"]');
+  return meta?.content || "/assets/truco.wasm";
+}
+
+async function instantiateLocalWasm(
+  wasmUrl: string,
+  go: GoWasmRuntime,
+): Promise<WebAssembly.WebAssemblyInstantiatedSource> {
+  const response = await fetch(wasmUrl);
+  if (!response.ok) {
+    throw new Error(`WASM HTTP ${response.status}`);
+  }
+  if (typeof WebAssembly.instantiateStreaming === "function") {
+    const contentType = (response.headers.get("content-type") || "").toLowerCase();
+    if (contentType.includes("application/wasm")) {
+      const fallback = response.clone();
+      try {
+        return await WebAssembly.instantiateStreaming(response, go.importObject);
+      } catch {
+        const bytes = await fallback.arrayBuffer();
+        return WebAssembly.instantiate(bytes, go.importObject);
+      }
+    }
+  }
+  const bytes = await response.arrayBuffer();
+  return WebAssembly.instantiate(bytes, go.importObject);
+}
+
 async function loadLocalWasm(): Promise<void> {
   if (window.trucoWasmDispatch) {
     return;
@@ -632,12 +679,7 @@ async function loadLocalWasm(): Promise<void> {
   if (!localWasmLoad) {
     localWasmLoad = (async () => {
       const go = new window.Go!();
-      const response = await fetch("/assets/truco.wasm", { cache: "no-store" });
-      if (!response.ok) {
-        throw new Error(`WASM HTTP ${response.status}`);
-      }
-      const bytes = await response.arrayBuffer();
-      const result = await WebAssembly.instantiate(bytes, go.importObject);
+      const result = await instantiateLocalWasm(resolveWasmUrl(), go);
       void go.run(result.instance);
       const deadline = Date.now() + 15_000;
       while (!window.trucoWasmDispatch && Date.now() < deadline) {
@@ -667,10 +709,18 @@ async function enableLocalWasm(): Promise<void> {
   if (!initResult.ok) {
     throw new Error(initResult.error || "falha ao inicializar modo local");
   }
+  const localeRaw = window.trucoWasmDispatch?.("setLocale", JSON.stringify({ locale: state.locale }));
+  if (!localeRaw) {
+    throw new Error("runtime WASM indisponível");
+  }
+  const localeResult = normalizeApiResult(JSON.parse(localeRaw));
+  if (!localeResult.ok) {
+    throw new Error(localeResult.error || "falha ao aplicar idioma no modo local");
+  }
   state.localWasm = true;
   state.sessionId = "local-wasm";
   sessionStorage.removeItem(SESSION_KEY);
-  state.bundle = initResult.bundle || null;
+  state.bundle = localeResult.bundle || initResult.bundle || null;
   state.events = [];
   resetClientMatchState(true);
 }
@@ -721,6 +771,23 @@ async function ensureSession(force = false): Promise<void> {
     return;
   }
   await createBrowserSession();
+  await setSessionLocale();
+}
+
+// Transition from offline local WASM back to a real API session only after
+// createSession succeeds, so staying offline preserves the local engine state.
+async function ensureOnlineSession(): Promise<void> {
+  if (!state.localWasm) {
+    await ensureSession();
+    return;
+  }
+  const result = await sendRequest("createSession", undefined, { withSession: false, retryOnSessionMiss: false });
+  if (!result.ok || !result.sessionId) {
+    throw new Error(result.error || "failed to create browser session");
+  }
+  await leaveLocalWasm();
+  state.sessionId = result.sessionId;
+  sessionStorage.setItem(SESSION_KEY, state.sessionId);
   await setSessionLocale();
 }
 
@@ -785,6 +852,8 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
     persistInputs(payload);
     if (action === "startGame") {
       await enableLocalWasm();
+    } else if (isOnlineOnlyAction(action)) {
+      await ensureOnlineSession();
     } else if (!(action === "closeSession" && state.localWasm)) {
       await ensureSession();
     }
@@ -888,7 +957,7 @@ async function syncSnapshot(options: { withEvents: boolean; signal?: AbortSignal
  * after waiting folds into the expired state with its fallbacks.
  */
 async function pollQueueStatus(signal?: AbortSignal): Promise<void> {
-  await ensureSession();
+  await ensureOnlineSession();
   const result = await sendRequest("publicQueueStatus", undefined, { signal });
   if (!result.ok) {
     throw new Error(result.error || "publicQueueStatus");
@@ -907,7 +976,7 @@ async function sendRequest(
 ): Promise<ApiResult> {
   const withSession = options?.withSession ?? true;
   const retryOnSessionMiss = options?.retryOnSessionMiss ?? true;
-  if (state.localWasm || action === "startGame") {
+  if ((state.localWasm || action === "startGame") && !isOnlineOnlyAction(action)) {
     return localWasmRequest(action, body);
   }
   const headers: HeadersInit = { "Content-Type": "application/json" };
@@ -4500,7 +4569,11 @@ function updateAgentStateScript(): void {
 function installAgentWindowBridge(): void {
   const runAgentAction = async (action: string, payload?: Record<string, unknown>): Promise<Record<string, unknown>> => {
     flushPendingVisualHold();
-    await ensureSession();
+    if (isOnlineOnlyAction(action)) {
+      await ensureOnlineSession();
+    } else {
+      await ensureSession();
+    }
     const res = await sendRequest(action, payload);
     if (!res.ok) {
       if (res.bundle) {

@@ -54,8 +54,8 @@ make browser
 This script:
 
 - compiles the Go API into `browser-edition/dist/truco-api`
-- compiles `cmd/truco-wasm` into `browser-edition/dist/assets/truco.wasm`
-- copies Go's matching `wasm_exec.js` runtime into `browser-edition/dist/assets/`
+- compiles `cmd/truco-wasm` into `browser-edition/dist/assets/truco.<hash>.wasm`
+- copies Go's matching `wasm_exec.<hash>.js` runtime into `browser-edition/dist/assets/`
 - bundles the TypeScript frontend into `browser-edition/dist/`
 - copies static icons into `browser-edition/dist/`
 - validates the expected static layout plus the compiled API binary and WASM assets

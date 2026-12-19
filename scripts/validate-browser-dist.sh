@@ -26,14 +26,25 @@ trap 'rm -f "$tmp_expected" "$tmp_actual"' EXIT
 
 css_assets="$(cd "$DIST_DIR" && find ./assets -maxdepth 1 -type f -name 'app.*.css' | sort)"
 js_assets="$(cd "$DIST_DIR" && find ./assets -maxdepth 1 -type f -name 'app.*.js' | sort)"
+wasm_assets="$(cd "$DIST_DIR" && find ./assets -maxdepth 1 -type f -name 'truco.*.wasm' | sort)"
+wasm_exec_assets="$(cd "$DIST_DIR" && find ./assets -maxdepth 1 -type f -name 'wasm_exec.*.js' | sort)"
 css_count="$(printf '%s\n' "$css_assets" | sed '/^$/d' | wc -l | tr -d ' ')"
 js_count="$(printf '%s\n' "$js_assets" | sed '/^$/d' | wc -l | tr -d ' ')"
+wasm_count="$(printf '%s\n' "$wasm_assets" | sed '/^$/d' | wc -l | tr -d ' ')"
+wasm_exec_count="$(printf '%s\n' "$wasm_exec_assets" | sed '/^$/d' | wc -l | tr -d ' ')"
 
-if [[ "$css_count" != "1" || "$js_count" != "1" ]]; then
-  echo "browser dist must contain exactly one cache-busted app CSS and JS asset" >&2
+if [[ "$css_count" != "1" || "$js_count" != "1" || "$wasm_count" != "1" || "$wasm_exec_count" != "1" ]]; then
+  echo "browser dist must contain exactly one cache-busted app CSS, app JS, truco WASM, and wasm_exec JS asset" >&2
   find "$DIST_DIR/assets" -maxdepth 1 -type f | sort >&2
   exit 1
 fi
+
+for asset in "$css_assets" "$js_assets" "$wasm_assets" "$wasm_exec_assets"; do
+  if ! grep -Fq "/${asset#./}" "$DIST_DIR/index.html"; then
+    echo "browser dist index.html does not reference /${asset#./}" >&2
+    exit 1
+  fi
+done
 
 cat <<'EOF' | sort >"$tmp_expected"
 ./apple-touch-icon.png
@@ -41,10 +52,8 @@ cat <<'EOF' | sort >"$tmp_expected"
 ./favicon.png
 ./favicon.svg
 ./index.html
-./assets/truco.wasm
-./assets/wasm_exec.js
 EOF
-printf '%s\n' "$css_assets" "$js_assets" >>"$tmp_expected"
+printf '%s\n' "$css_assets" "$js_assets" "$wasm_assets" "$wasm_exec_assets" >>"$tmp_expected"
 sort -o "$tmp_expected" "$tmp_expected"
 (cd "$DIST_DIR" && find . -type f ! -name 'truco-api' ! -name 'truco-api.exe' | sort) >"$tmp_actual"
 
@@ -95,8 +104,8 @@ if command -v curl >/dev/null 2>&1 && [[ -x "$api_bin" ]]; then
   curl -fsS "http://127.0.0.1:${port}/favicon.ico" >/dev/null
   curl -fsS "http://127.0.0.1:${port}/${css_assets#./}" >/dev/null
   curl -fsS "http://127.0.0.1:${port}/${js_assets#./}" >/dev/null
-  curl -fsS "http://127.0.0.1:${port}/assets/truco.wasm" >/dev/null
-  curl -fsS "http://127.0.0.1:${port}/assets/wasm_exec.js" >/dev/null
+  curl -fsS "http://127.0.0.1:${port}/${wasm_assets#./}" >/dev/null
+  curl -fsS "http://127.0.0.1:${port}/${wasm_exec_assets#./}" >/dev/null
 
   cleanup
   trap 'rm -f "$tmp_expected" "$tmp_actual"' EXIT
