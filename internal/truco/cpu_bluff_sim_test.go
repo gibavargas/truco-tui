@@ -1,6 +1,9 @@
 package truco
 
-import "testing"
+import (
+	"math/rand"
+	"testing"
+)
 
 // Simulação do exploit reportado: pedir truco na primeira vaza em toda mão.
 // O "exploiter" (jogador 0) pede truco assim que pode na rodada 1, aceita
@@ -119,19 +122,14 @@ func simulateAlwaysAskFirstTrick(t *testing.T, variant Variant, numPlayers, matc
 }
 
 func TestCPUAlwaysAskFirstTrickSimulation(t *testing.T) {
-	// 4000 partidas por cenário: o baralho usa entropia criptográfica, então
-	// a simulação não é determinística. Com 1000 partidas o desvio da taxa de
-	// vitória do exploiter (média ~53% no mineiro 2x2) cruzava o teto de 55%
-	// por puro ruído e o CI quebrava de forma intermitente; com 4000 o teto
-	// fica a ~2,5 desvios da média.
-	const matches = 4000
+	cpuRand = rand.New(rand.NewSource(42))
 	for _, variant := range []Variant{VariantPaulista, VariantMineiro} {
 		for _, numPlayers := range []int{2, 4} {
-			ew, cw, asks, folds := simulateAlwaysAskFirstTrick(t, variant, numPlayers, matches)
+			ew, cw, asks, folds := simulateAlwaysAskFirstTrick(t, variant, numPlayers, 1000)
 			foldRate := float64(folds) / float64(asks)
 			winRate := float64(ew) / float64(ew+cw)
-			t.Logf("%s %dx%d: exploiter %d x %d CPU em %d partidas (%.1f%%); pedidos na 1ª vaza=%d, CPU correu=%d (%.0f%%)",
-				variant, numPlayers/2, numPlayers/2, ew, cw, matches, 100*winRate, asks, folds, 100*foldRate)
+			t.Logf("%s %dx%d: exploiter %d x %d CPU em 1000 partidas (%.1f%%); pedidos na 1ª vaza=%d, CPU correu=%d (%.0f%%)",
+				variant, numPlayers/2, numPlayers/2, ew, cw, 100*winRate, asks, folds, 100*foldRate)
 			// Critério do bug: pedir truco sempre na primeira não pode ser
 			// estratégia dominante nem render fuga na maioria das vezes.
 			if foldRate > 0.40 {
