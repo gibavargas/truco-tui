@@ -1009,3 +1009,57 @@ func TestOfflinePlayersLocalizedNames(t *testing.T) {
 		}
 	}
 }
+
+func TestStaticHandlerCacheHeadersAndWasmContentType(t *testing.T) {
+	root := t.TempDir()
+	assetsDir := filepath.Join(root, "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatalf("mkdir assets: %v", err)
+	}
+	files := map[string][]byte{
+		"index.html":                   []byte("<!doctype html>"),
+		"assets/app.deadbeef.js":       []byte("console.log('app')"),
+		"assets/app.cafebabe.css":      []byte("body{}"),
+		"assets/wasm_exec.1234abcd.js": []byte("// wasm exec"),
+		"assets/truco.a1b2c3d4.wasm":   []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00},
+		"assets/unhashed.js":           []byte("// unhashed"),
+		"assets/unhashed.wasm":         []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00},
+	}
+	for rel, content := range files {
+		if err := os.WriteFile(filepath.Join(root, rel), content, 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	handler := newStaticHandler(root)
+	cases := []struct {
+		path            string
+		wantCache       string
+		wantContentType string
+	}{
+		{"/", "no-cache", ""},
+		{"/assets/app.deadbeef.js", "public, max-age=31536000, immutable", ""},
+		{"/assets/app.cafebabe.css", "public, max-age=31536000, immutable", ""},
+		{"/assets/wasm_exec.1234abcd.js", "public, max-age=31536000, immutable", ""},
+		{"/assets/truco.a1b2c3d4.wasm", "public, max-age=31536000, immutable", "application/wasm"},
+		{"/assets/unhashed.js", "no-cache", ""},
+		{"/assets/unhashed.wasm", "no-cache", "application/wasm"},
+	}
+
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", tc.path, w.Code)
+		}
+		if got := w.Header().Get("Cache-Control"); got != tc.wantCache {
+			t.Errorf("GET %s Cache-Control = %q, want %q", tc.path, got, tc.wantCache)
+		}
+		if tc.wantContentType != "" {
+			if got := w.Header().Get("Content-Type"); !strings.HasPrefix(got, tc.wantContentType) {
+				t.Errorf("GET %s Content-Type = %q, want prefix %q", tc.path, got, tc.wantContentType)
+			}
+		}
+	}
+}

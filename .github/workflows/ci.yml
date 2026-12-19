@@ -64,6 +64,11 @@ jobs:
           go install honnef.co/go/tools/cmd/staticcheck@2025.1.1
           staticcheck ./cmd/... ./browser-edition/... ./internal/... ./scripts/e2e-tcp-smoke/...
 
+      - name: Vet and Test WASM
+        run: |
+          GOOS=js GOARCH=wasm go vet ./cmd/truco-wasm
+          GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./cmd/truco-wasm
+
       - name: Install Wails CLI
         run: |
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.11.0

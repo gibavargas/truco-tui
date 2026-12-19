@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -840,6 +841,8 @@ func hasIndexHTML(root string) bool {
 	return err == nil && !info.IsDir()
 }
 
+var hashedAssetRe = regexp.MustCompile(`\.[a-f0-9]{8,}\.[^./]+$`)
+
 func newStaticHandler(root string) http.Handler {
 	if root == "" {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -866,7 +869,14 @@ func newStaticHandler(root string) http.Handler {
 		assetPath := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")))
 		if info, err := os.Stat(assetPath); err == nil && !info.IsDir() {
 			if strings.HasPrefix(r.URL.Path, "/assets/") {
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				if strings.HasSuffix(r.URL.Path, ".wasm") {
+					w.Header().Set("Content-Type", "application/wasm")
+				}
+				if hashedAssetRe.MatchString(r.URL.Path) {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				} else {
+					w.Header().Set("Cache-Control", "no-cache")
+				}
 			} else if strings.HasSuffix(r.URL.Path, ".png") || strings.HasSuffix(r.URL.Path, ".ico") || strings.HasSuffix(r.URL.Path, ".svg") {
 				w.Header().Set("Cache-Control", "public, max-age=86400")
 			}

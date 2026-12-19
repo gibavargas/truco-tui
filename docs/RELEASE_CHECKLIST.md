@@ -30,7 +30,7 @@ Use this checklist before cutting a release or sharing build artifacts outside l
 ## Output Review
 
 - Confirm TUI and GUI artifact names follow `docs/BINARY_NAMING.md`
-- Confirm `browser-edition/dist` contains the static web bundle, `assets/truco.wasm`, matching `assets/wasm_exec.js`, plus the compiled `truco-api` binary
+- Confirm `browser-edition/dist` contains the static web bundle, `assets/truco.<hash>.wasm`, matching `assets/wasm_exec.<hash>.js`, plus the compiled `truco-api` binary
 - Confirm generated build output is not being treated as source-of-truth
 - Confirm browser and native adapters still consume the runtime contract from `docs/PARITY.md`
 - Confirm the WinUI bundle contains `truco-core-ffi.dll` plus `libgcc_s_seh-1.dll`, `libstdc++-6.dll`, and `libwinpthread-1.dll`
