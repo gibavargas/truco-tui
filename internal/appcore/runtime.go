@@ -912,6 +912,13 @@ func (r *Runtime) queueRawNetEventLocked(ev string, isHost bool) bool {
 		} else {
 			r.queueEventLocked(EventChat, map[string]any{"author": "", "text": body})
 		}
+		// No host autoritativo, a fala de cada assento entra na leitura da IA
+		// (parceiro lê como sinal; adversário lê com desconfiança).
+		if isHost && r.game != nil && found && r.host != nil {
+			if seat := r.host.SeatOfChatAuthor(author); seat >= 0 {
+				r.game.ObserveTableTalk(seat, text)
+			}
+		}
 		return false
 	}
 	if strings.HasPrefix(ev, "[replacement_invite] ") {

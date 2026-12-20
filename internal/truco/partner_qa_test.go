@@ -153,37 +153,6 @@ func TestCPUFaceDownWhenCannotBeatTableInRound2(t *testing.T) {
 	}
 }
 
-func TestCPULeadsFaceDownRound2AfterWinningRound1WithStrongBackup(t *testing.T) {
-	g, err := NewGame([]string{"P0", "P1"}, []bool{true, true})
-	if err != nil {
-		t.Fatalf("NewGame: %v", err)
-	}
-
-	g.mu.Lock()
-	g.hand.Manilha = R4
-	g.hand.Round = 2
-	g.hand.Stake = 12
-	g.hand.Turn = 0
-	g.hand.TrickResults = []int{0} // fizemos a primeira
-	g.hand.TrickWins = map[int]int{0: 1, 1: 0}
-	g.hand.RoundCards = nil
-	g.players[0].Hand = []Card{
-		{Rank: R5, Suit: Diamonds}, // carta fraca para esconder
-		{Rank: R4, Suit: Clubs},    // Zap guardado para a 3ª
-	}
-	g.mu.Unlock()
-
-	for name, decide := range map[string]func(*Game, int) CPUAction{
-		"go":  DecideCPUAction,
-		"cpp": DecideCPUActionCpp,
-	} {
-		act := decide(g, 0)
-		if act.Kind != "play_facedown" || act.CardIndex != 0 {
-			t.Errorf("[%s] expected strategic face-down lead (idx 0) in R2 after winning R1 with Zap backup, got %+v", name, act)
-		}
-	}
-}
-
 func TestCPUTiesToWinHandAfterWinningRound1(t *testing.T) {
 	g, err := NewGame([]string{"P0", "P1"}, []bool{true, true})
 	if err != nil {
@@ -213,6 +182,41 @@ func TestCPUTiesToWinHandAfterWinningRound1(t *testing.T) {
 		act := decide(g, 0)
 		if act.Kind != "play" || act.CardIndex != 1 {
 			t.Errorf("[%s] expected face-up tying card (idx 1) to win hand immediately, got %+v", name, act)
+		}
+	}
+}
+
+// No 2x2, depois de fazer a 1ª vaza, abrir a 2ª com a carta fraca VIRADA
+// guarda a forte (Zap) para a 3ª — ou para o parceiro cobrir. (No 1x1 isso
+// não vale: a virada entrega a vaza e a mão vira uma carta contra uma carta;
+// lá quem abre com a forte tem duas chances de fechar.)
+func TestCPULeadsFaceDownRound2AfterWinningRound1WithStrongBackup(t *testing.T) {
+	g, err := NewGame([]string{"P0", "P1", "P2", "P3"}, []bool{true, true, true, true})
+	if err != nil {
+		t.Fatalf("NewGame: %v", err)
+	}
+
+	g.mu.Lock()
+	g.hand.Manilha = R4
+	g.hand.Round = 2
+	g.hand.Stake = 12
+	g.hand.Turn = 0
+	g.hand.TrickResults = []int{0} // fizemos a primeira
+	g.hand.TrickWins = map[int]int{0: 1, 1: 0}
+	g.hand.RoundCards = nil
+	g.players[0].Hand = []Card{
+		{Rank: R5, Suit: Diamonds}, // carta fraca para esconder
+		{Rank: R4, Suit: Clubs},    // Zap guardado para a 3ª
+	}
+	g.mu.Unlock()
+
+	for name, decide := range map[string]func(*Game, int) CPUAction{
+		"go":  DecideCPUAction,
+		"cpp": DecideCPUActionCpp,
+	} {
+		act := decide(g, 0)
+		if act.Kind != "play_facedown" || act.CardIndex != 0 {
+			t.Errorf("[%s] expected strategic face-down lead (idx 0) in R2 after winning R1 with Zap backup, got %+v", name, act)
 		}
 	}
 }

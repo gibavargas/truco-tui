@@ -1,6 +1,7 @@
 package truco
 
 import (
+	"math"
 	"math/rand"
 	"sync"
 	"time"
@@ -85,23 +86,27 @@ func buildTrickContext(s Snapshot, g *Game, playerID, team int) trickContext {
 	return ctx
 }
 
-// teamEffectiveEvaluation combina a força da mão da CPU com o que o parceiro afirmou ter.
-func teamEffectiveEvaluation(handQuality float64, strong int, ctx trickContext) (effQuality float64, effStrong int) {
+// teamEffectiveEvaluation combina a força da mão da CPU com o que o parceiro
+// afirmou ter. weight (0..1) é o quanto a afirmação é levada a sério — depende
+// da credibilidade de quem falou e do temperamento da CPU.
+func teamEffectiveEvaluation(handQuality float64, strong int, ctx trickContext, weight float64) (effQuality float64, effStrong int) {
 	effQuality = handQuality
 	effStrong = strong
-	if !ctx.hasPartnerSig {
+	if !ctx.hasPartnerSig || weight <= 0 {
 		return effQuality, effStrong
 	}
 	switch ctx.partnerSig.Strength {
 	case PartnerStrengthManilha:
-		effQuality += 3.5
-		effStrong++
+		effQuality += 3.5 * weight
+		if weight >= 0.5 {
+			effStrong++
+		}
 	case PartnerStrengthStrong:
-		effQuality += 2.2
+		effQuality += 2.2 * weight
 	case PartnerStrengthMedium:
-		effQuality += 0.8
+		effQuality += 0.8 * weight
 	case PartnerStrengthWeak:
-		effQuality -= 1.5
+		effQuality -= 1.5 * weight
 		if effQuality < 0 {
 			effQuality = 0
 		}
@@ -109,10 +114,366 @@ func teamEffectiveEvaluation(handQuality float64, strong int, ctx trickContext) 
 	return effQuality, effStrong
 }
 
-// DecideCPUAction executa uma heurística refinada de truco para a CPU,
-// ciente da variante da partida (manilhas fixas e escada do mineiro).
-// Considera qualidade da mão, resultado da 1ª vaza, posição na mesa, quando convém
-// jogar virado (carta coberta) e sinais/afirmações do parceiro.
+// decisionContext reúne tudo o que a CPU sabe no momento de decidir: a própria
+// mão, o estado da vaza, o temperamento sorteado e as leituras da mesa
+// (histórico de pedidos/desistências do adversário, cartas que ele mostrou,
+// o que cada um afirmou no chat e o quanto vale a palavra de cada um).
+type decisionContext struct {
+	g             *Game
+	snap          Snapshot
+	team          int
+	variant       Variant
+	cards         []Card
+	strong        int
+	medium        int
+	q             float64
+	ctx           trickContext
+	mind          cpuMind
+	opp           teamRead
+	oppTalk       float64 // −1.5..1.5 — adversários afirmaram força (+) ou fraqueza (−)
+	oppWeak       float64 // −1..1 — cartas mostradas sugerem fraqueza (+) ou força (−)
+	partnerWeight float64
+	// cartas já mostradas nesta mão (viradas não contam), a 1ª vaza como foi
+	// jogada (para condicionar a mão provável do adversário) e o placar
+	seen                 []Card
+	trick1               []PlayedCard
+	ourScore, theirScore int
+	handCount            int
+}
+
+// effQuality é a qualidade da mão ajustada por tudo que a mesa contou.
+func (dc *decisionContext) effQuality() float64 {
+	q, _ := teamEffectiveEvaluation(dc.q, dc.strong, dc.ctx, dc.partnerWeight)
+	q += 0.9 * dc.oppWeak
+	q -= 0.7 * dc.oppTalk * dc.mind.trust
+	return q
+}
+
+// lossAversion é o peso das perdas em relação aos ganhos no valor esperado:
+// CPU de sangue frio arrisca mais (λ < 1); CPU medrosa pesa a perda (λ > 1).
+func (dc *decisionContext) lossAversion() float64 {
+	lambda := 0.85 + 0.5*(1-dc.mind.nerve)
+	// aposta baixa no começo da mão é barata: ninguém perde a partida no truco
+	if dc.variant.StakeLevel(dc.snap.CurrentHand.Stake) == 0 {
+		lambda *= 0.9
+	}
+	// sequência de derrotas: uns perseguem o prejuízo, outros ficam mais cuidadosos
+	lambda *= 1 - 0.15*dc.mind.momentum*sign(dc.mind.aggression-0.5)
+	// parceiro pediu calma ou incentivou truco
+	if dc.partnerWeight > 0 {
+		switch dc.ctx.partnerSig.Intent {
+		case PartnerIntentFold:
+			lambda *= 1 + 0.5*dc.partnerWeight
+		case PartnerIntentTruco:
+			lambda *= 1 - 0.3*dc.partnerWeight
+		}
+	}
+	// aceitar e perder não pode encerrar a partida se correr mantém vivo
+	S1 := float64(dc.variant.NextStake(dc.snap.CurrentHand.Stake))
+	if dc.theirScore+int(S1) >= TargetPoints && dc.theirScore+dc.snap.CurrentHand.Stake < TargetPoints {
+		lambda *= 1.5
+	}
+	// longe no placar, vale arriscar mais para voltar
+	diff := dc.ourScore - dc.theirScore
+	if diff <= -5 {
+		lambda *= 0.8
+	} else if diff >= 5 {
+		lambda *= 1.2
+	}
+	return clamp(lambda, 0.5, 2.2)
+}
+
+func sign(v float64) float64 {
+	if v < 0 {
+		return -1
+	}
+	return 1
+}
+
+// pointsEV é o valor esperado, em pontos "nosso menos deles", de disputar uma
+// mão valendo stake com chance p de vencer e aversão λ à perda.
+func pointsEV(p float64, stake int, lambda float64) float64 {
+	s := float64(stake)
+	return p*s - (1-p)*s*lambda
+}
+
+// stakeCalm reduz a hesitação conforme a aposta sobe: decisão de 12 pontos é
+// pensada, não titubeada (3 = truco paulista é a referência, fator 1).
+func stakeCalm(nextStake int) float64 {
+	if nextStake <= 0 {
+		return 1
+	}
+	return math.Sqrt(3 / float64(nextStake))
+}
+
+// simTail1v1 joga as vazas que sobrem no 1x1 com cartas conhecidas — a mão
+// da CPU e uma hipótese de mão do adversário — sob a política "abre com a mais
+// forte, mata com a menor que ganha, empata quando o empate ajuda, senão a mais
+// fraca", seguindo a regra oficial de empates (1ª empatada → a 2ª decide;
+// 1ª decidida + empate na 2ª ou 3ª → leva quem fez a 1ª; 3 empatadas → ninguém).
+// oppLead != nil quando o adversário já abriu a vaza atual com essa carta;
+// senão cpuLeads diz quem abre. prior traz as vazas já decididas (índice 0 =
+// CPU, 1 = adversário) e madeFirst quem fez a 1ª (0 = CPU, 1 = adversário,
+// -1 = 1ª empatada). Devolve true se a CPU leva a mão.
+func simTail1v1(cpu, opp []Card, oppLead *Card, cpuLeads bool, prior [2]int, madeFirst int, variant Variant, manilha Rank) bool {
+	pow := func(c Card) int { return variant.CardPower(c, manilha) }
+	strongFirst := func(cards []Card) []Card {
+		out := append([]Card(nil), cards...)
+		for i := 0; i < len(out)-1; i++ {
+			for j := i + 1; j < len(out); j++ {
+				if pow(out[j]) > pow(out[i]) {
+					out[i], out[j] = out[j], out[i]
+				}
+			}
+		}
+		return out
+	}
+	hands := [2][]Card{strongFirst(cpu), strongFirst(opp)}
+	leader := 0
+	if oppLead != nil || !cpuLeads {
+		leader = 1
+	}
+	total := prior
+	var pending *Card
+	if oppLead != nil {
+		c := *oppLead
+		pending = &c
+	}
+	for round := 0; round < 2 && total[0] < 2 && total[1] < 2; round++ {
+		var leadCard Card
+		if pending != nil {
+			leadCard = *pending
+			pending = nil
+		} else {
+			if len(hands[leader]) == 0 || len(hands[1-leader]) == 0 {
+				break
+			}
+			leadCard = hands[leader][0]
+			hands[leader] = hands[leader][1:]
+		}
+		responder := 1 - leader
+		resp := hands[responder]
+		idx := -1
+		for i, c := range resp {
+			if pow(c) > pow(leadCard) && (idx == -1 || pow(c) < pow(resp[idx])) {
+				idx = i
+			}
+		}
+		if idx == -1 && (madeFirst == responder || madeFirst == -1) {
+			for i, c := range resp {
+				if pow(c) == pow(leadCard) {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx == -1 {
+			idx = len(resp) - 1 // mais fraca (ordenada forte→fraca)
+		}
+		respCard := resp[idx]
+		hands[responder] = append(append([]Card{}, resp[:idx]...), resp[idx+1:]...)
+		pl, pr := pow(leadCard), pow(respCard)
+		switch {
+		case pl > pr:
+			total[leader]++
+			if madeFirst == -1 {
+				return leader == 0
+			}
+		case pr > pl:
+			total[responder]++
+			leader = responder
+			if madeFirst == -1 {
+				return leader == 0
+			}
+		default:
+			if madeFirst != -1 {
+				// 1ª decidida + empate na 2ª ou na 3ª: leva quem fez a 1ª na hora.
+				return madeFirst == 0
+			}
+			if round == 1 || len(hands[0]) == 0 || len(hands[1]) == 0 {
+				// Três vazas empatadas: ninguém pontua.
+				return false
+			}
+			// 1ª e 2ª empatadas: quem abriu volta a abrir a 3ª.
+		}
+	}
+	return total[0] > total[1]
+}
+
+// comeBackProb1v1 calcula, com as cartas já visíveis, a chance de a CPU
+// levar a mão nas vazas que faltam no 1x1, enumerando as mãos possíveis do
+// adversário CONDICIONADAS a como a 1ª vaza foi jogada (quem fez a vaza
+// gastou a menor carta que ganhava, ou abriu com a do meio) — mais fiel que
+// qualquer heurística de "qualidade". Devolve -1 quando não dá para calcular.
+func (dc *decisionContext) comeBackProb1v1() float64 {
+	if dc.snap.NumPlayers != 2 || len(dc.cards) == 0 || len(dc.cards) > 2 {
+		return -1
+	}
+	unseen := dc.unseenCards()
+	if len(unseen) == 0 {
+		return -1
+	}
+	variant := dc.variant
+	manilha := dc.snap.CurrentHand.Manilha
+	pow := func(c Card) int { return variant.CardPower(c, manilha) }
+	res := dc.snap.CurrentHand.TrickResults
+	team := dc.team
+	madeFirst := -1
+	if len(res) > 0 {
+		switch res[0] {
+		case team:
+			madeFirst = 0
+		case 1 - team:
+			madeFirst = 1
+		}
+	}
+	var prior [2]int
+	for _, r := range res {
+		if r == team {
+			prior[0]++
+		} else if r == 1-team {
+			prior[1]++
+		}
+	}
+
+	// adversário já abriu a vaza atual (carta dele na mesa)?
+	var oppLead *Card
+	var table Card
+	for _, pc := range dc.snap.CurrentHand.RoundCards {
+		if !pc.FaceDown && pc.Card.Rank != "" {
+			table = pc.Card
+		}
+	}
+	if table != (Card{}) {
+		oppLead = &table
+	}
+	// quem abre a vaza atual quando ninguém jogou ainda: quem fez a vaza anterior
+	// (ou quem abriu a vaza empatada, via RoundStart).
+	cpuLeads := madeFirst == 0
+	if len(res) > 0 && res[len(res)-1] == -1 {
+		cpuLeads = teamForPlayer(dc.snap.Players, dc.snap.CurrentHand.RoundStart) == team
+	} else if len(res) >= 2 && res[len(res)-1] == 1-team {
+		cpuLeads = false
+	} else if len(res) >= 2 && res[len(res)-1] == team {
+		cpuLeads = true
+	}
+
+	type pair = [2]Card
+	var pairs []pair
+	// Hipóteses de mão do adversário: pares (a, b) dentre as cartas não vistas
+	// que batem com o que a 1ª vaza revelou sobre o jogo dele.
+	if t1 := dc.trick1; len(t1) == 2 && len(res) == 1 && madeFirst != -1 && oppLead == nil {
+		lead, resp := t1[0], t1[1]
+		ourLead := teamForPlayer(dc.snap.Players, lead.PlayerID) == team
+		for i := 0; i < len(unseen); i++ {
+			for j := i + 1; j < len(unseen); j++ {
+				a, b := pow(unseen[i]), pow(unseen[j])
+				ok := false
+				switch {
+				case ourLead && madeFirst == 1:
+					// ele matou nossa abertura com a MENOR carta que ganhava:
+					// nenhuma outra carta dele fica entre a nossa e a dele
+					lo, hi := pow(lead.Card), pow(resp.Card)
+					ok = !(a > lo && a < hi) && !(b > lo && b < hi)
+				case !ourLead && madeFirst == 1:
+					// ele abriu com a do meio e não tínhamos quem matasse: as
+					// duas que lhe sobram são uma abaixo e uma acima da abertura
+					mid := pow(lead.Card)
+					ok = (a < mid && b > mid) || (b < mid && a > mid)
+				case ourLead && madeFirst == 0:
+					// fizemos a 1ª abrindo: ele não tinha quem matasse — as duas
+					// que lhe sobram não matam a nossa abertura
+					top := pow(lead.Card)
+					ok = a <= top && b <= top
+				default:
+					// ele abriu com a do meio e matamos: as duas que lhe sobram são
+					// uma abaixo e uma acima da abertura
+					mid := pow(lead.Card)
+					ok = (a < mid && b > mid) || (b < mid && a > mid)
+				}
+				if ok {
+					pairs = append(pairs, pair{unseen[i], unseen[j]})
+				}
+			}
+		}
+	}
+	win, total := 0, 0
+	if oppLead != nil && len(dc.cards) == 1 {
+		// última vaza: ele já abriu, só falta a nossa carta contra a mesa
+		if pow(dc.cards[0]) > pow(*oppLead) {
+			return 1
+		}
+		if pow(dc.cards[0]) == pow(*oppLead) {
+			if madeFirst == 0 {
+				return 1
+			}
+			if madeFirst == -1 {
+				return 0.5
+			}
+			return 0
+		}
+		return 0
+	}
+	if len(dc.cards) == 1 && oppLead == nil {
+		// última vaza e nós abrimos: a carta dele é qualquer uma das não vistas
+		for _, u := range unseen {
+			total++
+			if simTail1v1(dc.cards, []Card{u}, nil, true, prior, madeFirst, variant, manilha) {
+				win++
+			}
+		}
+		if total == 0 {
+			return -1
+		}
+		return float64(win) / float64(total)
+	}
+	if len(pairs) == 0 {
+		for i := 0; i < len(unseen); i++ {
+			for j := i + 1; j < len(unseen); j++ {
+				pairs = append(pairs, pair{unseen[i], unseen[j]})
+			}
+		}
+	}
+	for _, pr := range pairs {
+		total++
+		if simTail1v1(dc.cards, []Card{pr[0], pr[1]}, oppLead, cpuLeads, prior, madeFirst, variant, manilha) {
+			win++
+		}
+	}
+	if total == 0 {
+		return -1
+	}
+	return float64(win) / float64(total)
+}
+
+// unseenCards devolve as cartas que o adversário pode ter: o baralho menos as
+// cartas da CPU, as jogadas face-up nesta mão e a vira.
+func (dc *decisionContext) unseenCards() []Card {
+	gone := map[Card]bool{}
+	for _, c := range dc.cards {
+		gone[c] = true
+	}
+	for _, pc := range dc.seen {
+		gone[pc] = true
+	}
+	if v := dc.snap.CurrentHand.Vira; v != (Card{}) {
+		gone[v] = true
+	}
+	var out []Card
+	for _, r := range allRanks {
+		for _, s := range allSuits {
+			c := Card{Rank: r, Suit: s}
+			if !gone[c] {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// DecideCPUAction escolhe a ação da CPU: um valor esperado em pontos sobre a
+// leitura da mesa, temperado pela personalidade sorteada do assento e pela
+// hesitação (ruído) — a mesma situação não gera sempre a mesma resposta.
 func DecideCPUAction(g *Game, playerID int) CPUAction {
 	snap := g.Snapshot(playerID)
 	team := g.TeamOfPlayer(playerID)
@@ -120,29 +481,30 @@ func DecideCPUAction(g *Game, playerID int) CPUAction {
 	if len(cards) == 0 {
 		return CPUAction{Kind: "refuse"}
 	}
-
 	variant := snap.Variant.Normalize()
-	strong, medium := countStrongCards(cards, variant, snap.CurrentHand.Manilha)
-	handQuality := evaluateHand(cards, variant, snap.CurrentHand.Manilha)
+	hand := snap.CurrentHand
+	strong, medium := countStrongCards(cards, variant, hand.Manilha)
+	q := evaluateHand(cards, variant, hand.Manilha)
 	ctx := buildTrickContext(snap, g, playerID, team)
+	dc := g.decisionContextFor(playerID, snap, cards, ctx, strong, medium, q)
 
-	// === Decisão de Mão de 11 ===
-	if snap.CurrentHand.MaoDeOnzePending && snap.CurrentHand.MaoDeOnzeTeam == team {
+	// === Decisão de Mão de 11 / 10 ===
+	if hand.MaoDeOnzePending && hand.MaoDeOnzeTeam == team {
 		totalStrong := strong
-		totalQuality := handQuality
-		threshold := 3.5
+		totalQuality := q
+		threshold := 3.5 - 0.6*dc.mind.nerve
 		if snap.NumPlayers == 4 {
-			threshold = 6.5
+			threshold = 6.5 - 0.8*dc.mind.nerve
 			for _, p := range snap.Players {
 				if p.ID != playerID && p.Team == team {
 					partnerCards := g.HandCards(p.ID)
-					ps, _ := countStrongCards(partnerCards, variant, snap.CurrentHand.Manilha)
+					ps, _ := countStrongCards(partnerCards, variant, hand.Manilha)
 					totalStrong += ps
-					totalQuality += evaluateHand(partnerCards, variant, snap.CurrentHand.Manilha)
+					totalQuality += evaluateHand(partnerCards, variant, hand.Manilha)
 				}
 			}
 		}
-		if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFold && totalStrong == 0 && totalQuality < threshold+1.0 {
+		if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFold && dc.partnerWeight >= 0.5 && totalStrong == 0 && totalQuality < threshold+1.0 {
 			return CPUAction{Kind: "refuse"}
 		}
 		if totalStrong >= 1 || totalQuality >= threshold {
@@ -152,34 +514,412 @@ func DecideCPUAction(g *Game, playerID int) CPUAction {
 	}
 
 	// === Mão de Ferro (11x11 paulista / 10x10 mineiro): cartas no escuro ===
-	if snap.CurrentHand.IsMaoDeFerro {
+	if hand.IsMaoDeFerro {
 		return CPUAction{Kind: "play", CardIndex: cpuIntn(len(cards))}
 	}
 
-	effQuality, effStrong := teamEffectiveEvaluation(handQuality, strong, ctx)
-
-	// === Responder a pedido de truco ===
-	if snap.PendingRaiseFor == team {
-		if shouldRaiseOnResponse(snap, team, effQuality, effStrong, strong, ctx) {
-			return CPUAction{Kind: "raise"}
+	if hand.PendingRaiseFor == team {
+		if cpuRespondOverride != nil {
+			// gancho de instrumentação do harness de simulação (nil em produção)
+			if act := cpuRespondOverride(dc); act.Kind != "" {
+				return act
+			}
 		}
-		if shouldAcceptRaise(snap, team, effQuality, effStrong, strong, medium, ctx) {
-			return CPUAction{Kind: "accept"}
+		return respondToRaise(dc)
+	}
+	if g.CanAskTrucoByPlayer(playerID) {
+		if act, ok := considerAskTruco(dc); ok {
+			return act
 		}
-		return CPUAction{Kind: "refuse"}
 	}
 
-	// === Pedir truco ===
-	if g.CanAskTrucoByPlayer(playerID) && shouldAskTruco(snap, team, effQuality, effStrong, strong, ctx) {
-		return CPUAction{Kind: "ask_truco"}
+	var cardIdx int
+	var faceDown bool
+	if cpuCardOverride != nil {
+		// gancho de instrumentação do harness de simulação (nil em produção)
+		if cardIdx, faceDown = cpuCardOverride(snap, team, cards, ctx, dc.mind); faceDown && !canPlayFaceDown(snap) {
+			faceDown = false
+		}
+	} else {
+		cardIdx, faceDown = chooseCardToPlay(snap, team, cards, ctx, dc.mind)
 	}
-
-	// === Jogar carta ===
-	cardIdx, faceDown := chooseCardToPlay(snap, team, cards, ctx)
 	if faceDown {
 		return CPUAction{Kind: "play_facedown", CardIndex: cardIdx}
 	}
 	return CPUAction{Kind: "play", CardIndex: cardIdx}
+}
+
+// cpuCardOverride, quando definido, substitui chooseCardToPlay (só o harness
+// de simulação usa; nil em produção).
+var cpuCardOverride func(s Snapshot, team int, cards []Card, ctx trickContext, mind cpuMind) (int, bool)
+
+// cpuRespondOverride, quando definido, substitui a resposta a um pedido de
+// truco (só o harness; nil em produção). Devolvendo CPUAction{} segue normal.
+var cpuRespondOverride func(dc decisionContext) CPUAction
+
+func canPlayFaceDown(s Snapshot) bool {
+	return s.CurrentHand.Round >= 2 && !s.CurrentHand.IsMaoDeFerro
+}
+
+// decisionContextFor monta a leitura da mesa para a decisão (memória da IA).
+func (g *Game) decisionContextFor(playerID int, snap Snapshot, cards []Card, ctx trickContext, strong, medium int, q float64) decisionContext {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	team := g.players[g.playerIndexByIDLocked(playerID)].Team
+	dc := decisionContext{
+		g:          g,
+		snap:       snap,
+		team:       team,
+		variant:    snap.Variant.Normalize(),
+		cards:      cards,
+		strong:     strong,
+		medium:     medium,
+		q:          q,
+		ctx:        ctx,
+		mind:       *g.mindLocked(playerID),
+		opp:        *g.readLocked(1 - team),
+		oppTalk:    g.talkScoreLocked(1 - team),
+		oppWeak:    weaknessRead(snap, 1-team, snap.Variant.Normalize()),
+		ourScore:   snap.MatchPoints[team],
+		theirScore: snap.MatchPoints[1-team],
+		handCount:  g.handCount,
+	}
+	// cartas que a CPU já viu nesta mão (as viradas continuam ocultas)
+	for _, pc := range g.handPlayLog {
+		if !pc.FaceDown && pc.Card != (Card{}) {
+			dc.seen = append(dc.seen, pc.Card)
+		}
+	}
+	if n := len(g.players); len(g.handPlayLog) >= n {
+		dc.trick1 = append([]PlayedCard(nil), g.handPlayLog[:n]...)
+	}
+	// peso da palavra do parceiro: credibilidade dele × quanto a CPU se deixa levar
+	if ctx.hasPartnerSig {
+		for _, p := range g.players {
+			if p.ID != playerID && p.Team == team {
+				cred := g.credibilityLocked(p.ID)
+				dc.partnerWeight = clamp(2*cred-0.3, 0, 1) * (0.55 + 0.45*dc.mind.trust)
+				break
+			}
+		}
+	}
+	return dc
+}
+
+// selectionDiscount: quando o adversário pediu truco, a mão dele não é
+// aleatória — pede quem tem carta ou quem blefa. A leitura da taxa de blefe
+// dele diz quanto descontar da nossa chance de vencer. Pedido na 1ª vaza,
+// antes de qualquer carta, é o que mais seleciona; depois disso o estado da
+// mão (quem fez a 1ª) já entra em handWinProb e o desconto é menor.
+func (dc *decisionContext) selectionDiscount() float64 {
+	level := dc.variant.StakeLevel(dc.snap.CurrentHand.Stake)
+	bluffRate := dc.opp.bluffRate()
+	switch {
+	case level == 0 && dc.snap.CurrentHand.Round == 1:
+		return 0.50 + 0.50*bluffRate
+	case level >= 3:
+		return 0.70 + 0.25*bluffRate
+	default:
+		// pedido depois da 1ª vaza: a vantagem de quem pede já está em
+		// handWinProb (fez a primeira vaza); o desconto só cobre a carta
+		return 0.88 + 0.12*bluffRate
+	}
+}
+
+// cardQualityValue é a contribuição de uma carta para a qualidade da mão
+// (mesma escala de evaluateHand, por carta).
+func cardQualityValue(c Card, variant Variant, manilha Rank) float64 {
+	switch p := variant.CardPower(c, manilha); {
+	case p >= 103:
+		return 4.5
+	case p >= 100:
+		return 3.0
+	case p >= 9:
+		return 1.8
+	case p >= 7:
+		return 1.0
+	case p >= 5:
+		return 0.4
+	default:
+		return 0
+	}
+}
+
+// cardEdge compara as cartas que ainda temos com a carta média de um baralho
+// (≈0.98 na escala de evaluateHand): +1 = mão remanescente muito forte.
+func cardEdge(cards []Card, variant Variant, manilha Rank) float64 {
+	if len(cards) == 0 {
+		return 0
+	}
+	var total float64
+	for _, c := range cards {
+		total += cardQualityValue(c, variant, manilha)
+	}
+	return clamp((total/float64(len(cards))-0.98)/1.2, -1, 1)
+}
+
+// handWinProb estima a chance de levar ESTA mão com o que a mesa já mostrou:
+// qualidade da mão antes da 1ª vaza; depois dela, quem fez a primeira vaza
+// manda (quem fez precisa de só mais uma; quem perdeu precisa das duas); na
+// 3ª vaza, a carta que sobrou contra a do adversário e a regra do empate.
+func (dc *decisionContext) handWinProb() float64 {
+	s := dc.snap.CurrentHand
+	team := dc.team
+	res := s.TrickResults
+	edge := cardEdge(dc.cards, dc.variant, s.Manilha) + 0.5*dc.oppWeak
+	edge = clamp(edge, -1.2, 1.2)
+
+	// 1x1 depois da 1ª vaza: cálculo exato sobre as mãos possíveis do
+	// adversário (política "abre forte, mata com a menor") — mais fiel que
+	// qualquer centro fixo, e distingue manilha+3 de duas cartas mortas.
+	if len(res) >= 1 && dc.snap.NumPlayers == 2 {
+		if p := dc.comeBackProb1v1(); p >= 0 {
+			return clamp(p, 0.03, 0.97)
+		}
+	}
+
+	// Somos o pé da vaza e a nossa carta mata a mesa (ou empata fechando a mão): a vaza/mão é nossa.
+	best, leading, hasTable := tableLeadState(dc.snap)
+	if hasTable && dc.ctx.remainingAfterMe == 0 && len(dc.cards) > 0 {
+		strongest := strongestCardIndex(dc.cards, dc.variant, s.Manilha)
+		topPower := dc.variant.CardPower(dc.cards[strongest], s.Manilha)
+		if leading != team {
+			if topPower > best {
+				if s.Round == 3 || (s.Round == 2 && (dc.ctx.round1Status == 0 || dc.ctx.round1Status == 2)) {
+					return 0.97
+				}
+				return clamp(0.62+0.15*edge, 0.5, 0.85)
+			}
+			if topPower == best && tieMeaning(dc.snap, team).wins {
+				return 0.97
+			}
+		}
+	}
+
+	switch len(res) {
+	case 0:
+		p := winProb(dc.effQuality())
+		if hasTable {
+			if leading == team {
+				p += 0.08
+			} else if leading == 1-team {
+				p -= 0.08
+			}
+		}
+		return clamp(p, 0.03, 0.95)
+	case 1:
+		// Calibrado por simulação (redteam): depois da 1ª vaza, quem a fez
+		// vence a mão ~72% no 1x1 e ~76% no 2x2; quem perdeu, ~22% e ~38% —
+		// no 1x1 quem perdeu gastou carta na abertura e precisa das duas.
+		made, lost := 0.72, 0.18
+		if dc.snap.NumPlayers == 4 {
+			// 2x2: calibrado no harness (sempre-pagando pedido tardio): quem
+			// perdeu a 1ª vaza volta só ~15%; quem fez converte ~78%
+			made, lost = 0.78, 0.17
+		}
+		switch res[0] {
+		case team:
+			return clamp(made+0.12*edge, made-0.25, 0.96)
+		case 1 - team:
+			return clamp(lost+0.12*edge, 0.04, lost+0.22)
+		default:
+			// empatou a primeira: a 2ª vaza decide
+			return clamp(0.50+0.15*edge, 0.2, 0.8)
+		}
+	default:
+		tie := tieMeaning(dc.snap, team)
+		p := 0.47 + 0.3*edge
+		if tie.wins {
+			p += 0.04
+		} else if tie.loses {
+			p -= 0.04
+		}
+		return clamp(p, 0.04, 0.96)
+	}
+}
+
+// deterrenceFloor é a frequência mínima de pagar um pedido com mão fraca para
+// que blefar não dê lucro certo: depende da taxa de blefe observada do
+// adversário (b), do que custa correr em relação ao que se perde pagando
+// (b*) e do degrau da aposta — blefe se paga no degrau baixo, não no teto.
+func (dc *decisionContext) deterrenceFloor(level int) float64 {
+	S0 := float64(dc.snap.CurrentHand.Stake)
+	S1 := float64(dc.variant.NextStake(dc.snap.CurrentHand.Stake))
+	if S1 <= S0 {
+		return 0
+	}
+	bStar := (0.8*S1 - S0) / (1.4 * S1)
+	floor := clamp(0.5+(dc.opp.bluffRate()-bStar)/0.12, 0, 0.85)
+	switch level {
+	case 0:
+		return floor
+	case 1:
+		return floor * 0.7
+	case 2:
+		return floor * 0.35
+	default:
+		return floor * 0.15
+	}
+}
+
+// respondToRaise decide correr, aceitar ou aumentar diante de um pedido.
+func respondToRaise(dc decisionContext) CPUAction {
+	variant := dc.variant
+	stake := dc.snap.CurrentHand.Stake
+	S1 := variant.NextStake(stake)
+	S2 := variant.NextStake(S1)
+	level := variant.StakeLevel(stake)
+
+	// Mão imbatível na prática: aumenta sempre (sem ruído — quem tem o jogo não hesita).
+	if dc.strong >= 2 && dc.q >= 8 {
+		if S2 > S1 {
+			return CPUAction{Kind: "raise"}
+		}
+		return CPUAction{Kind: "accept"}
+	}
+
+	p := clamp(dc.handWinProb()*dc.selectionDiscount(), 0.02, 0.97)
+	lambda := dc.lossAversion()
+
+	foldEV := -float64(stake)
+	acceptEV := pointsEV(p, S1, lambda) + hesitation(0.25*stakeCalm(S1))
+	pAccept := sigmoid((acceptEV - foldEV) / 0.45)
+	// Parceiro que declarou manilha (com alguma credibilidade) muda a mão no
+	// 2x2: uma manilha a mais na dupla vale mais que qualquer conta da nossa
+	// própria mão — a dupla paga o truco inicial quase sempre.
+	// (só na 1ª vaza: depois dela, com a vaza perdida, uma manilha do parceiro
+	// volta a mão em apenas ~20% — a contamanda e a dupla corre)
+	if level == 0 && dc.snap.CurrentHand.Round == 1 && len(dc.snap.CurrentHand.TrickResults) == 0 &&
+		dc.ctx.hasPartnerSig && dc.ctx.partnerSig.Strength == PartnerStrengthManilha && dc.partnerWeight >= 0.4 {
+		pAccept = math.Max(pAccept, 0.9)
+		if dc.ctx.partnerSig.Intent == PartnerIntentTruco {
+			pAccept = 1
+		}
+	}
+	// Estratégia mista só contra pedido na 1ª vaza, antes de qualquer carta —
+	// é ali que o blefe mora. Pedido depois da 1ª vaza é aposta de valor de
+	// quem já fez a vaza: pagar "pra não ser blefado" é pagar caro por nada.
+	firstAsk := level == 0 && dc.snap.CurrentHand.Round == 1 && len(dc.snap.CurrentHand.TrickResults) == 0
+	if firstAsk && p < 0.45 {
+		// com mão fraca, paga na frequência que mata o lucro do blefe —
+		// variando com o temperamento (sangue frio paga mais). No 2x2 o piso
+		// cai pela metade para lixo puro (sem manilha, sem 3, sem 2 e parceiro
+		// calado): essa mão perde ~94% para quem pede na 1ª vaza com carta, e
+		// na dupla quem pede é bem mais aposta de valor do que blefe.
+		floor := dc.deterrenceFloor(level) * (0.6 + 0.4*dc.mind.nerve)
+		if dc.snap.NumPlayers == 4 && dc.effQuality() < 2.5 {
+			floor *= 0.6
+		}
+		pAccept = math.Max(pAccept, floor)
+	}
+	// Parceiro pediu calma ("corre", "não têm nada"): a dupla corre, a menos
+	// que a nossa própria mão se baste (duas manilhas) — vale acima do piso
+	// anti-blefe, porque o parceiro conhece a mão dele e nós não.
+	if dc.ctx.hasPartnerSig && dc.ctx.partnerSig.Intent == PartnerIntentFold && dc.partnerWeight >= 0.35 && dc.strong < 2 {
+		pAccept = math.Min(pAccept, 0.05)
+	}
+
+	raiseEV := math.Inf(-1)
+	foldOpp := dc.opp.foldRate()
+	if S2 > S1 && !(dc.strong == 0 && level >= 2) {
+		// aumentar expõe a mão a uma nova seleção: quem paga aumento tem carta
+		// (e, com a aposta já alta, quem pediu também) — a mão deles é
+		// selecionada duas vezes, então a nossa estimativa é descontada
+		pStay := p * 0.85 * dc.selectionDiscount()
+		raiseEV = foldOpp*float64(S1) + (1-foldOpp)*pointsEV(pStay, S2, lambda) + hesitation(0.3*stakeCalm(S2))
+	}
+
+	if raiseEV > acceptEV && raiseEV > foldEV {
+		if cpuFloat64() < sigmoid((raiseEV-math.Max(acceptEV, foldEV))/0.5)*(0.5+0.5*dc.mind.aggression) {
+			return CPUAction{Kind: "raise"}
+		}
+	}
+	if cpuFloat64() < pAccept {
+		return CPUAction{Kind: "accept"}
+	}
+	return CPUAction{Kind: "refuse"}
+}
+
+// considerAskTruco avalia pedir truco (ou aumentar a aposta sem pedido
+// pendente) comparando o valor esperado do pedido com o de seguir jogando.
+func considerAskTruco(dc decisionContext) (CPUAction, bool) {
+	variant := dc.variant
+	stake := dc.snap.CurrentHand.Stake
+	if stake >= 12 {
+		return CPUAction{}, false
+	}
+	level := variant.StakeLevel(stake)
+	S1 := variant.NextStake(stake)
+	lambda := dc.lossAversion()
+	p := dc.handWinProb()
+	playEV := pointsEV(p, stake, lambda)
+
+	// quanto o adversário costuma correr: menos na 1ª vaza com aposta inicial,
+	// bem menos quando a aposta já subiu
+	rawFoldOpp := dc.opp.foldRate()
+	foldOpp := rawFoldOpp
+	if !(level == 0 && dc.snap.CurrentHand.Round == 1) {
+		foldOpp *= 0.55
+	}
+	if dc.variant.IsMineiro() {
+		// no mineiro correr custa 2 dos 12 pontos (no paulista, 1): quem pede
+		// não conta tanto com a fuga do adversário para justificar o pedido
+		foldOpp *= 0.6
+	}
+	// blefe recém-pego: o adversário passa a pagar — o image manda calar um pouco
+	if dc.handCountSinceBluffCaught() <= 2 {
+		foldOpp *= 0.5
+	}
+	// se eles aceitam, a mão deles é selecionada (pagou = tem carta ou também
+	// blefa) — mas quem nunca corre não seleciona nada: paga com tudo
+	pPaid := clamp(p*(1-0.3*rawFoldOpp*(1-dc.opp.bluffRate())), 0.02, 0.97)
+	askEV := foldOpp*float64(stake) + (1-foldOpp)*pointsEV(pPaid, S1, lambda) + hesitation(0.3*stakeCalm(S1))
+
+	margin := 0.35 * (1 - dc.mind.aggression)
+	leadingTricks := dc.snap.CurrentHand.TrickWins[dc.team] > dc.snap.CurrentHand.TrickWins[1-dc.team]
+	if leadingTricks {
+		// quem fez a primeira vaza pede truco por direito: a margem cai
+		margin *= 0.15
+	}
+	if askEV-playEV <= margin {
+		return CPUAction{}, false
+	}
+	prob := sigmoid((askEV - playEV - margin) / 0.25)
+	// aposta de valor: com a mão claramente à frente (fez a 1ª vaza, pé que
+	// mata a mesa), quem pede não hesita — é o truco clássico de quem fez a
+	// primeira; a frequência só varia um pouco com o temperamento
+	if level == 0 && p >= 0.65 {
+		prob = math.Max(prob, 0.9+0.1*(dc.mind.aggression-0.5))
+	}
+	// blefe (mão fraca): só entra se for do temperamento, no degrau inicial e
+	// sem ter sido pego há pouco — e nunca vira rotina. Contra quem nunca
+	// correu ainda, blefe é prejuízo certo: a fração usada aqui é só a
+	// observada (sem prior), então a CPU não blefa "no escuro".
+	if dc.q < 2.0 && dc.strong == 0 && dc.snap.CurrentHand.Round == 1 {
+		if level > 0 || dc.handCountSinceBluffCaught() <= 2 {
+			return CPUAction{}, false
+		}
+		empFold := 0.0
+		if dc.opp.faced > 0 {
+			empFold = float64(dc.opp.folds) / float64(dc.opp.faced)
+		}
+		bluffEV := empFold*float64(stake) + (1-empFold)*pointsEV(clamp(0.2*(1-0.3*empFold), 0.02, 0.97), S1, lambda)
+		if bluffEV-playEV <= 0.15 {
+			return CPUAction{}, false
+		}
+		prob = sigmoid((bluffEV-playEV-0.15)/0.25) * (0.25 + 0.75*dc.mind.bluff)
+	}
+	if cpuFloat64() < prob {
+		return CPUAction{Kind: "ask_truco"}, true
+	}
+	return CPUAction{}, false
+}
+
+func (dc *decisionContext) handCountSinceBluffCaught() int {
+	if dc.mind.bluffCaughtHand == 0 {
+		return 99
+	}
+	return dc.handCount - dc.mind.bluffCaughtHand
 }
 
 // countStrongCards returns counts of strong (manilhas, power >= 100) and medium (3, 2, A — power 8-10) cards.
@@ -217,163 +957,63 @@ func evaluateHand(cards []Card, variant Variant, manilha Rank) float64 {
 	return total
 }
 
-// === Decisões de Truco ===
-
-func shouldAcceptRaise(s Snapshot, team int, effQuality float64, effStrong, ownStrong, medium int, ctx trickContext) bool {
-	stake := s.CurrentHand.Stake
-	level := s.Variant.Normalize().StakeLevel(stake)
-	ourWins := s.CurrentHand.TrickWins[team]
-	theirWins := s.CurrentHand.TrickWins[1-team]
-
-	// Parceiro pediu para correr/segurar: só aceita se a própria mão for muito forte ou já estiver com vantagem clara
-	if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFold {
-		if ownStrong >= 2 {
-			return true
-		}
-		if ourWins > theirWins && ownStrong >= 1 && level <= 2 {
-			return true
-		}
-		return false
-	}
-
-	// Parceiro afirmou ter manilha ou incentivou truco
-	if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthManilha && level <= 2 {
-		return true
-	}
-	if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentTruco && level <= 2 && effQuality >= 3.0 {
-		return true
-	}
-
-	// Parceiro afirmou estar fraco e nós também não temos manilha nem vantagem de vazas.
-	// No primeiro pedido da mão isso não é fuga automática: correr de todo
-	// truco na 1ª vaza entrega o ponto inicial de graça e transforma o blefe
-	// em estratégia dominante (bug reportado em 19/12/2026).
-	if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthWeak && ownStrong == 0 && ourWins <= theirWins && level >= 1 {
-		return false
-	}
-
-	// Sempre aceita com mão combinada muito forte
-	if effStrong >= 2 && effQuality >= 6 {
-		return true
-	}
-	// Aceita com 1 manilha (própria ou do parceiro) se a aposta ainda é razoável
-	if effStrong >= 1 && level <= 2 {
-		return true
-	}
-	// Aceita se já está vencendo as vazas e a aposta não é absurda
-	if ourWins > theirWins && level <= 3 {
-		return true
-	}
-	// Aceita aposta baixa com cartas médias no início
-	if level <= 1 && s.CurrentHand.Round <= 2 && (effStrong >= 1 || medium >= 2 || effQuality >= 3.2) {
-		return true
-	}
-	// Primeiro pedido da mão (truco na 1ª vaza): pagar pra ver com frequência
-	// razoável mesmo sem manilha. Fugir custa o ponto inicial e, se for a
-	// resposta padrão, pedir truco sempre vira estratégia dominante para o
-	// adversário. Com mão decente (qualidade >= 1.8, ex.: um 2 ou um 3) aceita;
-	// com mão fraca aceita numa fração das vezes — o suficiente para o blefe deixar de ser
-	// lucro garantido, sem pagar 3 pontos com lixo sempre.
-	// Exceção: se aceitar e perder fecha a partida para eles, mas correr
-	// ainda mantém o jogo vivo, o piso não se aplica.
-	if level == 0 && s.CurrentHand.Round == 1 {
-		variant := s.Variant.Normalize()
-		acceptLosesMatch := s.MatchPoints[1-team]+variant.NextStake(stake) >= TargetPoints
-		refuseKeepsAlive := s.MatchPoints[1-team]+stake < TargetPoints
-		if !(acceptLosesMatch && refuseKeepsAlive) {
-			if effQuality >= 1.8 {
-				return true
-			}
-			if cpuFloat64() < 0.30 {
-				return true
-			}
-		}
-	}
-	// Bluff ocasional: aceita aposta baixa mesmo com mão fraca (evita se parceiro disse estar seco)
-	if level <= 1 && (!ctx.hasPartnerSig || ctx.partnerSig.Strength != PartnerStrengthWeak) && cpuFloat64() < 0.30 {
-		return true
-	}
-	return false
-}
-
-func shouldRaiseOnResponse(s Snapshot, team int, effQuality float64, effStrong, ownStrong int, ctx trickContext) bool {
-	stake := s.CurrentHand.Stake
-	level := s.Variant.Normalize().StakeLevel(stake)
-	if stake >= 12 {
-		return false
-	}
-	if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFold && ownStrong < 2 {
-		return false
-	}
-	ourWins := s.CurrentHand.TrickWins[team]
-	theirWins := s.CurrentHand.TrickWins[1-team]
-
-	// Aumenta com manilhas fortes (próprias ou combinadas com parceiro)
-	if effStrong >= 3 && level <= 2 {
-		return true
-	}
-	if effStrong >= 2 && level <= 1 {
-		return true
-	}
-	if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthManilha && ownStrong >= 1 && level <= 2 {
-		return true
-	}
-	// Aumenta se está vencendo e tem mão decente
-	if ourWins > theirWins && effQuality >= 4.5 && level <= 2 {
-		return true
-	}
-	return false
-}
-
-func shouldAskTruco(s Snapshot, team int, effQuality float64, effStrong, ownStrong int, ctx trickContext) bool {
-	stake := s.CurrentHand.Stake
-	level := s.Variant.Normalize().StakeLevel(stake)
-	if stake >= 12 {
-		return false
-	}
-	if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFold && ownStrong < 2 {
-		return false
-	}
-	ourWins := s.CurrentHand.TrickWins[team]
-	theirWins := s.CurrentHand.TrickWins[1-team]
-
-	// Parceiro incentivou truco explicitamente
-	if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentTruco && level <= 2 && (effQuality >= 3.0 || ctx.partnerSig.Strength >= PartnerStrengthStrong) {
-		return true
-	}
-	// Parceiro afirmou estar fraco: só pede truco se a própria mão carregar sozinha
-	if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthWeak && ownStrong < 2 && ourWins <= theirWins {
-		return false
-	}
-
-	// Pede truco com mão muito forte
-	if effStrong >= 3 {
-		return true
-	}
-	// Pede truco com 2 manilhas (próprias ou 1 minha + 1 do parceiro)
-	if effStrong >= 2 && level <= 1 {
-		return true
-	}
-	// Pede truco se está vencendo vazas com mão combinada boa
-	if ourWins > theirWins && effQuality >= 5.0 && level <= 1 {
-		return true
-	}
-	// Pede truco se fizemos a primeira e temos carta forte + parceiro forte
-	if ctx.round1Status == 0 && effQuality >= 5.5 && level == 0 {
-		return true
-	}
-	// Bluff: pede truco com mão fraca às vezes (10% chance), desde que parceiro não tenha pedido calma
-	if level == 0 && s.CurrentHand.Round == 1 && (!ctx.hasPartnerSig || ctx.partnerSig.Strength != PartnerStrengthWeak) && cpuFloat64() < 0.10 {
-		return true
-	}
-	return false
-}
-
 // === Decisão de Carta e Jogo Virado (Face-Down) ===
+
+// Peso fixo das aberturas da 1ª vaza (o restante vem do temperamento): carta
+// forte (cpuOpenStrongBias) e carta fraca (cpuOpenWeakBias); o meio fica com o
+// resto. Variáveis para o harness de simulação calibrar; produção usa os
+// valores calibrados contra as estratégias exploradoras.
+var (
+	cpuOpenStrongBias   = 0.0
+	cpuOpenStrongTemper = 0.06
+	cpuOpenWeakBias     = 0.00
+	cpuOpenWeakTemper   = 0.0
+	cpuLeadStrongProb   = 1.0
+)
+
+// tieState resume, para a escolha de carta, o que um empate nesta vaza significa
+// segundo a regra oficial (paulista e mineira):
+// - 2ª vaza: 1ª decidida → empate fecha a mão para quem fez a 1ª; 1ª empatada → empate mantém a mão viva (3ª decide).
+// - 3ª vaza: 1 × 1 → empate fecha a mão para quem fez a 1ª; 1ª e 2ª empatadas → empate cancela a mão (ninguém pontua).
+type tieState struct {
+	wins  bool // empatar esta vaza fecha a mão para nós
+	draws bool // empatar mantém a mão viva (2ª vaza após 1ª empatada) ou cancela a mão (3ª após duas empatadas)
+	loses bool // empatar esta vaza fecha a mão para eles
+}
+
+func tieMeaning(s Snapshot, team int) tieState {
+	res := s.CurrentHand.TrickResults
+	// 2ª vaza: empatar fecha a mão para quem fez a 1ª (regra oficial paulista
+	// e mineira); com a 1ª empatada, o empate mantém a mão viva (a 3ª decide)
+	// em vez de entregá-la a quem vencer a 2ª.
+	if s.CurrentHand.Round == 2 && len(res) == 1 {
+		switch res[0] {
+		case team:
+			return tieState{wins: true}
+		case 1 - team:
+			return tieState{loses: true}
+		default:
+			return tieState{draws: true}
+		}
+	}
+	if s.CurrentHand.Round != 3 || len(res) < 2 {
+		return tieState{}
+	}
+	r0, r1 := res[0], res[1]
+	switch {
+	case r0 == team && r1 == 1-team:
+		return tieState{wins: true}
+	case r0 == 1-team && r1 == team:
+		return tieState{loses: true}
+	case r0 == -1 && r1 == -1:
+		return tieState{draws: true}
+	}
+	return tieState{}
+}
 
 // chooseCardToPlay decides which card to play and whether to play it face-down.
 // Returns (cardIndex, faceDown).
-func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int, bool) {
+func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext, mind cpuMind) (int, bool) {
 	variant := s.Variant.Normalize()
 	manilha := s.CurrentHand.Manilha
 	canFaceDown := s.CurrentHand.Round >= 2 && !s.CurrentHand.IsMaoDeFerro
@@ -384,10 +1024,14 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 	weakPower := variant.CardPower(cards[weakest], manilha)
 	strongPower := variant.CardPower(cards[strongest], manilha)
 
-	// Um empate nesta vaza vence a mão inteira se já vencemos a 1ª vaza.
-	tieWinsHand := ctx.round1Status == 0 && s.CurrentHand.Round >= 2
-	// Precisamos vencer (ou empatar se tieWinsHand) esta vaza para não perder a mão.
+	// Regra oficial de empates (paulista e mineira): 2ª vaza empatada fecha para
+	// quem fez a 1ª (ou mantém viva se a 1ª empatou); 3ª vaza empatada fecha para
+	// quem fez a 1ª (ou cancela a mão se 1ª e 2ª empataram).
+	tie := tieMeaning(s, team)
+	// Precisamos vencer (ou empatar quando o empate fecha a mão) esta vaza.
 	mustWinTrick := s.CurrentHand.Round == 3 || (s.CurrentHand.Round == 2 && (ctx.round1Status == 1 || ctx.round1Status == 2))
+	// A disposição a jogar virada varia com o temperamento.
+	faceDownAggro := 0.25 + 0.55*mind.bluff
 
 	// === Caso de última carta (1 carta na mão) ===
 	if len(cards) == 1 {
@@ -399,7 +1043,7 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 			// Se adversário está vencendo e nossa única carta não vence (nem empata quando empate ajuda), joga virada para não revelar blefe/fraqueza.
 			if leadingTeam != team {
 				canBeat := strongPower > tableBest
-				canTieToWin := tieWinsHand && strongPower == tableBest
+				canTieToWin := (tie.wins || tie.draws) && strongPower == tableBest
 				if !canBeat && !canTieToWin && !ctx.partnerStillToPlay {
 					return 0, true
 				}
@@ -410,15 +1054,32 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 
 	// === Sem cartas na mesa (abrindo a vaza) ===
 	if !hasTable {
-		// Rodada 2 após vencer a 1ª ("fizemos a primeira"):
-		// Cenário clássico de jogar virado! Esconde a carta fraca na 2ª vaza para guardar
-		// a carta forte para a 3ª (ou deixar o parceiro forte decidir) e induzir blefe/truco.
+		// Rodada 2 após vencer a 1ª ("fizemos a primeira").
 		if canFaceDown && s.CurrentHand.Round == 2 && ctx.round1Status == 0 {
 			partnerHasFirepower := ctx.hasPartnerSig && (ctx.partnerSig.Strength >= PartnerStrengthStrong || ctx.partnerSig.Intent == PartnerIntentFaceDown || ctx.partnerSig.Intent == PartnerIntentCover)
 			hasStrongBackup := strongPower >= 9 && weakPower <= 6
-			if partnerHasFirepower || (hasStrongBackup && (strongPower >= 100 || cpuFloat64() < 0.65)) {
+			if ctx.numPlayers == 2 {
+				// 1x1: carta virada entrega a 2ª vaza de graça (qualquer carta mata
+				// uma virada) e joga tudo para a 3ª, disputada por uma carta só.
+				// Quem abre com a mais forte tem duas chances de fechar a mão; a
+				// virada fica para o blefe ocasional ou quando não há o que esconder.
+				if cpuFloat64() < cpuLeadStrongProb {
+					return strongest, false
+				}
 				return weakest, true
 			}
+			// 4 jogadores: esconder a fraca guarda a forte para a 3ª (ou para o
+			// parceiro cobrir), mas com carta que fecha a mão é comum jogá-la.
+			if partnerHasFirepower {
+				return weakest, true
+			}
+			if hasStrongBackup {
+				if strongPower >= 100 || cpuFloat64() < faceDownAggro {
+					return weakest, true
+				}
+				return strongest, false
+			}
+			return weakest, true
 		}
 
 		// Rodada 2 após empate na 1ª ("cangou a primeira"): quem vence a 2ª leva a mão inteira!
@@ -433,24 +1094,47 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 				// Parceiro tem manilha e joga depois: podemos sair baixo para ele matar se precisar.
 				return weakest, false
 			}
+			if canFaceDown && weakPower <= 6 && cpuFloat64() < 0.2*faceDownAggro {
+				// Blefe raro: sai virado na vaza decisiva para guardar a forte — só
+				// quando o parceiro ainda pode salvar.
+				if ctx.partnerStillToPlay {
+					return weakest, true
+				}
+			}
 			return strongest, false
 		}
 
-		// Rodada 1: abertura estratégica
+		// Rodada 3 (decisiva): quem abre joga a mais forte — vencer fecha a mão,
+		// e um empate aqui só favorece a quem fez a 1ª vaza.
+		if s.CurrentHand.Round == 3 {
+			return strongest, false
+		}
+
+		// Rodada 1: abertura estratégica. Contra quem mata com a menor carta
+		// possível, abrir fraco (guardando as boas para as duas vazas seguintes)
+		// é o que mais vence mão — calibrado por simulação; a agressividade
+		// desloca um pouco da abertura para a carta forte.
 		if s.CurrentHand.Round == 1 && len(cards) >= 3 {
 			// Se parceiro disse que está fraco e temos carta forte, tentar fazer a primeira!
 			if ctx.hasPartnerSig && ctx.partnerSig.Strength == PartnerStrengthWeak && strongPower >= 9 {
 				return middleCardIndex(cards, variant, manilha), false
 			}
 			r := cpuFloat64()
-			if r < 0.12 {
+			pStrong := cpuOpenStrongBias + cpuOpenStrongTemper*mind.aggression
+			pWeak := pStrong + cpuOpenWeakBias + cpuOpenWeakTemper*(1-mind.aggression)
+			if r < pStrong {
 				return strongest, false
 			}
-			if r < 0.30 {
+			if r < pWeak {
 				return weakest, false
 			}
 			return middleCardIndex(cards, variant, manilha), false
 		}
+		return weakest, false
+	}
+
+	// Only face-down cards on the table (power 0): any card wins — spend the weakest.
+	if hasTable && tableBest < 0 && ctx.remainingAfterMe == 0 && leadingTeam != team {
 		return weakest, false
 	}
 
@@ -466,19 +1150,19 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 
 		// Jogar virado quando o time já garantiu a vaza:
 		// - Se somos o último a jogar ("pé"): SEMPRE vale esconder a carta fraca (custo zero, esconde informação).
-		// - Se parceiro garantiu com manilha (>=100) ou 2/3 com 1ª vaza já ganha: esconde o descarte.
+		// - Se parceiro garantiu com manilha (>=100) ou 2/3 com a 1ª vaza já ganha: esconde o descarte.
 		// - Se parceiro pediu explicitamente para jogar virada.
 		if canFaceDown {
 			if ctx.remainingAfterMe == 0 {
 				return weakest, true
 			}
-			if tableBest >= 100 || (tableBest >= 9 && ctx.round1Status == 0) {
+			if tableBest >= 100 || (tableBest >= 9 && ctx.round1Status == 0 && s.CurrentHand.Round == 2) {
 				return weakest, true
 			}
 			if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFaceDown {
 				return weakest, true
 			}
-			if weakPower <= 5 && cpuFloat64() < 0.30 {
+			if weakPower <= 5 && cpuFloat64() < 0.3*faceDownAggro/0.5 {
 				return weakest, true
 			}
 		}
@@ -486,14 +1170,14 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 	}
 
 	// === Adversário está vencendo (ou empatado) na mesa ===
-	// Se fizemos a 1ª vaza, empatar na 2ª ou 3ª já ganha a mão!
 	winner := lowestWinningCardIndex(cards, variant, manilha, tableBest)
 	tying := -1
-	if tieWinsHand {
+	if tie.wins || tie.draws {
 		tying = tyingCardIndex(cards, variant, manilha, tableBest)
 	}
 
-	// Se somos o último a jogar ("pé") e temos carta que vence (ou empata vencendo a mão), usar imediatamente!
+	// Se somos o último a jogar ("pé") e temos carta que vence (ou empata
+	// fechando/mantendo a mão), usar imediatamente!
 	if ctx.remainingAfterMe == 0 {
 		if winner >= 0 {
 			return winner, false
@@ -501,8 +1185,10 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 		if tying >= 0 {
 			return tying, false
 		}
-		// Não consegue vencer nem empatar: joga virada na rodada >= 2 para não entregar informação.
-		if canFaceDown {
+		// Não consegue vencer nem empatar a favor: joga virada na rodada >= 2
+		// para não entregar informação. Tendo perdido a 1ª, empatar a 2ª
+		// entrega a mão do mesmo jeito (leva quem fez a 1ª) — virada.
+		if canFaceDown && !(s.CurrentHand.Round == 2 && (tie.wins || tie.draws) && weakPower == tableBest) {
 			return weakest, true
 		}
 		return weakest, false
@@ -515,7 +1201,7 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 		(ctx.partnerSig.Strength == PartnerStrengthManilha || ctx.partnerSig.Intent == PartnerIntentCover) {
 		if s.CurrentHand.Round == 1 || (s.CurrentHand.Round == 2 && ctx.round1Status == 0) {
 			if winner < 0 || variant.CardPower(cards[winner], manilha) >= 100 {
-				if canFaceDown {
+				if canFaceDown && weakPower != tableBest {
 					return weakest, true
 				}
 				return weakest, false
@@ -523,32 +1209,21 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext) (int
 		}
 	}
 
-	// Se temos carta que empata e isso fecha a mão (fizemos a 1ª) e não temos vencedor barato, empatar é excelente.
+	// Se temos carta que empata e isso fecha a mão a nosso favor e não temos vencedor barato, empatar é excelente.
 	if winner < 0 && tying >= 0 {
 		return tying, false
 	}
 
 	if winner >= 0 {
-		winPower := variant.CardPower(cards[winner], manilha)
-		// Na rodada 2, se já fizemos a 1ª vaza e precisamos gastar uma manilha alta contra
-		// adversário que ainda joga depois, às vezes vale esconder a fraca virada para dominar a 3ª.
-		if canFaceDown && s.CurrentHand.Round == 2 && ctx.round1Status == 0 && ctx.opponentStillToPlay && winPower >= 103 && weakPower <= 6 {
-			if ctx.hasPartnerSig && ctx.partnerSig.Intent == PartnerIntentFaceDown {
-				return weakest, true
-			}
-		}
-		// Rodada 1: evitar gastar manilha logo de cara se ainda temos opções (30% de chance)
-		if winPower >= 100 && s.CurrentHand.Round == 1 && !mustWinTrick && len(cards) > 1 {
-			if cpuFloat64() < 0.30 {
-				return weakest, false
-			}
-		}
+		// Mata com a menor carta que ganha — sempre. Guardar a manilha para a
+		// 3ª vaza abrindo mão da 1ª custa caro: quem faz a primeira leva a mão
+		// ~72% e ganha o direito de pedir truco (red-team 19/12).
 		return winner, false
 	}
 
-	// Não pode ganhar nem empatar para vencer:
+	// Não pode ganhar nem empatar a favor:
 	// Na rodada >= 2, jogar virada esconde nossa carta fraca (e evita revelar o que sobrou).
-	if canFaceDown {
+	if canFaceDown && !(s.CurrentHand.Round == 2 && (tie.wins || tie.draws) && weakPower == tableBest) {
 		return weakest, true
 	}
 	return weakest, false

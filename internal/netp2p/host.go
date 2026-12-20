@@ -636,6 +636,19 @@ func (h *HostSession) Close() error {
 	return nil
 }
 
+// SeatOfChatAuthor devolve o assento cujo nome (saneado como no evento de
+// chat "[chat] <nome>: <texto>") é o autor informado, ou -1.
+func (h *HostSession) SeatOfChatAuthor(name string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for seat, n := range h.slots {
+		if chatguard.SanitizeName(n) == name {
+			return seat
+		}
+	}
+	return -1
+}
+
 func (h *HostSession) Slots() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
