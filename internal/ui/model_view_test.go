@@ -13,9 +13,7 @@ import (
 
 func newUIModelForTest(t *testing.T) UIModel {
 	t.Helper()
-	// Jogo com semente: primeiro entregador fixo (assento 0), então a mão
-	// começa no assento 1 — em partida real o primeiro entregador é sorteado.
-	g, err := truco.NewGameWithSeed([]string{"Jogador-1", "Jogador-2"}, []bool{false, false}, 7, 11)
+	g, err := truco.NewGame([]string{"Jogador-1", "Jogador-2"}, []bool{false, false})
 	if err != nil {
 		t.Fatalf("NewGame() error: %v", err)
 	}
@@ -27,12 +25,9 @@ func newUIModelForTest(t *testing.T) UIModel {
 
 func newUIModelForFourPlayers(t *testing.T) UIModel {
 	t.Helper()
-	// Jogo com semente: primeiro entregador fixo (assento 0), então a mão
-	// começa no assento 1 — em partida real o primeiro entregador é sorteado.
-	g, err := truco.NewGameWithSeedAndVariant(
+	g, err := truco.NewGame(
 		[]string{"joao", "CPU-2", "CPU-3", "CPU-4"},
 		[]bool{false, true, true, true},
-		truco.VariantPaulista, 7, 11,
 	)
 	if err != nil {
 		t.Fatalf("NewGame(4p) error: %v", err)
@@ -354,9 +349,7 @@ func TestOnlineFaceDownKeyRoutesWhenAvailable(t *testing.T) {
 }
 
 func TestShowsTrickEndOverlay(t *testing.T) {
-	// Jogo com semente: primeiro entregador fixo (assento 0), então a mão
-	// começa no assento 1 — em partida real o primeiro entregador é sorteado.
-	g, err := truco.NewGameWithSeed([]string{"Jogador-1", "Jogador-2"}, []bool{false, false}, 7, 11)
+	g, err := truco.NewGame([]string{"Jogador-1", "Jogador-2"}, []bool{false, false})
 	if err != nil {
 		t.Fatalf("NewGame() error: %v", err)
 	}
@@ -408,9 +401,7 @@ func TestShowsTrickEndOverlay(t *testing.T) {
 }
 
 func TestTrucoKeyRaisesWhenLocalTeamMustRespond(t *testing.T) {
-	// Jogo com semente: primeiro entregador fixo (assento 0), então a mão
-	// começa no assento 1 — em partida real o primeiro entregador é sorteado.
-	g, err := truco.NewGameWithSeed([]string{"Jogador-1", "Jogador-2"}, []bool{false, false}, 7, 11)
+	g, err := truco.NewGame([]string{"Jogador-1", "Jogador-2"}, []bool{false, false})
 	if err != nil {
 		t.Fatalf("NewGame() error: %v", err)
 	}
@@ -528,7 +519,7 @@ func TestLocalHandCardsAlwaysVisibleAcrossResolutions(t *testing.T) {
 	}
 
 	buildTwoPlayerWithPile := func() UIModel {
-		g, err := truco.NewGameWithSeed([]string{"joao", "CPU-2"}, []bool{false, true}, 7, 11)
+		g, err := truco.NewGame([]string{"joao", "CPU-2"}, []bool{false, true})
 		if err != nil {
 			t.Fatalf("NewGame(2p) error: %v", err)
 		}
@@ -825,7 +816,7 @@ func TestTrucoDisputeShowsExplicitRaiseAcceptFoldKeys(t *testing.T) {
 
 func TestTrucoDisputeAliasKeysRaiseAndFold(t *testing.T) {
 	// 's' raises when responding to Truco
-	g1, err := truco.NewGameWithSeed([]string{"Jogador-1", "Jogador-2"}, []bool{false, false}, 7, 11)
+	g1, err := truco.NewGame([]string{"Jogador-1", "Jogador-2"}, []bool{false, false})
 	if err != nil {
 		t.Fatalf("NewGame() error: %v", err)
 	}
@@ -846,7 +837,7 @@ func TestTrucoDisputeAliasKeysRaiseAndFold(t *testing.T) {
 	}
 
 	// 'c' folds (correr) when responding to Truco
-	g2, err := truco.NewGameWithSeed([]string{"Jogador-1", "Jogador-2"}, []bool{false, false}, 7, 11)
+	g2, err := truco.NewGame([]string{"Jogador-1", "Jogador-2"}, []bool{false, false})
 	if err != nil {
 		t.Fatalf("NewGame() error: %v", err)
 	}
