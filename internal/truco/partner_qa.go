@@ -444,6 +444,12 @@ func HandlePartnerChat(g *Game, humanID int, text string, locale string) (replyA
 	if !parsed.Matched {
 		return "", "", false
 	}
+	// A mesa inteira ouve o chat: a afirmação vale como sinal para o parceiro
+	// (abaixo) e como leitura — desconfiada — para os adversários da CPU.
+	// No fim da mão a IA confere a fala com as cartas reveladas.
+	if parsed.Strength != PartnerStrengthUnknown || parsed.Intent != PartnerIntentNone {
+		g.recordTalk(humanID, parsed.Strength, parsed.Intent, text)
+	}
 
 	isEN := strings.HasPrefix(strings.ToLower(locale), "en")
 
@@ -484,17 +490,71 @@ func HandlePartnerChat(g *Game, humanID int, text string, locale string) (replyA
 		}
 		g.SetPartnerSignal(humanID, sig)
 		if parsed.IsQuestion {
-			return cpuName, describeCPUHandReply(strong, medium, hq, isEN), true
+			return cpuName, g.disclose(cpuID, describeCPUHandReply(strong, medium, hq, isEN), strong, medium, hq, 0), true
 		}
-		return cpuName, acknowledgePartnerSignalReply(sig, strong, medium, hq, isEN), true
+		return cpuName, g.disclose(cpuID, acknowledgePartnerSignalReply(sig, strong, medium, hq, isEN), strong, medium, hq, ackDisclosure(sig, strong, medium, hq)), true
 	}
 
 	// 2. Usuário perguntou ao CPU ("tem algo?", "tá forte?")
 	if parsed.IsQuestion {
-		return cpuName, describeCPUHandReply(strong, medium, hq, isEN), true
+		return cpuName, g.disclose(cpuID, describeCPUHandReply(strong, medium, hq, isEN), strong, medium, hq, 0), true
 	}
 
 	return "", "", false
+}
+
+// recordTalk guarda a fala de um assento na mão atual (sob g.mu).
+func (g *Game) recordTalk(playerID int, strength PartnerStrength, intent PartnerIntent, text string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.recordTalkLocked(playerID, strength, intent, text)
+}
+
+// cpuDisclosure classifica o que a CPU revelou sobre a própria mão numa
+// resposta de chat (0 = não revelou força).
+type cpuDisclosure int
+
+// disclose devolve a resposta da CPU e registra, para os adversários, o
+// quanto ela deixou escapar sobre a própria mão — sinal de truco é público:
+// quem fala alto também informa a outra mesa.
+func (g *Game) disclose(cpuID int, reply string, strong, medium int, hq float64, override cpuDisclosure) string {
+	level := override
+	if level == 0 {
+		switch {
+		case strong >= 2:
+			level = cpuDisclosure(PartnerStrengthManilha)
+		case strong == 1:
+			level = cpuDisclosure(PartnerStrengthStrong)
+		case medium >= 2:
+			level = cpuDisclosure(PartnerStrengthMedium)
+		case medium == 1 || hq >= 1.5:
+			level = cpuDisclosure(PartnerStrengthMedium)
+		default:
+			level = cpuDisclosure(PartnerStrengthWeak)
+		}
+	}
+	if level > 0 {
+		g.recordTalk(cpuID, PartnerStrength(level), PartnerIntentNone, reply)
+	}
+	return reply
+}
+
+// ackDisclosure diz o que uma confirmação de sinal revelou de força própria
+// ("eu até tô forte aqui", "estamos secos"...).
+func ackDisclosure(sig PartnerSignal, strong, medium int, hq float64) cpuDisclosure {
+	switch {
+	case sig.Intent == PartnerIntentFold && strong >= 2:
+		return cpuDisclosure(PartnerStrengthStrong)
+	case (sig.Strength == PartnerStrengthManilha || sig.Strength == PartnerStrengthStrong) && (strong >= 1 || hq >= 3.5):
+		return cpuDisclosure(PartnerStrengthStrong)
+	case (sig.Strength == PartnerStrengthManilha || sig.Strength == PartnerStrengthStrong) && strong == 0 && hq < 1.5:
+		return cpuDisclosure(PartnerStrengthWeak)
+	case sig.Strength == PartnerStrengthWeak && (strong >= 2 || (strong == 1 && hq >= 4.5)):
+		return cpuDisclosure(PartnerStrengthStrong)
+	case sig.Strength == PartnerStrengthWeak && strong == 0 && hq < 1.5:
+		return cpuDisclosure(PartnerStrengthWeak)
+	}
+	return 0
 }
 
 func describeCPUHandReply(strong, medium int, hq float64, isEN bool) string {
