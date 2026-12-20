@@ -133,6 +133,17 @@ type Game struct {
 	trickPiles            []TrickPile
 	partnerSignals        map[int]PartnerSignal
 	partnerQuestionsAsked map[int]string
+
+	// Memória da IA (cpu_mind.go): temperamento por assento, leitura por time,
+	// fala da mesa com a credibilidade de quem falou, pedidos de truco da mão
+	// (para conferir blefe na revelação) e o registro ordenado das cartas
+	// jogadas na mão (alimenta a auditoria — vaza empatada também entra).
+	handPlayLog  []PlayedCard
+	minds        map[int]*cpuMind
+	reads        map[int]*teamRead
+	talk         map[int]TableTalk
+	cred         map[int]float64
+	asksThisHand map[int]askRecord
 }
 
 // NewGame cria uma partida de Truco Paulista (variante padrão).
@@ -151,7 +162,7 @@ func NewGameWithVariant(playerNames []string, cpuFlags []bool, variant Variant) 
 	if err != nil {
 		return nil, fmt.Errorf("falha ao inicializar RNG seguro: %w", err)
 	}
-	return newGameWithRNG(playerNames, cpuFlags, v, rng, defaultMixer, sources, false)
+	return newGameWithRNG(playerNames, cpuFlags, v, rng, defaultMixer, sources, false, -1)
 }
 
 // NewGameWithSeed cria uma partida paulista determinística (testes/replay).
@@ -165,10 +176,22 @@ func NewGameWithSeedAndVariant(playerNames []string, cpuFlags []bool, variant Va
 	if err != nil {
 		return nil, err
 	}
-	return newGameWithRNG(playerNames, cpuFlags, v, randv2.New(randv2.NewPCG(seedLo, seedHi)), nil, []string{"seed-determinístico"}, true)
+	return newGameWithRNG(playerNames, cpuFlags, v, randv2.New(randv2.NewPCG(seedLo, seedHi)), nil, []string{"seed-determinístico"}, true, -1)
 }
 
-func newGameWithRNG(playerNames []string, cpuFlags []bool, variant Variant, rng *randv2.Rand, mixer *EntropyMixer, sources []string, deterministic bool) (*Game, error) {
+// newSeededGameAtDealer é NewGameWithSeedAndVariant com o primeiro entregador
+// fixado (harness de simulação: sem isso todo jogo com semente começa com o
+// entregador no assento 0 e, em partidas curtas, o time do pé da 1ª vaza leva
+// uma vantagem sistemática que não existe numa mesa real, onde o corte sorteia).
+func newSeededGameAtDealer(playerNames []string, cpuFlags []bool, variant Variant, seedLo, seedHi uint64, firstDealer int) (*Game, error) {
+	v, err := ParseVariant(string(variant))
+	if err != nil {
+		return nil, err
+	}
+	return newGameWithRNG(playerNames, cpuFlags, v, randv2.New(randv2.NewPCG(seedLo, seedHi)), nil, []string{"seed-determinístico"}, true, firstDealer)
+}
+
+func newGameWithRNG(playerNames []string, cpuFlags []bool, variant Variant, rng *randv2.Rand, mixer *EntropyMixer, sources []string, deterministic bool, firstDealer int) (*Game, error) {
 	if len(playerNames) != 2 && len(playerNames) != 4 {
 		return nil, fmt.Errorf("quantidade de jogadores inválida: %d", len(playerNames))
 	}
@@ -199,7 +222,18 @@ func newGameWithRNG(playerNames []string, cpuFlags []bool, variant Variant, rng 
 			Team:           team,
 		})
 	}
-	g.startHandLocked(0)
+	// Quem entrega primeiro é sorteado (o "corte" do baralho na vida real). Com
+	// o entregador fixo no assento 0, partidas curtas (2–5 mãos) davam vantagem
+	// sistemática ao time que fica mais vezes no pé da 1ª vaza — quem responde
+	// à abertura faz a primeira em ~75% (red-team 19/12/2026). Jogos com semente
+	// (testes, paridade) mantêm o entregador 0 para serem reproduzíveis.
+	if firstDealer < 0 || firstDealer >= g.numPlayers {
+		firstDealer = 0
+		if !deterministic {
+			firstDealer = rng.IntN(g.numPlayers)
+		}
+	}
+	g.startHandLocked(firstDealer)
 	return g, nil
 }
 
@@ -338,6 +372,9 @@ func (g *Game) startHandLocked(dealer int) {
 	g.trickPiles = nil
 	g.partnerSignals = map[int]PartnerSignal{}
 	g.partnerQuestionsAsked = map[int]string{}
+	g.handPlayLog = nil
+	g.asksThisHand = nil
+	g.talk = map[int]TableTalk{}
 
 	for i := range g.players {
 		g.players[i].Hand = g.players[i].Hand[:0]
@@ -519,6 +556,7 @@ func (g *Game) playCard(playerID, handIndex int, faceDown bool) error {
 	}
 	g.players[pi].Hand = append(g.players[pi].Hand[:handIndex], g.players[pi].Hand[handIndex+1:]...)
 	g.hand.RoundCards = append(g.hand.RoundCards, PlayedCard{PlayerID: playerID, Card: card, FaceDown: faceDown})
+	g.handPlayLog = append(g.handPlayLog, PlayedCard{PlayerID: playerID, Card: card, FaceDown: faceDown})
 	if faceDown {
 		g.addLogLocked(fmt.Sprintf("%s jogou carta virada.", g.players[pi].Name))
 	} else {
@@ -624,17 +662,14 @@ func (g *Game) checkHandEndLocked() {
 	}
 
 	results := g.hand.TrickResults
-	if len(results) == 2 {
-		if results[0] == -1 && results[1] != -1 {
-			g.hand.WinnerTeam = results[1]
-			g.hand.Finished = true
-			return
-		}
-		if results[0] != -1 && results[1] == -1 {
-			g.hand.WinnerTeam = results[0]
-			g.hand.Finished = true
-			return
-		}
+	// Empate na 1ª vaza: quem fizer a 2ª leva a mão (e a mão termina aqui).
+	// Regra oficial: 1ª vaza decidida + empate na 2ª NÃO fecha a mão — decide-se
+	// na 3ª (empate na 3ª → leva quem fez a 1ª). Antes o motor encerrava a mão
+	// na 2ª vaza empatada e dava o ponto a quem fez a primeira (red-team 19/12).
+	if len(results) == 2 && results[0] == -1 && results[1] != -1 {
+		g.hand.WinnerTeam = results[1]
+		g.hand.Finished = true
+		return
 	}
 
 	if len(results) >= 3 {
@@ -643,18 +678,14 @@ func (g *Game) checkHandEndLocked() {
 		} else if g.hand.TrickWins[1] > g.hand.TrickWins[0] {
 			g.hand.WinnerTeam = 1
 		} else {
-			firstNonTie := -1
-			for _, r := range results {
-				if r != -1 {
-					firstNonTie = r
-					break
-				}
-			}
-			if firstNonTie != -1 {
-				g.hand.WinnerTeam = firstNonTie
-			} else {
-				// Regra oficial do Truco Paulista: 3 vazas empatadas cancelam a mão (ninguém pontua).
-				g.hand.WinnerTeam = -1
+			// Uma vaza para cada lado e uma empatada: a vaza empatada decide
+			// o critério. Empate na 3ª → quem fez a 1ª; empate na 2ª → a 3ª
+			// decide; três empatadas → ninguém pontua (regra oficial).
+			switch {
+			case results[2] == -1:
+				g.hand.WinnerTeam = results[0]
+			default:
+				g.hand.WinnerTeam = results[2]
 			}
 		}
 		g.hand.Finished = true
@@ -667,20 +698,16 @@ func (g *Game) finalizeHandAuditLocked() {
 		completed := CloneHandAudit(&g.handAudit)
 		rev := g.handReveal
 		rev.InitialHands = cloneInitialHands(g.handReveal.InitialHands)
-		var played []PlayedCard
-		for _, pile := range g.trickPiles {
-			for _, pc := range pile.Cards {
-				if pc.FaceDown {
-					pc.Card = Card{}
-				}
-				played = append(played, pc)
+		// Registro ordenado de TODAS as cartas jogadas na mão (inclusive os
+		// descartes das vazas empatadas, que não entram nos montes exibidos).
+		// Carta virada segue mascarada: o compromisso por assento permite ao
+		// cliente conferir a autenticidade sem o motor revelar a carta.
+		played := make([]PlayedCard, len(g.handPlayLog))
+		copy(played, g.handPlayLog)
+		for i := range played {
+			if played[i].FaceDown {
+				played[i].Card = Card{}
 			}
-		}
-		for _, pc := range g.hand.RoundCards {
-			if pc.FaceDown {
-				pc.Card = Card{}
-			}
-			played = append(played, pc)
 		}
 		rev.PlayedCards = played
 		completed.Reveal = &rev
@@ -690,6 +717,10 @@ func (g *Game) finalizeHandAuditLocked() {
 
 func (g *Game) finishHandLocked() {
 	team := g.hand.WinnerTeam
+	// Antes de embaralhar a próxima mão: confere blefes/falas com as cartas
+	// ainda reveláveis e atualiza a memória da IA.
+	g.verifyTalkAndAsksLocked()
+	g.noteHandResultLocked()
 	if team < 0 {
 		g.addLogLocked(fmt.Sprintf("Mão encerrada empatada (3 vazas empatadas). Ninguém pontua. Placar: %d x %d.", g.points[0], g.points[1]))
 		g.finalizeHandAuditLocked()
@@ -812,6 +843,12 @@ func (g *Game) AskTruco(playerID int) error {
 	g.hand.TrucoByTeam = team
 	g.hand.RaiseRequester = playerID
 	g.hand.Turn = g.nextResponderByTeamLocked(playerID, opponentTeam)
+	// Memória da IA: o pedido fica registrado para conferir, na revelação da
+	// mão, se era blefe (pedido cedo com mão fraca).
+	if g.asksThisHand == nil {
+		g.asksThisHand = map[int]askRecord{}
+	}
+	g.asksThisHand[playerID] = askRecord{Round: g.hand.Round, Level: variant.StakeLevel(g.hand.Stake)}
 	g.addLogLocked(fmt.Sprintf("%s pediu %s!", g.players[pi].Name, variant.RaiseLabel(variant.NextStake(g.hand.Stake))))
 	return nil
 }
@@ -839,6 +876,7 @@ func (g *Game) RespondTruco(playerID int, accept bool) error {
 		variant := g.variant.Normalize()
 		g.hand.Stake = variant.NextStake(g.hand.Stake)
 		g.addLogLocked(fmt.Sprintf("%s aceitou %s. Aposta agora vale %d.", g.players[pi].Name, variant.RaiseLabel(g.hand.Stake), g.hand.Stake))
+		g.readLocked(team).faced++
 		g.hand.PendingRaiseFor = -1
 		restoreTurn := g.hand.TurnBeforeRaise
 		if g.playerIndexByIDLocked(restoreTurn) < 0 {
@@ -854,6 +892,9 @@ func (g *Game) RespondTruco(playerID int, accept bool) error {
 
 	winner := 1 - g.hand.PendingRaiseFor
 	g.addLogLocked(fmt.Sprintf("%s correu do truco.", g.players[pi].Name))
+	r := g.readLocked(team)
+	r.faced++
+	r.folds++
 	g.hand.WinnerTeam = winner
 	g.hand.Finished = true
 	g.hand.PendingRaiseFor = -1
@@ -900,6 +941,7 @@ func (g *Game) RaiseTruco(playerID int) error {
 		g.hand.TurnBeforeRaise = g.hand.RaiseRequester
 	}
 	g.hand.Stake = acceptedStake
+	g.readLocked(team).faced++
 	opponentTeam := 1 - team
 	g.hand.PendingRaiseFor = opponentTeam
 	g.hand.TrucoByTeam = team
