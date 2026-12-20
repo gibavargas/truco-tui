@@ -153,8 +153,12 @@ func TestCPUFaceDownWhenCannotBeatTableInRound2(t *testing.T) {
 	}
 }
 
+// No 2x2, depois de fazer a 1ª vaza, abrir a 2ª com a carta fraca VIRADA
+// guarda a forte (Zap) para a 3ª — ou para o parceiro cobrir. (No 1x1 isso
+// não vale: a virada entrega a vaza e a mão vira uma carta contra uma carta;
+// lá quem abre com a forte tem duas chances de fechar.)
 func TestCPULeadsFaceDownRound2AfterWinningRound1WithStrongBackup(t *testing.T) {
-	g, err := NewGame([]string{"P0", "P1"}, []bool{true, true})
+	g, err := NewGame([]string{"P0", "P1", "P2", "P3"}, []bool{true, true, true, true})
 	if err != nil {
 		t.Fatalf("NewGame: %v", err)
 	}
@@ -184,7 +188,11 @@ func TestCPULeadsFaceDownRound2AfterWinningRound1WithStrongBackup(t *testing.T) 
 	}
 }
 
-func TestCPUTiesToWinHandAfterWinningRound1(t *testing.T) {
+// Regra oficial de empates (red-team 19/12/2026): empatar a 2ª vaza NÃO fecha
+// a mão — só o empate da 3ª vaza decide. Tendo feito a 1ª e sem carta que
+// vença a mesa, a CPU descarta a fraca VIRADA e guarda a forte para a 3ª
+// (decisiva; se a 3ª empatar, leva quem fez a 1ª — nós).
+func TestCPULeadsFaceDownRound2AfterWinningRound1WhenTableCannotBeBeaten(t *testing.T) {
 	g, err := NewGame([]string{"P0", "P1"}, []bool{true, true})
 	if err != nil {
 		t.Fatalf("NewGame: %v", err)
@@ -195,14 +203,14 @@ func TestCPUTiesToWinHandAfterWinningRound1(t *testing.T) {
 	g.hand.Round = 2
 	g.hand.Stake = 12
 	g.hand.Turn = 0
-	g.hand.TrickResults = []int{0} // vencemos a 1ª -> empatar a 2ª ganha a mão!
+	g.hand.TrickResults = []int{0} // vencemos a 1ª
 	g.hand.TrickWins = map[int]int{0: 1, 1: 0}
 	g.hand.RoundCards = []PlayedCard{
 		{PlayerID: 1, Card: Card{Rank: R3, Suit: Hearts}},
 	}
 	g.players[0].Hand = []Card{
 		{Rank: R5, Suit: Clubs},
-		{Rank: R3, Suit: Spades}, // empata com 3♥ e vence a mão!
+		{Rank: R3, Suit: Spades}, // empata o 3♥, mas guardar para a 3ª vale mais
 	}
 	g.mu.Unlock()
 
@@ -211,8 +219,43 @@ func TestCPUTiesToWinHandAfterWinningRound1(t *testing.T) {
 		"cpp": DecideCPUActionCpp,
 	} {
 		act := decide(g, 0)
+		if act.Kind != "play_facedown" || act.CardIndex != 0 {
+			t.Errorf("[%s] expected face-down discard of weakest (idx 0), keeping the 3 for R3, got %+v", name, act)
+		}
+	}
+}
+
+// Tendo PERDIDO a 1ª vaza, na 2ª vaza empatar mantém a mão viva (a 3ª
+// decide) — entregar a vaza de virada encerra a mão na hora.
+func TestCPUTiesInRound2AfterLosingRound1ToStayAlive(t *testing.T) {
+	g, err := NewGame([]string{"P0", "P1"}, []bool{true, true})
+	if err != nil {
+		t.Fatalf("NewGame: %v", err)
+	}
+
+	g.mu.Lock()
+	g.hand.Manilha = R4
+	g.hand.Round = 2
+	g.hand.Stake = 12
+	g.hand.Turn = 1
+	g.hand.TrickResults = []int{0} // perdemos a 1ª (time 0 fez)
+	g.hand.TrickWins = map[int]int{0: 1, 1: 0}
+	g.hand.RoundCards = []PlayedCard{
+		{PlayerID: 0, Card: Card{Rank: RQ, Suit: Hearts}}, // adversário abriu com Q♥
+	}
+	g.players[1].Hand = []Card{
+		{Rank: R6, Suit: Spades}, // não mata a mesa
+		{Rank: RQ, Suit: Clubs},  // empata a mesa: mão segue para a 3ª
+	}
+	g.mu.Unlock()
+
+	for name, decide := range map[string]func(*Game, int) CPUAction{
+		"go":  DecideCPUAction,
+		"cpp": DecideCPUActionCpp,
+	} {
+		act := decide(g, 1)
 		if act.Kind != "play" || act.CardIndex != 1 {
-			t.Errorf("[%s] expected face-up tying card (idx 1) to win hand immediately, got %+v", name, act)
+			t.Errorf("[%s] expected face-up tie with Q♣ (idx 1) to keep the hand alive, got %+v", name, act)
 		}
 	}
 }

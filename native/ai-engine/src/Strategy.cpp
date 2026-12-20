@@ -96,7 +96,11 @@ Decision Strategy::defaultPlay(const GameState& state, double faceDownAggression
     int strongPower = state.myHand[strong].power(state.manilha);
 
     bool canFaceDown = (state.round >= 2 && !state.isMaoDeFerro);
-    bool tieWinsHand = (state.round1Status == 0 && state.round >= 2);
+    // Regra oficial de empates (espelha o motor Go): um empate só fecha a mão
+    // na 3ª vaza — e a nosso favor quando fizemos a 1ª e a 2ª empatou (aí o
+    // adversário não tem vaza feita). Antes o engine tratava empate na 2ª
+    // vaza como vitória imediata de quem fez a primeira (red-team 19/12/2026).
+    bool tieWinsHand = (state.round == 3 && state.round1Status == 0 && state.theirTrickWins == 0);
     bool mustWinTrick = (state.round == 3) || (state.round == 2 && (state.round1Status == 1 || state.round1Status == 2));
 
     // === Single card left ===
@@ -127,6 +131,12 @@ Decision Strategy::defaultPlay(const GameState& state, double faceDownAggression
         // Classic Truco Paulista spot to lead face-down with a weak card to preserve
         // our strong card for Round 3 (or let strong partner decide) and bait Truco.
         if (canFaceDown && state.round == 2 && state.round1Status == 0) {
+            if (state.numPlayers == 2) {
+                // 1x1: a carta virada entrega a 2ª vaza de graça e joga a mão para
+                // a 3ª, disputada por uma carta só — quem abre com a mais forte tem
+                // duas chances de fechar. Espelha chooseCardToPlay no Go.
+                return {Decision::PLAY, strong};
+            }
             bool partnerFirepower = (state.partnerSignalStrength >= kSigStrengthStrong) ||
                                     (state.partnerSignalIntent == kSigIntentFaceDown) ||
                                     (state.partnerSignalIntent == kSigIntentCover);
@@ -155,8 +165,9 @@ Decision Strategy::defaultPlay(const GameState& state, double faceDownAggression
                 return {Decision::PLAY, middleCard(state.myHand, state.manilha)};
             }
             double r = random();
-            if (r < 0.12) return {Decision::PLAY, strong};
-            if (r < 0.30) return {Decision::PLAY, weak};
+            // Abertura: quase sempre a do meio (calibrado no harness Go); a forte
+            // só de vez em quando, a fraca nunca de cara no 1x1/2x2.
+            if (r < 0.08) return {Decision::PLAY, strong};
             return {Decision::PLAY, middleCard(state.myHand, state.manilha)};
         }
         return {Decision::PLAY, weak};
@@ -198,7 +209,14 @@ Decision Strategy::defaultPlay(const GameState& state, double faceDownAggression
     if (state.remainingAfterMe == 0) {
         if (winner >= 0) return {Decision::PLAY, winner};
         if (tying >= 0) return {Decision::PLAY, tying};
-        if (canFaceDown) return {Decision::PLAY_FACEDOWN, weak};
+        // 2ª vaza tendo perdido a 1ª: empatar mantém a mão viva (a 3ª decide).
+        if (state.round == 2 && state.round1Status == 1) {
+            int t = tyingCard(state.myHand, state.manilha, lead.bestPower);
+            if (t >= 0) return {Decision::PLAY, t};
+        }
+        // Virada não empata: na 2ª vaza, se a fraca empataria a mesa, jogá-la
+        // aberta vale mais (empate ali não é derrota).
+        if (canFaceDown && !(state.round == 2 && weakPower == lead.bestPower)) return {Decision::PLAY_FACEDOWN, weak};
         return {Decision::PLAY, weak};
     }
 
@@ -224,10 +242,8 @@ Decision Strategy::defaultPlay(const GameState& state, double faceDownAggression
                 return {Decision::PLAY_FACEDOWN, weak};
             }
         }
-        // Don't waste a manilha in round 1 unless we have to
-        if (p >= 100 && state.round == 1 && !mustWinTrick && state.myHand.size() > 1) {
-            if (random() < 0.30) return {Decision::PLAY, weak};
-        }
+        // Mata com a menor carta que ganha — sempre (guardar a manilha abrindo
+        // mão da 1ª vaza custa a vaza e o direito de pedir truco).
         return {Decision::PLAY, winner};
     }
 
