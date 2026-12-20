@@ -131,15 +131,8 @@ func TestCPUAlwaysAskFirstTrickSimulation(t *testing.T) {
 			t.Logf("%s %dx%d: exploiter %d x %d CPU em 1000 partidas (%.1f%%); pedidos na 1ª vaza=%d, CPU correu=%d (%.0f%%)",
 				variant, numPlayers/2, numPlayers/2, ew, cw, 100*winRate, asks, folds, 100*foldRate)
 			// Critério do bug: pedir truco sempre na primeira não pode ser
-			// estratégia dominante nem render fuga na maioria das vezes. No 2x2 a
-			// dupla com lixo puro corre mais (piso anti-blefe reduzido: contra
-			// quem pede com carta, pagar custa o dobro) — o teto sobe um pouco,
-			// a vitória do blefador continua limitada abaixo.
-			maxFold := 0.40
-			if numPlayers == 4 {
-				maxFold = 0.45
-			}
-			if foldRate > maxFold {
+			// estratégia dominante nem render fuga na maioria das vezes.
+			if foldRate > 0.40 {
 				t.Errorf("%s %d jogadores: CPU correu de %.0f%% dos pedidos na 1ª vaza (máx 40%%)",
 					variant, numPlayers, 100*foldRate)
 			}
