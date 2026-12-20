@@ -208,11 +208,13 @@ func stakeCalm(nextStake int) float64 {
 
 // simTail1v1 joga as vazas que sobrem no 1x1 com cartas conhecidas — a mão
 // da CPU e uma hipótese de mão do adversário — sob a política "abre com a mais
-// forte, mata com a menor que ganha, senão a mais fraca", empates pela regra
-// oficial (empate na 3ª vaza leva quem fez a 1ª). oppLead != nil quando o
-// adversário já abriu a vaza atual com essa carta; senão cpuLeads diz quem
-// abre. prior traz as vazas já decididas (índice 0 = CPU, 1 = adversário) e
-// madeFirst quem fez a 1ª. Devolve true se a CPU leva a mão.
+// forte, mata com a menor que ganha, empata quando o empate ajuda, senão a mais
+// fraca", seguindo a regra oficial de empates (1ª empatada → a 2ª decide;
+// 1ª decidida + empate na 2ª ou 3ª → leva quem fez a 1ª; 3 empatadas → ninguém).
+// oppLead != nil quando o adversário já abriu a vaza atual com essa carta;
+// senão cpuLeads diz quem abre. prior traz as vazas já decididas (índice 0 =
+// CPU, 1 = adversário) e madeFirst quem fez a 1ª (0 = CPU, 1 = adversário,
+// -1 = 1ª empatada). Devolve true se a CPU leva a mão.
 func simTail1v1(cpu, opp []Card, oppLead *Card, cpuLeads bool, prior [2]int, madeFirst int, variant Variant, manilha Rank) bool {
 	pow := func(c Card) int { return variant.CardPower(c, manilha) }
 	strongFirst := func(cards []Card) []Card {
@@ -249,30 +251,50 @@ func simTail1v1(cpu, opp []Card, oppLead *Card, cpuLeads bool, prior [2]int, mad
 			leadCard = hands[leader][0]
 			hands[leader] = hands[leader][1:]
 		}
-		resp := hands[1-leader]
+		responder := 1 - leader
+		resp := hands[responder]
 		idx := -1
 		for i, c := range resp {
 			if pow(c) > pow(leadCard) && (idx == -1 || pow(c) < pow(resp[idx])) {
 				idx = i
 			}
 		}
+		if idx == -1 && (madeFirst == responder || madeFirst == -1) {
+			for i, c := range resp {
+				if pow(c) == pow(leadCard) {
+					idx = i
+					break
+				}
+			}
+		}
 		if idx == -1 {
 			idx = len(resp) - 1 // mais fraca (ordenada forte→fraca)
 		}
 		respCard := resp[idx]
-		hands[1-leader] = append(append([]Card{}, resp[:idx]...), resp[idx+1:]...)
+		hands[responder] = append(append([]Card{}, resp[:idx]...), resp[idx+1:]...)
 		pl, pr := pow(leadCard), pow(respCard)
 		switch {
 		case pl > pr:
 			total[leader]++
+			if madeFirst == -1 {
+				return leader == 0
+			}
 		case pr > pl:
-			total[1-leader]++
-			leader = 1 - leader
+			total[responder]++
+			leader = responder
+			if madeFirst == -1 {
+				return leader == 0
+			}
 		default:
-			if round == 1 || len(hands[0])+len(hands[1]) == 0 {
+			if madeFirst != -1 {
+				// 1ª decidida + empate na 2ª ou na 3ª: leva quem fez a 1ª na hora.
 				return madeFirst == 0
 			}
-			// empate antes da última vaza: quem abriu volta a abrir
+			if round == 1 || len(hands[0]) == 0 || len(hands[1]) == 0 {
+				// Três vazas empatadas: ninguém pontua.
+				return false
+			}
+			// 1ª e 2ª empatadas: quem abriu volta a abrir a 3ª.
 		}
 	}
 	return total[0] > total[1]
@@ -296,9 +318,14 @@ func (dc *decisionContext) comeBackProb1v1() float64 {
 	pow := func(c Card) int { return variant.CardPower(c, manilha) }
 	res := dc.snap.CurrentHand.TrickResults
 	team := dc.team
-	madeFirst := 1
-	if len(res) > 0 && res[0] == team {
-		madeFirst = 0
+	madeFirst := -1
+	if len(res) > 0 {
+		switch res[0] {
+		case team:
+			madeFirst = 0
+		case 1 - team:
+			madeFirst = 1
+		}
 	}
 	var prior [2]int
 	for _, r := range res {
@@ -321,8 +348,11 @@ func (dc *decisionContext) comeBackProb1v1() float64 {
 		oppLead = &table
 	}
 	// quem abre a vaza atual quando ninguém jogou ainda: quem fez a vaza anterior
+	// (ou quem abriu a vaza empatada, via RoundStart).
 	cpuLeads := madeFirst == 0
-	if len(res) >= 2 && res[len(res)-1] == 1-team {
+	if len(res) > 0 && res[len(res)-1] == -1 {
+		cpuLeads = teamForPlayer(dc.snap.Players, dc.snap.CurrentHand.RoundStart) == team
+	} else if len(res) >= 2 && res[len(res)-1] == 1-team {
 		cpuLeads = false
 	} else if len(res) >= 2 && res[len(res)-1] == team {
 		cpuLeads = true
@@ -332,7 +362,7 @@ func (dc *decisionContext) comeBackProb1v1() float64 {
 	var pairs []pair
 	// Hipóteses de mão do adversário: pares (a, b) dentre as cartas não vistas
 	// que batem com o que a 1ª vaza revelou sobre o jogo dele.
-	if t1 := dc.trick1; len(t1) == 2 && len(res) == 1 && oppLead == nil {
+	if t1 := dc.trick1; len(t1) == 2 && len(res) == 1 && madeFirst != -1 && oppLead == nil {
 		lead, resp := t1[0], t1[1]
 		ourLead := teamForPlayer(dc.snap.Players, lead.PlayerID) == team
 		for i := 0; i < len(unseen); i++ {
@@ -376,6 +406,9 @@ func (dc *decisionContext) comeBackProb1v1() float64 {
 		if pow(dc.cards[0]) == pow(*oppLead) {
 			if madeFirst == 0 {
 				return 1
+			}
+			if madeFirst == -1 {
+				return 0.5
 			}
 			return 0
 		}
@@ -645,15 +678,21 @@ func (dc *decisionContext) handWinProb() float64 {
 		}
 	}
 
-	// Somos o pé da vaza e a nossa carta mata a mesa: a vaza é nossa.
+	// Somos o pé da vaza e a nossa carta mata a mesa (ou empata fechando a mão): a vaza/mão é nossa.
 	best, leading, hasTable := tableLeadState(dc.snap)
-	if hasTable && dc.ctx.remainingAfterMe == 0 {
+	if hasTable && dc.ctx.remainingAfterMe == 0 && len(dc.cards) > 0 {
 		strongest := strongestCardIndex(dc.cards, dc.variant, s.Manilha)
-		if leading != team && dc.variant.CardPower(dc.cards[strongest], s.Manilha) > best {
-			if s.Round == 3 || (s.Round == 2 && dc.ctx.round1Status == 0) {
+		topPower := dc.variant.CardPower(dc.cards[strongest], s.Manilha)
+		if leading != team {
+			if topPower > best {
+				if s.Round == 3 || (s.Round == 2 && (dc.ctx.round1Status == 0 || dc.ctx.round1Status == 2)) {
+					return 0.97
+				}
+				return clamp(0.62+0.15*edge, 0.5, 0.85)
+			}
+			if topPower == best && tieMeaning(dc.snap, team).wins {
 				return 0.97
 			}
-			return clamp(0.62+0.15*edge, 0.5, 0.85)
 		}
 	}
 
@@ -933,10 +972,12 @@ var (
 )
 
 // tieState resume, para a escolha de carta, o que um empate nesta vaza significa
-// segundo a regra oficial (a mão só acaba no empate da 3ª vaza).
+// segundo a regra oficial (paulista e mineira):
+// - 2ª vaza: 1ª decidida → empate fecha a mão para quem fez a 1ª; 1ª empatada → empate mantém a mão viva (3ª decide).
+// - 3ª vaza: 1 × 1 → empate fecha a mão para quem fez a 1ª; 1ª e 2ª empatadas → empate cancela a mão (ninguém pontua).
 type tieState struct {
 	wins  bool // empatar esta vaza fecha a mão para nós
-	draws bool // empatar esta vaza deixa a mão sem pontos
+	draws bool // empatar mantém a mão viva (2ª vaza após 1ª empatada) ou cancela a mão (3ª após duas empatadas)
 	loses bool // empatar esta vaza fecha a mão para eles
 }
 
@@ -960,9 +1001,9 @@ func tieMeaning(s Snapshot, team int) tieState {
 	}
 	r0, r1 := res[0], res[1]
 	switch {
-	case r0 == team && r1 == -1:
+	case r0 == team && r1 == 1-team:
 		return tieState{wins: true}
-	case r0 == 1-team && r1 == -1:
+	case r0 == 1-team && r1 == team:
 		return tieState{loses: true}
 	case r0 == -1 && r1 == -1:
 		return tieState{draws: true}
@@ -983,13 +1024,10 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext, mind
 	weakPower := variant.CardPower(cards[weakest], manilha)
 	strongPower := variant.CardPower(cards[strongest], manilha)
 
-	// Regra oficial de empates: pela 1ª e 2ª vaza empatada, só o empate da
-	// 3ª vaza decide (a nosso favor se fizemos a 1ª; contra se eles fizeram).
+	// Regra oficial de empates (paulista e mineira): 2ª vaza empatada fecha para
+	// quem fez a 1ª (ou mantém viva se a 1ª empatou); 3ª vaza empatada fecha para
+	// quem fez a 1ª (ou cancela a mão se 1ª e 2ª empataram).
 	tie := tieMeaning(s, team)
-	// Um empate sem ponto (duas empatadas) só interessa a quem está à frente no placar.
-	if tie.draws && s.MatchPoints[team] < s.MatchPoints[1-team] {
-		tie.draws = false
-	}
 	// Precisamos vencer (ou empatar quando o empate fecha a mão) esta vaza.
 	mustWinTrick := s.CurrentHand.Round == 3 || (s.CurrentHand.Round == 2 && (ctx.round1Status == 1 || ctx.round1Status == 2))
 	// A disposição a jogar virada varia com o temperamento.
@@ -1147,12 +1185,10 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext, mind
 		if tying >= 0 {
 			return tying, false
 		}
-		// Não consegue vencer nem empatar: joga virada na rodada >= 2 para não
-		// entregar informação — exceto quando a carta fraca EMPATA a mesa na
-		// 2ª vaza com a 1ª empatada (aí o empate mantém a mão viva; virada não
-		// empata). Tendo perdido a 1ª, empatar a 2ª entrega a mão do mesmo
-		// jeito (leva quem fez a 1ª) — virada.
-		if canFaceDown && !(s.CurrentHand.Round == 2 && weakPower == tableBest) {
+		// Não consegue vencer nem empatar a favor: joga virada na rodada >= 2
+		// para não entregar informação. Tendo perdido a 1ª, empatar a 2ª
+		// entrega a mão do mesmo jeito (leva quem fez a 1ª) — virada.
+		if canFaceDown && !(s.CurrentHand.Round == 2 && (tie.wins || tie.draws) && weakPower == tableBest) {
 			return weakest, true
 		}
 		return weakest, false
@@ -1185,10 +1221,9 @@ func chooseCardToPlay(s Snapshot, team int, cards []Card, ctx trickContext, mind
 		return winner, false
 	}
 
-	// Não pode ganhar nem empatar para vencer:
-	// Na rodada >= 2, jogar virada esconde nossa carta fraca (e evita revelar o que sobrou) —
-	// mas não quando ela empataria a mesa na 2ª vaza (empate ali mantém a mão viva).
-	if canFaceDown && !(s.CurrentHand.Round == 2 && weakPower == tableBest) {
+	// Não pode ganhar nem empatar a favor:
+	// Na rodada >= 2, jogar virada esconde nossa carta fraca (e evita revelar o que sobrou).
+	if canFaceDown && !(s.CurrentHand.Round == 2 && (tie.wins || tie.draws) && weakPower == tableBest) {
 		return weakest, true
 	}
 	return weakest, false

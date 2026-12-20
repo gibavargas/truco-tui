@@ -92,8 +92,8 @@ func (g *Game) mindLocked(playerID int) *cpuMind {
 	return m
 }
 
-// CPUmindFor devolve uma cópia do temperamento do assento (API para a IA).
-func (g *Game) CPUmindFor(playerID int) cpuMind {
+// cpuMindFor devolve uma cópia do temperamento do assento (uso interno do pacote).
+func (g *Game) cpuMindFor(playerID int) cpuMind {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return *g.mindLocked(playerID)
@@ -109,13 +109,6 @@ func (g *Game) readLocked(team int) *teamRead {
 		g.reads[team] = r
 	}
 	return r
-}
-
-// TeamReadFor devolve a leitura acumulada sobre um time (API para a IA).
-func (g *Game) TeamReadFor(team int) teamRead {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return *g.readLocked(team)
 }
 
 func (g *Game) credibilityLocked(playerID int) float64 {

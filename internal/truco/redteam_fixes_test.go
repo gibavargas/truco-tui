@@ -162,7 +162,7 @@ func TestTableTalkBuildsOrBurnsCredibility(t *testing.T) {
 // como blefe na leitura do time e marca o image do blefador quando perde a mão.
 func TestBluffAskIsReadAtReveal(t *testing.T) {
 	g := newLockedGame(t, []string{"P0", "CPU"}, []bool{false, true})
-	_ = g.CPUmindFor(1)
+	_ = g.cpuMindFor(1)
 	g.mu.Lock()
 	g.handReveal.InitialHands = [][]Card{
 		{{Rank: R4, Suit: Spades}, {Rank: R3, Suit: Hearts}, {Rank: R2, Suit: Spades}},
@@ -277,5 +277,139 @@ func TestJunkHandDoesNotPayToSeeIn2v2(t *testing.T) {
 	}
 	if r := r2; r < 0.40 {
 		t.Errorf("1x1: lixo deve continuar pagando de vez em quando o pedido da 1ª vaza (piso anti-blefe), pagou %.0f%%", 100*r)
+	}
+}
+
+// Regressões dos casos de borda da regra oficial de empates na IA (Go e C++):
+// 1) 3ª vaza em 1 × 1 tendo feito a 1ª: empatar fecha a mão a nosso favor —
+//    a única carta que empata tem que ser jogada ABERTA (nunca virada).
+// 2) 2ª vaza após 1ª empatada, mesmo atrás no placar: empatar mantém a mão viva
+//    (3ª decide) em vez de entregar a mão na hora — joga a carta que empata ABERTA.
+// 3) 2ª vaza após perder a 1ª: empatar entrega a mão do mesmo jeito — descarta
+//    VIRADA quando não pode vencer, mesmo se a carta mais fraca empataria a mesa.
+// 4) 3ª vaza após duas empatadas: empatar cancela a mão (0 pts) em vez de dar
+//    os pontos ao adversário — joga a única carta que empata ABERTA.
+func TestCPUTieRuleEdgeCasesGoAndCpp(t *testing.T) {
+	engines := map[string]func(*Game, int) CPUAction{
+		"go":  DecideCPUAction,
+		"cpp": DecideCPUActionCpp,
+	}
+
+	t.Run("R3_1x1_won_R1_ties_face_up_to_win", func(t *testing.T) {
+		g := newLockedGame(t, []string{"P0", "P1"}, []bool{true, true})
+		g.mu.Lock()
+		g.hand.Manilha = R4
+		g.hand.Round = 3
+		g.hand.Stake = 12
+		g.hand.Turn = 0
+		g.hand.TrickResults = []int{0, 1}
+		g.hand.TrickWins = map[int]int{0: 1, 1: 1}
+		g.hand.RoundCards = []PlayedCard{{PlayerID: 1, Card: Card{Rank: R3, Suit: Hearts}}}
+		g.players[0].Hand = []Card{{Rank: R3, Suit: Spades}}
+		g.mu.Unlock()
+		for name, decide := range engines {
+			act := decide(g, 0)
+			if act.Kind != "play" || act.CardIndex != 0 {
+				t.Errorf("[%s] 1×1 na 3ª (fez 1ª): deveria jogar 3♠ ABERTA para empatar e vencer a mão, got %+v", name, act)
+			}
+		}
+	})
+
+	t.Run("R2_after_R1_tie_behind_in_score_ties_face_up", func(t *testing.T) {
+		g := newLockedGame(t, []string{"P0", "P1"}, []bool{true, true})
+		g.mu.Lock()
+		g.points[0] = 2
+		g.points[1] = 8
+		g.hand.Manilha = R4
+		g.hand.Round = 2
+		g.hand.Stake = 12
+		g.hand.Turn = 0
+		g.hand.TrickResults = []int{-1}
+		g.hand.TrickWins = map[int]int{0: 0, 1: 0}
+		g.hand.RoundCards = []PlayedCard{{PlayerID: 1, Card: Card{Rank: RQ, Suit: Hearts}}}
+		g.players[0].Hand = []Card{
+			{Rank: R5, Suit: Spades},
+			{Rank: RQ, Suit: Clubs},
+		}
+		g.mu.Unlock()
+		for name, decide := range engines {
+			act := decide(g, 0)
+			if act.Kind != "play" || act.CardIndex != 1 {
+				t.Errorf("[%s] 2ª após 1ª empatada (atrás no placar): deveria empatar ABERTA com Q♣ (idx 1), got %+v", name, act)
+			}
+		}
+	})
+
+	t.Run("R2_after_lost_R1_weak_tying_card_still_facedown", func(t *testing.T) {
+		g := newLockedGame(t, []string{"P0", "P1"}, []bool{true, true})
+		g.mu.Lock()
+		g.hand.Manilha = R4
+		g.hand.Round = 2
+		g.hand.Stake = 12
+		g.hand.Turn = 1
+		g.hand.TrickResults = []int{0}
+		g.hand.TrickWins = map[int]int{0: 1, 1: 0}
+		g.hand.RoundCards = []PlayedCard{{PlayerID: 0, Card: Card{Rank: R5, Suit: Hearts}}}
+		g.players[1].Hand = []Card{
+			{Rank: R5, Suit: Spades},
+			{Rank: R5, Suit: Clubs},
+		}
+		g.mu.Unlock()
+		for name, decide := range engines {
+			act := decide(g, 1)
+			if act.Kind != "play_facedown" {
+				t.Errorf("[%s] 2ª após perder a 1ª sem vencedor: empatar perde do mesmo jeito, deveria descartar virada, got %+v", name, act)
+			}
+		}
+	})
+
+	t.Run("R3_after_two_ties_ties_face_up_to_cancel", func(t *testing.T) {
+		g := newLockedGame(t, []string{"P0", "P1"}, []bool{true, true})
+		g.mu.Lock()
+		g.points[0] = 2
+		g.points[1] = 8
+		g.hand.Manilha = R4
+		g.hand.Round = 3
+		g.hand.Stake = 12
+		g.hand.Turn = 0
+		g.hand.TrickResults = []int{-1, -1}
+		g.hand.TrickWins = map[int]int{0: 0, 1: 0}
+		g.hand.RoundCards = []PlayedCard{{PlayerID: 1, Card: Card{Rank: R3, Suit: Hearts}}}
+		g.players[0].Hand = []Card{{Rank: R3, Suit: Spades}}
+		g.mu.Unlock()
+		for name, decide := range engines {
+			act := decide(g, 0)
+			if act.Kind != "play" || act.CardIndex != 0 {
+				t.Errorf("[%s] 3ª após duas empatadas: deveria jogar 3♠ ABERTA para cancelar a mão, got %+v", name, act)
+			}
+		}
+	})
+}
+
+// simTail1v1 deve respeitar a regra oficial de empates: 1ª decidida + 2ª empatada
+// encerra imediatamente a favor de quem fez a 1ª; 1ª empatada + 2ª decidida encerra
+// imediatamente a favor de quem fez a 2ª.
+func TestSimTail1v1OfficialTieRules(t *testing.T) {
+	// CPU fez a 1ª (madeFirst=0), adversário já abriu a 2ª com K♥ (segurando 3♦
+	// para a 3ª); CPU tem K♠ e 4♣ (manilha = 7): empatar a 2ª com K♠ ganha na hora!
+	leadK := Card{Rank: RK, Suit: Hearts}
+	cpu := []Card{{Rank: RK, Suit: Spades}, {Rank: R4, Suit: Clubs}}
+	opp := []Card{{Rank: R3, Suit: Diamonds}}
+	if !simTail1v1(cpu, opp, &leadK, false, [2]int{1, 0}, 0, VariantPaulista, R7) {
+		t.Errorf("simTail1v1: 1ª nossa + 2ª empatada com K deveria fechar a mão a nosso favor na hora")
+	}
+	// Adversário fez a 1ª (madeFirst=1), CPU abre 2ª com K♠ (segurando Q♣),
+	// adversário tem K♥ e 4♦: adversário empata a 2ª com K♥ e leva a mão na hora!
+	cpu2 := []Card{{Rank: RK, Suit: Spades}, {Rank: RQ, Suit: Clubs}}
+	opp2 := []Card{{Rank: RK, Suit: Hearts}, {Rank: R4, Suit: Diamonds}}
+	if simTail1v1(cpu2, opp2, nil, true, [2]int{0, 1}, 1, VariantPaulista, R7) {
+		t.Errorf("simTail1v1: 1ª deles + 2ª empatada com K deveria fechar a mão a favor deles na hora")
+	}
+	// 1ª empatada (madeFirst=-1), CPU abre 2ª com 3♣ e vence K♥ (adversário ainda
+	// teria 2♦, mas a mão acaba na 2ª): CPU ganha na hora!
+	cpu3 := []Card{{Rank: R3, Suit: Clubs}, {Rank: R4, Suit: Spades}}
+	opp3 := []Card{{Rank: RK, Suit: Hearts}, {Rank: R2, Suit: Diamonds}}
+	if !simTail1v1(cpu3, opp3, nil, true, [2]int{0, 0}, -1, VariantPaulista, R7) {
+		t.Errorf("simTail1v1: 1ª empatada + 2ª nossa deveria fechar a mão a nosso favor na hora")
 	}
 }

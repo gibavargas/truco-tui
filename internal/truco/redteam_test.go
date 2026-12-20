@@ -40,14 +40,20 @@ func TestRedTeamInvariantsAndExploits(t *testing.T) {
 	maxWinRate := 0.56
 	// mineiro 2x2 é o modo mais apertado (partidas de ~4 mãos, truco dobra a
 	// aposta e correr entrega 2 dos 12 pontos): "pedir depois de fazer a 1ª
-	// vaza" fica em ~58% em 1000 partidas (TestRedTeamMineiro2v2PassiveExploiters
-	// trava esse número em 60%). Com 150 partidas o ruído é de ±8 pontos, então
-	// aqui o teto desse modo é folgado; os outros três modos ficam em 56%.
+	// vaza" fica em ~55–58% em 1000 partidas (TestRedTeamMineiro2v2PassiveExploiters
+	// trava esse número em 60%). Usamos ao menos 300 partidas nesse modo para
+	// conter o ruído amostral (em 150 partidas um desvio de 2σ já bateria 66%);
+	// os outros três modos ficam em 56%.
 	maxWinRateMineiro2v2 := 0.65
+	customMatches := os.Getenv("TRUCO_REDTEAM_MATCHES") != ""
 	for _, cfg := range redteamConfigs() {
 		exploiter := map[int]bool{0: true}
 		for i, pol := range rtPolicies() {
-			rep := rtRunScenario(t, cfg.variant, cfg.numPlayers, matches, pol, exploiter, int64(1000+i))
+			n := matches
+			if cfg.variant == VariantMineiro && cfg.numPlayers == 4 && !customMatches && n < 300 {
+				n = 300
+			}
+			rep := rtRunScenario(t, cfg.variant, cfg.numPlayers, n, pol, exploiter, int64(1000+i))
 			rtLogReport(t, rep)
 			if n := rtTotalAnomalies(rep); n > 0 {
 				for k, s := range rep.samples {

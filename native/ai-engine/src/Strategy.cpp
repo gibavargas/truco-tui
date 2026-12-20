@@ -101,8 +101,10 @@ Decision Strategy::defaultPlay(const GameState& state, double faceDownAggression
     // chega à 3ª quando a 2ª empata); 1ª e 2ª empatadas → a 3ª decide.
     bool tieWinsHand = (state.round1Status == 0 && state.round >= 2);
     // 1ª empatada: empatar a 2ª mantém a mão viva (a 3ª decide) em vez de
-    // entregá-la a quem vencer a 2ª.
+    // entregá-la a quem vencer a 2ª; na 3ª após duas empatadas, empatar cancela
+    // a mão (0 pontos em vez de entregar o ponto ao adversário).
     bool tieKeepsAlive = (state.round == 2 && state.round1Status == 2);
+    bool tieCancelsHand = (state.round == 3 && state.round1Status == 2);
     bool mustWinTrick = (state.round == 3) || (state.round == 2 && (state.round1Status == 1 || state.round1Status == 2));
 
     // === Single card left ===
@@ -113,7 +115,7 @@ Decision Strategy::defaultPlay(const GameState& state, double faceDownAggression
             }
             if (lead.leadingTeam != state.myTeam && lead.bestPower >= 0) {
                 bool canBeat = strongPower > lead.bestPower;
-                bool canTieToWin = tieWinsHand && strongPower == lead.bestPower;
+                bool canTieToWin = (tieWinsHand || tieCancelsHand) && strongPower == lead.bestPower;
                 if (!canBeat && !canTieToWin && !state.partnerStillToPlay) {
                     return {Decision::PLAY_FACEDOWN, 0};
                 }
@@ -211,9 +213,10 @@ Decision Strategy::defaultPlay(const GameState& state, double faceDownAggression
     if (state.remainingAfterMe == 0) {
         if (winner >= 0) return {Decision::PLAY, winner};
         if (tying >= 0) return {Decision::PLAY, tying};
-        // Virada não empata: na 2ª vaza, se a fraca empataria a mesa (mão
-        // nossa ou 1ª empatada), jogá-la aberta vale mais que a virada.
-        if (canFaceDown && !(state.round == 2 && weakPower == lead.bestPower)) return {Decision::PLAY_FACEDOWN, weak};
+        // Virada não empata: na 2ª vaza, se a fraca empataria a mesa a nosso
+        // favor (mão nossa ou 1ª empatada), jogá-la aberta vale mais que a
+        // virada; tendo perdido a 1ª, empatar entrega a mão do mesmo jeito.
+        if (canFaceDown && !((tieWinsHand || tieKeepsAlive) && weakPower == lead.bestPower)) return {Decision::PLAY_FACEDOWN, weak};
         return {Decision::PLAY, weak};
     }
 

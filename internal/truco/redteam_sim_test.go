@@ -175,12 +175,13 @@ func rtPolicies() []rtPolicy {
 	}
 }
 
-// rtReferee aplica a regra oficial de empates à sequência de vazas da mão e
-// devolve (vencedor, vazas jogadas). -1 = ninguém pontua; -2 = mão em curso.
+// rtReferee aplica a regra oficial de empates (paulista e mineira) à sequência
+// de vazas da mão e devolve (vencedor, vazas jogadas). -1 = ninguém pontua;
+// -2 = mão em curso.
 //
-// Empate na 1ª → decide a 2ª. 1ª decidida + empate na 2ª → decide a 3ª
-// (empate na 3ª → quem fez a 1ª). Duas empatadas → decide a 3ª (empate →
-// ninguém). Vence quem fizer 2 vazas.
+// Empate na 1ª → decide a 2ª. 1ª decidida + empate na 2ª → leva quem fez a 1ª
+// (mão encerra na 2ª). 1 × 1 + empate na 3ª → quem fez a 1ª. Duas empatadas →
+// decide a 3ª (empate na 3ª → ninguém). Vence quem fizer 2 vazas.
 func rtReferee(results []int) (int, int) {
 	if len(results) >= 2 {
 		if results[0] != -1 && results[1] == results[0] {
