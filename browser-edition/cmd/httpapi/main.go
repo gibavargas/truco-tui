@@ -237,6 +237,9 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}
 		return http.StatusOK, map[string]interface{}{"ok": true, "sessionId": id}
 	}
+	if action == "publicQueueCounts" {
+		return srv.publicQueueCounts()
+	}
 
 	bs := srv.store.get(sessionID)
 	if bs == nil {

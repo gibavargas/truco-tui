@@ -525,3 +525,65 @@ func TestLoopbackInviteKeyRewritesOnlyHost(t *testing.T) {
 		t.Fatalf("unparseable key should pass through, got %q", got)
 	}
 }
+
+func TestPublicQueueCountsReportsPerVariantAndSizeAndSweepsExpired(t *testing.T) {
+	srv := newAPIServer()
+	now := time.Now()
+	srv.queue.now = func() time.Time { return now }
+
+	readCounts := func() map[string]map[string]int {
+		t.Helper()
+		// Works without a session ID (read-only aggregate counts).
+		res := postAction(t, srv, "publicQueueCounts", "", nil)
+		if res["ok"] != true {
+			t.Fatalf("publicQueueCounts failed: %v", res)
+		}
+		raw, ok := res["queueCounts"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("missing queueCounts in %v", res)
+		}
+		out := make(map[string]map[string]int)
+		for _, variant := range []string{"paulista", "mineiro"} {
+			vmap := raw[variant].(map[string]interface{})
+			out[variant] = map[string]int{
+				"2": int(vmap["2"].(float64)),
+				"4": int(vmap["4"].(float64)),
+			}
+		}
+		return out
+	}
+
+	got := readCounts()
+	if got["paulista"]["2"] != 0 || got["paulista"]["4"] != 0 || got["mineiro"]["2"] != 0 || got["mineiro"]["4"] != 0 {
+		t.Fatalf("initial counts should be all zero, got %v", got)
+	}
+
+	p2 := createSession(t, srv)
+	p4a := createSession(t, srv)
+	p4b := createSession(t, srv)
+	m4 := createSession(t, srv)
+	joinQueue(t, srv, p2, "Ana", "paulista", 2)
+	joinQueue(t, srv, p4a, "Beto", "paulista", 4)
+	joinQueue(t, srv, p4b, "Caio", "paulista", 4)
+	joinQueue(t, srv, m4, "Duda", "mineiro", 4)
+
+	got = readCounts()
+	if got["paulista"]["2"] != 1 || got["paulista"]["4"] != 2 || got["mineiro"]["2"] != 0 || got["mineiro"]["4"] != 1 {
+		t.Fatalf("unexpected live counts: %v", got)
+	}
+
+	// Pairing paulista 2p drops its waiting count back to 0 while leaving others intact.
+	p2b := createSession(t, srv)
+	joinQueue(t, srv, p2b, "Eva", "paulista", 2)
+	got = readCounts()
+	if got["paulista"]["2"] != 0 || got["paulista"]["4"] != 2 || got["mineiro"]["4"] != 1 {
+		t.Fatalf("counts after 2p pairing mismatch: %v", got)
+	}
+
+	// Stale heartbeats are swept before counting.
+	now = now.Add(queueHeartbeatTTL + time.Second)
+	got = readCounts()
+	if got["paulista"]["4"] != 0 || got["mineiro"]["4"] != 0 {
+		t.Fatalf("expired entries must be swept from counts, got %v", got)
+	}
+}

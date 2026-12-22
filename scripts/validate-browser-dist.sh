@@ -51,6 +51,14 @@ cat <<'EOF' | sort >"$tmp_expected"
 ./favicon.ico
 ./favicon.png
 ./favicon.svg
+./fonts/LICENSE-DM-Sans.txt
+./fonts/LICENSE-DM-Serif-Display.txt
+./fonts/dm-sans-latin-ext.woff2
+./fonts/dm-sans-latin.woff2
+./fonts/dm-serif-display-italic-latin-ext.woff2
+./fonts/dm-serif-display-italic-latin.woff2
+./fonts/dm-serif-display-latin-ext.woff2
+./fonts/dm-serif-display-latin.woff2
 ./index.html
 EOF
 printf '%s\n' "$css_assets" "$js_assets" "$wasm_assets" "$wasm_exec_assets" >>"$tmp_expected"
@@ -106,6 +114,8 @@ if command -v curl >/dev/null 2>&1 && [[ -x "$api_bin" ]]; then
   curl -fsS "http://127.0.0.1:${port}/${js_assets#./}" >/dev/null
   curl -fsS "http://127.0.0.1:${port}/${wasm_assets#./}" >/dev/null
   curl -fsS "http://127.0.0.1:${port}/${wasm_exec_assets#./}" >/dev/null
+  curl -fsS "http://127.0.0.1:${port}/fonts/dm-sans-latin.woff2" >/dev/null
+  curl -fsS "http://127.0.0.1:${port}/fonts/dm-serif-display-latin.woff2" >/dev/null
 
   cleanup
   trap 'rm -f "$tmp_expected" "$tmp_actual"' EXIT

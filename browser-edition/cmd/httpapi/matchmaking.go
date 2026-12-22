@@ -316,6 +316,29 @@ func (srv *apiServer) leavePublicQueue(sessionID string) (int, map[string]interf
 	return http.StatusOK, srv.queueStatusResultLocked(sessionID, now)
 }
 
+// publicQueueCounts returns aggregate waiting counts per (variant, table size)
+// after sweeping stale heartbeat entries. Exposes counts only — never player
+// identities or session IDs.
+func (srv *apiServer) publicQueueCounts() (int, map[string]interface{}) {
+	q := srv.queue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.sweepLocked(q.now())
+	return http.StatusOK, map[string]interface{}{
+		"ok": true,
+		"queueCounts": map[string]interface{}{
+			appcore.VariantPaulista: map[string]int{
+				"2": len(q.waiting[queueKey{variant: appcore.VariantPaulista, numPlayers: 2}]),
+				"4": len(q.waiting[queueKey{variant: appcore.VariantPaulista, numPlayers: 4}]),
+			},
+			appcore.VariantMineiro: map[string]int{
+				"2": len(q.waiting[queueKey{variant: appcore.VariantMineiro, numPlayers: 2}]),
+				"4": len(q.waiting[queueKey{variant: appcore.VariantMineiro, numPlayers: 4}]),
+			},
+		},
+	}
+}
+
 // forget drops any queue entry/result for a session. Called when the
 // player starts something else (CPU game, invite host/join, reset) or the
 // browser session closes, so no ghost can be paired afterwards.
