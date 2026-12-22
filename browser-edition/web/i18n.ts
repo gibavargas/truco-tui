@@ -880,7 +880,7 @@ export function translate(locale: LocaleCode, key: string, ...args: Array<string
   const template = table[key] || translations["pt-BR"][key] || key;
   let out = template;
   for (const value of args) {
-    out = out.replace("%s", String(value));
+    out = out.replace("%s", () => String(value));
   }
   return out;
 }

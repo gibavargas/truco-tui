@@ -5332,7 +5332,7 @@ body:has(.page-shell:not(.page-shell-game)) {
 .page-shell:not(.page-shell-game) .locale-card.locale-pill select {
   width: auto;
   min-width: 118px;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0.2rem 0.35rem;
   border: 0;
   background: transparent;

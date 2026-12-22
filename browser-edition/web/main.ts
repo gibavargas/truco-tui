@@ -917,7 +917,7 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
   const payload = formPayload(form);
   if (typeof payload.name === "string") {
     payload.name = payload.name.trim();
-    if (!payload.name && (action === "startOnlineHost" || action === "joinPublicQueue")) {
+    if (!payload.name && (action === "startGame" || action === "startOnlineHost" || action === "joinPublicQueue")) {
       payload.name = t("name_placeholder");
     }
   }
