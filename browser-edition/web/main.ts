@@ -2010,14 +2010,20 @@ function renderPlayerCountToggle(
         <label class="format-option">
           <input type="radio" name="numPlayers" value="2" data-players-scope="${scope}"${selected === 2 ? " checked" : ""}>
           <span class="format-option-card">
-            <span class="format-card-title">${ICON_GAMEPAD}<strong>${escapeHtml(t("setup_players_2_short"))}</strong></span>
+            <span class="format-card-top">
+              <span class="radio-dot" aria-hidden="true"><span></span></span>
+              <span class="format-card-title">${ICON_GAMEPAD}<strong>${escapeHtml(t("setup_players_2_short"))}</strong></span>
+            </span>
             <small>${escapeHtml(t("setup_players_2_sub"))}</small>
           </span>
         </label>
         <label class="format-option">
           <input type="radio" name="numPlayers" value="4" data-players-scope="${scope}"${selected === 4 ? " checked" : ""}>
           <span class="format-option-card">
-            <span class="format-card-title">${ICON_USERS}<strong>${escapeHtml(t("setup_players_4_short"))}</strong></span>
+            <span class="format-card-top">
+              <span class="radio-dot" aria-hidden="true"><span></span></span>
+              <span class="format-card-title">${ICON_USERS}<strong>${escapeHtml(t("setup_players_4_short"))}</strong></span>
+            </span>
             <small>${escapeHtml(t("setup_players_4_sub"))}</small>
           </span>
         </label>
