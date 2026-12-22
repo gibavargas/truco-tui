@@ -69,4 +69,43 @@ assert.equal(inv.resolveInviteRoleConflict("opponent", 1, 0, 2), "");
 assert.equal(inv.resolveInviteRoleConflict("", 1, 0, 4), "");
 assert.equal(inv.resolveInviteRoleConflict("partner", 0, 0, 4), "");
 
+// --- parseInviteMeta / shouldAskInviteRole / buildInviteLinkUrl --------------
+assert.deepEqual(inv.parseInviteMeta("?convite=abc"), {
+  hostName: "",
+  variant: "",
+  numPlayers: 0,
+});
+assert.deepEqual(
+  inv.parseInviteMeta("?convite=abc&anfitriao=++Jo%C3%A3o%20%20Silva++&variante=Mineiro&jogadores=2"),
+  {
+    hostName: "João Silva",
+    variant: "mineiro",
+    numPlayers: 2,
+  },
+);
+assert.equal(inv.parseInviteMeta("?convite=abc&variante=carioca&jogadores=9").variant, "");
+assert.equal(inv.parseInviteMeta("?convite=abc&jogadores=9").numPlayers, 0);
+assert.equal(inv.parseInviteMeta("?anfitriao=123456789012345678901234567890").hostName.length, 24);
+
+assert.equal(inv.shouldAskInviteRole({ hostName: "Ana", variant: "paulista", numPlayers: 2 }), false);
+assert.equal(inv.shouldAskInviteRole({ hostName: "Ana", variant: "paulista", numPlayers: 4 }), true);
+assert.equal(inv.shouldAskInviteRole({ hostName: "", variant: "", numPlayers: 0 }), true);
+
+const shareUrl = inv.buildInviteLinkUrl("https://truco.jvguidi.com.br/#old?foo=bar", "KEY123", {
+  hostName: "Vó Maria",
+  variant: "paulista",
+  numPlayers: 4,
+});
+const parsedShare = new URL(shareUrl);
+assert.equal(parsedShare.hash, "");
+assert.equal(parsedShare.searchParams.get("convite"), "KEY123");
+assert.equal(parsedShare.searchParams.get("anfitriao"), "Vó Maria");
+assert.equal(parsedShare.searchParams.get("variante"), "paulista");
+assert.equal(parsedShare.searchParams.get("jogadores"), "4");
+assert.deepEqual(inv.parseInviteMeta(parsedShare.search), {
+  hostName: "Vó Maria",
+  variant: "paulista",
+  numPlayers: 4,
+});
+
 console.log("invite flow tests passed");

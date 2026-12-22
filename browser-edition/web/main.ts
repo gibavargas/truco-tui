@@ -12,8 +12,13 @@ import { renderTutorial } from "./tutorial";
 import { renderPrivacy } from "./privacy";
 import {
   actualGuestRole,
+  buildInviteLinkUrl,
+  EMPTY_INVITE_META,
+  parseInviteMeta,
   resolveInviteRoleConflict,
+  shouldAskInviteRole,
   shouldShowInviteGate,
+  type InviteMeta,
   type InviteRoleChoice,
   type InviteRoleConflict,
 } from "./invite";
@@ -128,6 +133,7 @@ interface AppState {
   playerName: string;
   relayURL: string;
   pendingInvite: string;
+  inviteMeta: InviteMeta;
   inviteRole: InviteRoleChoice;
   inviteRoleNotice: InviteRoleConflict;
   /** User's preferred variant for solo play and tables they host (persisted). */
@@ -150,6 +156,7 @@ interface AppState {
   agentName: string;
   agentRole: "auto" | "partner" | "opponent";
   agentSoloPlayers: 2 | 4;
+  agentSetupOpen: boolean;
   openAgentPanel: boolean;
   error: string;
   busyForm: string;
@@ -210,6 +217,7 @@ if (PERF_HUD_ENABLED) {
 }
 
 const initialInviteFromUrl = extractInviteFromLocation();
+const initialInviteMetaFromUrl = initialInviteFromUrl ? parseInviteMeta(window.location.search) : EMPTY_INVITE_META;
 const initialAgentParams = extractAgentParamsFromLocation();
 
 const initialSessionId = sessionStorage.getItem(SESSION_KEY) || "";
@@ -225,7 +233,8 @@ const state: AppState = {
     : (localStorage.getItem(PLAYER_KEY) || ""),
   relayURL: localStorage.getItem(RELAY_KEY) || "",
   pendingInvite: initialInviteFromUrl,
-  inviteRole: "partner",
+  inviteMeta: initialInviteMetaFromUrl,
+  inviteRole: initialInviteMetaFromUrl.numPlayers === 2 ? "opponent" : "partner",
   inviteRoleNotice: "",
   variant: initialAgentParams.variant || normalizeVariant(localStorage.getItem(VARIANT_KEY)),
   tutorialOpen: window.location.hash === "#how-to-play" || window.location.hash === "#como-jogar",
@@ -234,9 +243,9 @@ const state: AppState = {
   privacyLang: window.location.hash === "#privacy" ? "en-US" : window.location.hash === "#privacidade" ? "pt-BR" : readLocale(localStorage.getItem(LOCALE_KEY)),
   matchStartedSeen: false,
   queue: null,
-  onlineTab: initialInviteFromUrl ? "join" : "public",
+  onlineTab: initialInviteFromUrl ? "join" : "host",
   offlinePlayers: 2,
-  onlinePlayers: 2,
+  onlinePlayers: 4,
   agentMode: initialAgentParams.agentMode,
   agentAutoJoinPending: Boolean(initialInviteFromUrl && initialAgentParams.autojoin),
   agentAutoStartMode: initialAgentParams.autostart,
@@ -244,6 +253,7 @@ const state: AppState = {
   agentName: initialAgentParams.name || "LLM-Agent",
   agentRole: initialAgentParams.role,
   agentSoloPlayers: initialAgentParams.players,
+  agentSetupOpen: false,
   openAgentPanel: false,
   error: "",
   busyForm: "",
@@ -393,9 +403,17 @@ root.addEventListener("click", (event) => {
     return;
   }
 
+  const toggleAgentSetup = target.closest<HTMLElement>("[data-toggle-agent-setup]");
+  if (toggleAgentSetup) {
+    state.agentSetupOpen = !state.agentSetupOpen;
+    render();
+    return;
+  }
+
   const dismissInvite = target.closest<HTMLElement>("[data-dismiss-invite]");
   if (dismissInvite) {
     state.pendingInvite = "";
+    state.inviteMeta = EMPTY_INVITE_META;
     state.inviteRoleNotice = "";
     clearInviteFromUrl();
     render();
@@ -899,6 +917,9 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
   const payload = formPayload(form);
   if (typeof payload.name === "string") {
     payload.name = payload.name.trim();
+    if (!payload.name && (action === "startOnlineHost" || action === "joinPublicQueue")) {
+      payload.name = t("name_placeholder");
+    }
   }
   if ((action === "startGame" || action === "startOnlineHost" || action === "joinPublicQueue") && !payload.variant) {
     payload.variant = state.variant;
@@ -978,6 +999,7 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
         ? resolveInviteRoleConflict(requestedInviteRole, localSlot.seat, lobby.host_seat, lobby.num_players || slots.length)
         : "";
       state.pendingInvite = "";
+      state.inviteMeta = EMPTY_INVITE_META;
       clearInviteFromUrl();
     }
     if (formId === "startAgentHost") {
@@ -1811,6 +1833,51 @@ function restoreFocusState(stateToRestore: FocusState | null): void {
   }
 }
 
+const ICON_ARROW_RIGHT = `<svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>`;
+const ICON_ARROW_UP_RIGHT = `<svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg>`;
+const ICON_BOOK = `<svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></svg>`;
+const ICON_CHECK = `<svg class="ui-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`;
+const ICON_GAMEPAD = `<svg class="ui-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="10" y1="11" y2="11"/><line x1="8" x2="8" y1="9" y2="13"/><line x1="15" x2="15.01" y1="12" y2="12"/><line x1="18" x2="18.01" y1="10" y2="10"/><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z"/></svg>`;
+const ICON_USERS = `<svg class="ui-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`;
+const ICON_ZAP = `<svg class="ui-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg>`;
+const ICON_SHIELD = `<svg class="ui-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>`;
+const ICON_GLOBE = `<svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>`;
+const ICON_BOT = `<svg class="ui-icon" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>`;
+const ICON_HEART = `<svg class="ui-icon" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>`;
+const ICON_SPARKLES = `<svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>`;
+const ICON_LINK = `<svg class="ui-icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`;
+const ICON_SWORDS = `<svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/><line x1="19" x2="21" y1="21" y2="19"/><polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5"/><line x1="5" x2="9" y1="14" y2="18"/><line x1="7" x2="4" y1="17" y2="20"/><line x1="3" x2="5" y1="19" y2="21"/></svg>`;
+
+function renderPlayingCardArt(rank: string, suit: string, extraClass: string): string {
+  const isRed = suit === "♥" || suit === "♦";
+  return `
+    <div class="playing-card${isRed ? " red-suit" : ""} ${extraClass}">
+      <span class="card-corner">${rank}<small>${suit}</small></span>
+      <span class="card-suit">${suit}</span>
+      <span class="card-corner bottom">${rank}<small>${suit}</small></span>
+    </div>`;
+}
+
+function renderSiteBrand(href = "#jogar"): string {
+  return `
+    <a class="brand" href="${href}" aria-label="Truco">
+      <span class="brand-icon" aria-hidden="true">♣</span>
+      <span>truco<span class="brand-dot">.</span></span>
+      <span class="edition">${escapeHtml(t("app_stamp"))}</span>
+    </a>`;
+}
+
+function renderLocaleForm(locale: LocaleCode, busy: boolean, selectId = "locale-select"): string {
+  return `
+    <form class="locale-card locale-pill" data-api-action="setLocale" data-form-id="setLocale">
+      <label class="sr-only" for="${selectId}">${escapeHtml(t("locale_label"))}</label>
+      ${ICON_GLOBE}
+      <select id="${selectId}" name="locale" aria-label="${escapeHtml(t("locale_label"))}" ${busy ? "disabled" : ""}>
+        ${localeOptions(locale)}
+      </select>
+    </form>`;
+}
+
 function renderAppContent(): string {
   const locale = state.locale;
   const busy = state.busyForm !== "";
@@ -1821,39 +1888,29 @@ function renderAppContent(): string {
         <button type="button" class="banner-dismiss" data-dismiss-error="true" aria-label="${escapeHtml(t("banner_close"))}">×</button>
       </section>`
     : "";
-  const heroVariant = screenVariant();
   const chrome = view === "game" || view === "tutorial" || view === "privacy" || view === "invite" ? "" : `
-        <header class="hero-card">
-          <div class="hero-brand-wrap">
-            <div class="hero-emblem" aria-hidden="true">
-              <span class="emblem-card emblem-card-back">4♣</span>
-              <span class="emblem-card emblem-card-front">7♥</span>
-            </div>
-            <div class="hero-copy">
-              <div class="hero-title-row">
-                <h1>${escapeHtml(t(`variant_${heroVariant}_name`))}</h1>
-                <span class="hero-stamp">${escapeHtml(t("app_stamp"))}</span>
-              </div>
-              <p class="hero-subtitle">${escapeHtml(t("title_sub"))}</p>
-              <button type="button" class="tutorial-hero-link${state.locale === "en-US" ? " tutorial-hero-link-highlight" : ""}" data-open-tutorial="true">
-                <span aria-hidden="true">🃏</span>
-                <span><strong>${escapeHtml(t(state.locale === "en-US" ? "tutorial_link_new" : "tutorial_link"))}</strong>
-                <small>${escapeHtml(t("tutorial_link_hint"))}</small></span>
-                <span aria-hidden="true">→</span>
-              </button>
-            </div>
-          </div>
-          <form class="locale-card" data-api-action="setLocale" data-form-id="setLocale">
-            <label for="locale-select">${escapeHtml(t("locale_label"))}</label>
-            <select id="locale-select" name="locale" ${busy ? "disabled" : ""}>
-              ${localeOptions(locale)}
-            </select>
-          </form>
+        <header class="site-header hero-card">
+          ${renderSiteBrand(view === "setup" ? "#jogar" : "#")}
+          <nav class="site-nav" aria-label="${escapeHtml(t("setup_title"))}">
+            <button type="button" class="nav-rules-btn" data-open-tutorial="true">
+              ${ICON_BOOK}
+              <span>${escapeHtml(t("nav_how_to_play"))}</span>
+              ${ICON_ARROW_UP_RIGHT}
+            </button>
+            <span class="nav-divider" aria-hidden="true"></span>
+            ${renderLocaleForm(locale, busy, "locale-select")}
+          </nav>
         </header>`;
 
   const footer = view === "game" || view === "privacy" ? "" : `
       <footer class="app-footer">
-        <button type="button" class="app-footer-link" data-open-privacy="true">${escapeHtml(t("privacy_link"))}</button>
+        <span class="footer-brand">♣ truco<span class="brand-dot">.</span></span>
+        <span class="footer-tagline">${escapeHtml(t("footer_tagline"))}</span>
+        <div class="footer-meta">
+          <button type="button" class="app-footer-link" data-open-privacy="true">${escapeHtml(t("privacy_link"))}</button>
+          <span class="footer-sep" aria-hidden="true">·</span>
+          <span class="footer-love">${escapeHtml(t("footer_classic"))} ${ICON_HEART}</span>
+        </div>
       </footer>`;
   return `
     <main class="app-shell app-shell-${view === "starting" ? "lobby" : view}">
@@ -1941,22 +1998,26 @@ function renderView(): string {
   }
 }
 
-function renderPlayerCountToggle(scope: "offline" | "online" | "agent-solo", selected: 2 | 4): string {
+function renderPlayerCountToggle(
+  scope: "offline" | "online" | "agent-solo",
+  selected: 2 | 4,
+  legendText = t("setup_players"),
+): string {
   return `
     <fieldset class="format-fieldset">
-      <legend>${escapeHtml(t("setup_players"))}</legend>
+      <legend class="field-label">${escapeHtml(legendText)}</legend>
       <div class="format-toggle-grid">
         <label class="format-option">
           <input type="radio" name="numPlayers" value="2" data-players-scope="${scope}"${selected === 2 ? " checked" : ""}>
           <span class="format-option-card">
-            <strong>${escapeHtml(t("setup_players_2_short"))}</strong>
+            <span class="format-card-title">${ICON_GAMEPAD}<strong>${escapeHtml(t("setup_players_2_short"))}</strong></span>
             <small>${escapeHtml(t("setup_players_2_sub"))}</small>
           </span>
         </label>
         <label class="format-option">
           <input type="radio" name="numPlayers" value="4" data-players-scope="${scope}"${selected === 4 ? " checked" : ""}>
           <span class="format-option-card">
-            <strong>${escapeHtml(t("setup_players_4_short"))}</strong>
+            <span class="format-card-title">${ICON_USERS}<strong>${escapeHtml(t("setup_players_4_short"))}</strong></span>
             <small>${escapeHtml(t("setup_players_4_sub"))}</small>
           </span>
         </label>
@@ -1966,65 +2027,97 @@ function renderPlayerCountToggle(scope: "offline" | "online" | "agent-solo", sel
 }
 
 function renderVariantSelector(): string {
-  const option = (variant: GameVariant): string => `
-        <label class="format-option variant-option">
-          <input type="radio" name="variant" value="${variant}"${state.variant === variant ? " checked" : ""}>
-          <span class="format-option-card variant-option-card">
+  const option = (variant: GameVariant): string => {
+    const suit = variant === "paulista" ? "♠" : "♦";
+    return `
+      <label class="format-option variant-option">
+        <input type="radio" name="variant" value="${variant}"${state.variant === variant ? " checked" : ""}>
+        <span class="variant-button">
+          <span class="radio-dot" aria-hidden="true"><span></span></span>
+          <span class="variant-copy">
             <strong>${escapeHtml(t(`variant_${variant}_name`))}</strong>
             <small>${escapeHtml(t(`variant_${variant}_note`))}</small>
           </span>
-        </label>`;
+          <span class="variant-suit" aria-hidden="true">${suit}</span>
+        </span>
+      </label>`;
+  };
   return `
-      <section class="surface-card variant-selector-card" aria-label="${escapeHtml(t("variant_label"))}">
-        <div class="variant-selector-head">
-          <strong>${escapeHtml(t("variant_label"))}</strong>
-          <small>${escapeHtml(t("variant_hint"))}</small>
+      <div class="variant-setup">
+        <div class="variant-heading">
+          <span class="section-number" aria-hidden="true">02</span>
+          <div class="setup-copy">
+            <h2>${escapeHtml(t("variant_label"))}</h2>
+            <p>${escapeHtml(t("variant_hint"))}</p>
+          </div>
         </div>
-        <div class="format-toggle-grid variant-toggle-grid" role="radiogroup" aria-label="${escapeHtml(t("variant_label"))}">
+        <div class="variant-options" role="radiogroup" aria-label="${escapeHtml(t("variant_label"))}">
           ${option("paulista")}
           ${option("mineiro")}
         </div>
-      </section>`;
+      </div>`;
 }
 
 function renderInviteGate(): string {
   const busy = state.busyForm !== "";
+  const meta = state.inviteMeta;
+  const askRole = shouldAskInviteRole(meta);
   const isPartner = state.inviteRole !== "opponent";
+  const hasSavedName = state.playerName.trim() !== "";
+  const heading = meta.hostName
+    ? t("invite_gate_title_host", meta.hostName)
+    : t("invite_gate_title_generic");
+  const subtitle = askRole ? t("invite_gate_subtitle_teams") : t("invite_gate_subtitle_1v1");
+  const badges: string[] = [];
+  if (meta.variant) {
+    badges.push(t(`variant_${meta.variant}_name`));
+  }
+  if (meta.numPlayers === 2) {
+    badges.push(`${t("setup_players_2_short")} (${t("setup_players_2_sub")})`);
+  } else if (meta.numPlayers === 4) {
+    badges.push(`${t("setup_players_4_short")} (${t("setup_players_4_sub")})`);
+  }
+
   return `
     <section class="invite-gate-shell" aria-label="${escapeHtml(t("invite_gate_title"))}">
+      <div class="invite-gate-topbar">
+        ${renderSiteBrand("#")}
+        ${renderLocaleForm(state.locale, busy, "invite-locale-select")}
+      </div>
+
       <article class="surface-card invite-gate-card">
-        <div class="invite-gate-head">
-          <div class="hero-brand-wrap">
-            <div class="hero-emblem" aria-hidden="true">
-              <span class="emblem-card emblem-card-back">4♣</span>
-              <span class="emblem-card emblem-card-front">7♥</span>
-            </div>
-            <div class="invite-gate-copy">
-              <p class="eyebrow">${escapeHtml(t("invite_gate_eyebrow"))}</p>
-              <h1>${escapeHtml(t("invite_gate_title"))}</h1>
-              <p class="supporting-copy">${escapeHtml(t("invite_gate_subtitle"))}</p>
-            </div>
+        <div class="invite-gate-hero">
+          <div class="invite-mini-cards" aria-hidden="true">
+            <span class="mini-card mini-card-back">4♣</span>
+            <span class="mini-card mini-card-front">7♥</span>
           </div>
-          <form class="locale-card invite-gate-locale" data-api-action="setLocale" data-form-id="setLocale">
-            <label for="invite-locale-select">${escapeHtml(t("locale_label"))}</label>
-            <select id="invite-locale-select" name="locale" ${busy ? "disabled" : ""}>
-              ${localeOptions(state.locale)}
-            </select>
-          </form>
+          <div class="invite-gate-copy">
+            <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>${escapeHtml(t("invite_gate_eyebrow"))}</span>
+            <h1>${escapeHtml(heading)}</h1>
+            <p class="supporting-copy">${escapeHtml(subtitle)}</p>
+            ${badges.length > 0 ? `<div class="invite-meta-pills">${badges.map((b) => `<span class="meta-pill">${escapeHtml(b)}</span>`).join("")}</div>` : ""}
+          </div>
         </div>
 
         <form class="invite-gate-form" data-api-action="joinOnline" data-form-id="inviteGateJoin">
           <input type="hidden" name="key" value="${escapeHtml(state.pendingInvite)}">
+          ${!askRole ? `<input type="hidden" name="role" value="opponent">` : ""}
 
-          <label class="invite-gate-field" for="invite-player-name">
-            <span class="identity-title">${escapeHtml(t("invite_gate_name_label"))}</span>
+          <div class="invite-step-block">
+            <div class="invite-step-head">
+              <span class="section-number" aria-hidden="true">01</span>
+              <div class="setup-copy">
+                <label for="invite-player-name">${escapeHtml(t("invite_gate_name_label"))}</label>
+                <p>${escapeHtml(hasSavedName ? t("invite_gate_saved_name_hint") : t("setup_profile_hint"))}</p>
+              </div>
+            </div>
             <input
               id="invite-player-name"
-              class="identity-input"
+              class="identity-input invite-name-input"
               name="name"
               type="text"
               value="${escapeHtml(state.playerName)}"
-              placeholder="${escapeHtml(t("invite_gate_name_placeholder"))}"
+              placeholder="${escapeHtml(t("setup_name_placeholder"))}"
               autocomplete="nickname"
               maxlength="24"
               pattern=".*\\S.*"
@@ -2032,35 +2125,50 @@ function renderInviteGate(): string {
               autofocus
               data-sync-player-name="true"
             >
-          </label>
+          </div>
 
-          <fieldset class="format-fieldset invite-role-fieldset">
-            <legend>${escapeHtml(t("invite_gate_role_label"))}</legend>
-            <div class="format-toggle-grid invite-role-grid" role="radiogroup" aria-label="${escapeHtml(t("invite_gate_role_label"))}">
-              <label class="format-option invite-role-option">
-                <input type="radio" name="role" value="partner" data-invite-role="true"${isPartner ? " checked" : ""}>
-                <span class="format-option-card invite-role-card invite-role-card-ally">
-                  <strong>🛡 ${escapeHtml(t("invite_gate_role_partner_title"))}</strong>
-                  <small>${escapeHtml(t("invite_gate_role_partner_sub"))}</small>
-                </span>
-              </label>
-              <label class="format-option invite-role-option">
-                <input type="radio" name="role" value="opponent" data-invite-role="true"${!isPartner ? " checked" : ""}>
-                <span class="format-option-card invite-role-card invite-role-card-foe">
-                  <strong>⚔ ${escapeHtml(t("invite_gate_role_opponent_title"))}</strong>
-                  <small>${escapeHtml(t("invite_gate_role_opponent_sub"))}</small>
-                </span>
-              </label>
-            </div>
-            <p class="invite-role-hint">${escapeHtml(t("invite_gate_role_hint"))}</p>
-          </fieldset>
+          ${askRole ? `
+            <fieldset class="format-fieldset invite-role-fieldset invite-step-block">
+              <legend class="sr-only">${escapeHtml(t("invite_gate_role_label"))}</legend>
+              <div class="invite-step-head">
+                <span class="section-number" aria-hidden="true">02</span>
+                <div class="setup-copy">
+                  <h2>${escapeHtml(t("invite_gate_role_label"))}</h2>
+                  <p>${escapeHtml(t("invite_gate_role_hint"))}</p>
+                </div>
+              </div>
+              <div class="format-toggle-grid invite-role-grid" role="radiogroup" aria-label="${escapeHtml(t("invite_gate_role_label"))}">
+                <label class="format-option invite-role-option">
+                  <input type="radio" name="role" value="partner" data-invite-role="true"${isPartner ? " checked" : ""}>
+                  <span class="variant-button invite-role-card invite-role-card-ally">
+                    <span class="radio-dot" aria-hidden="true"><span></span></span>
+                    <span class="variant-copy">
+                      <strong>${ICON_SHIELD} ${escapeHtml(t("invite_gate_role_partner_title"))}</strong>
+                      <small>${escapeHtml(t("invite_gate_role_partner_sub"))}</small>
+                    </span>
+                  </span>
+                </label>
+                <label class="format-option invite-role-option">
+                  <input type="radio" name="role" value="opponent" data-invite-role="true"${!isPartner ? " checked" : ""}>
+                  <span class="variant-button invite-role-card invite-role-card-foe">
+                    <span class="radio-dot" aria-hidden="true"><span></span></span>
+                    <span class="variant-copy">
+                      <strong>${ICON_SWORDS} ${escapeHtml(t("invite_gate_role_opponent_title"))}</strong>
+                      <small>${escapeHtml(t("invite_gate_role_opponent_sub"))}</small>
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </fieldset>
+          ` : ""}
 
           <div class="invite-gate-actions">
-            <button class="primary-button setup-cta" type="submit"${busyAttr("inviteGateJoin")}>
-              <span aria-hidden="true">▶</span> ${buttonLabel("inviteGateJoin", t("invite_gate_submit"))}
+            <button class="play-button primary-button invite-submit-cta" type="submit"${busyAttr("inviteGateJoin")}>
+              <span>${buttonLabel("inviteGateJoin", t("invite_gate_submit_short"))}</span>
+              ${ICON_ARROW_RIGHT}
             </button>
-            <button type="button" class="ghost-button invite-gate-home-btn" data-dismiss-invite="true">
-              ${escapeHtml(t("invite_gate_go_home"))}
+            <button type="button" class="invite-gate-home-link" data-dismiss-invite="true">
+              ${escapeHtml(t("invite_gate_back_home"))}
             </button>
           </div>
         </form>
@@ -2070,226 +2178,278 @@ function renderInviteGate(): string {
 }
 
 function renderSetup(): string {
-  const defaultName = state.playerName || t("name_placeholder");
+  const formName = state.playerName.trim();
   const isJoinTab = state.onlineTab === "join";
   const isPublicTab = state.onlineTab === "public";
-  const inviteBanner = state.pendingInvite
-    ? `
-      <section class="surface-card invite-welcome-banner" role="status" aria-live="polite">
-        <div class="invite-welcome-copy">
-          <strong>🎟️ ${escapeHtml(t("setup_invite_received_title"))}</strong>
-          <span>${escapeHtml(t("setup_invite_received_body"))}</span>
-        </div>
-        <button type="button" class="banner-dismiss" data-dismiss-invite="true" aria-label="${escapeHtml(t("banner_close"))}">×</button>
-      </section>
-    `
-    : "";
+  const isHostTab = !isJoinTab && !isPublicTab;
 
   return `
     <section class="setup-shell">
-      ${inviteBanner}
-
-      <section class="surface-card player-identity-bar">
-        <label class="identity-label" for="player-name-shared">
-          <span class="identity-title">${escapeHtml(t("setup_profile_label"))}</span>
-          <small class="identity-hint">${escapeHtml(t("setup_profile_hint"))}</small>
-        </label>
-        <input
-          id="player-name-shared"
-          class="identity-input"
-          name="name"
-          type="text"
-          value="${escapeHtml(defaultName)}"
-          placeholder="${escapeHtml(t("name_placeholder"))}"
-          autocomplete="nickname"
-          maxlength="24"
-          data-sync-player-name="true"
-        >
+      <section class="hero" aria-label="Truco">
+        <div class="hero-copy">
+          <div class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span> ${escapeHtml(t("hero_eyebrow"))}</div>
+          <h1>${escapeHtml(t("hero_title_line1"))}<br>${escapeHtml(t("hero_title_line2_prefix"))}<em>${escapeHtml(t("hero_title_line2_em"))}</em></h1>
+          <p class="hero-lead">${escapeHtml(t("hero_copy"))}</p>
+          <a class="hero-cta" href="#jogar">
+            <span>${escapeHtml(t("hero_cta"))}</span>
+            ${ICON_ARROW_RIGHT}
+          </a>
+          <div class="hero-perks">
+            <span>${ICON_CHECK} ${escapeHtml(t("hero_perk_free"))}</span>
+            <span>${ICON_CHECK} ${escapeHtml(t("hero_perk_no_signup"))}</span>
+            <span>${ICON_CHECK} ${escapeHtml(t("hero_perk_browser"))}</span>
+          </div>
+        </div>
+        <div class="hero-art" role="img" aria-label="${escapeHtml(t("hero_art_aria"))}">
+          <div class="table-oval">
+            <div class="table-stitch"></div>
+            <span class="table-label">${escapeHtml(t("hero_art_label"))}</span>
+          </div>
+          <div class="card-fan">
+            ${renderPlayingCardArt("A", "♠", "fan-left")}
+            ${renderPlayingCardArt("7", "♥", "fan-middle")}
+            ${renderPlayingCardArt("4", "♣", "fan-right")}
+          </div>
+          <div class="truco-stamp">TRUCO! ${ICON_SPARKLES}</div>
+          <span class="art-spark spark-one" aria-hidden="true">✦</span>
+          <span class="art-spark spark-two" aria-hidden="true">✧</span>
+          <div class="art-caption"><span class="caption-line"></span> ${escapeHtml(t("hero_art_caption"))}</div>
+        </div>
       </section>
 
-      ${renderVariantSelector()}
+      <section class="game-setup" id="jogar" aria-label="${escapeHtml(t("setup_title"))}">
+        <div class="player-setup">
+          <span class="section-number" aria-hidden="true">01</span>
+          <div class="setup-copy">
+            <label for="player-name-shared">${escapeHtml(t("setup_profile_label"))}</label>
+            <p>${escapeHtml(t("setup_profile_hint"))}</p>
+          </div>
+          <input
+            id="player-name-shared"
+            class="identity-input"
+            name="name"
+            type="text"
+            value="${escapeHtml(state.playerName)}"
+            placeholder="${escapeHtml(t("setup_name_placeholder"))}"
+            autocomplete="nickname"
+            maxlength="24"
+            data-sync-player-name="true"
+          >
+        </div>
+        ${renderVariantSelector()}
+      </section>
 
-      <div class="setup-stack${state.pendingInvite ? " setup-stack-invite-first" : ""}">
-        <article class="surface-card form-card primary-form-card">
-          <div class="card-head">
-            <div>
-              <span class="section-pill">${escapeHtml(t("setup_mode_offline"))}</span>
-              <h2>${escapeHtml(t("setup_offline_title"))}</h2>
-              <p>${escapeHtml(t("setup_offline_note"))}</p>
+      <section class="play-section" aria-labelledby="play-title">
+        <div class="section-heading">
+          <div>
+            <span class="eyebrow">${escapeHtml(t("setup_play_eyebrow"))}</span>
+            <h2 id="play-title">${escapeHtml(t("setup_play_heading"))}</h2>
+          </div>
+          <span class="selected-label"><span class="eyebrow-dot" aria-hidden="true"></span> ${escapeHtml(t(`variant_${state.variant}_name`))}</span>
+        </div>
+
+        <div class="play-grid">
+          <article class="play-panel solo-panel">
+            <div class="panel-top">
+              <span class="mode-icon">${ICON_GAMEPAD}</span>
+              <span class="pill">${ICON_ZAP} ${escapeHtml(t("setup_solo_pill"))}</span>
             </div>
-            <strong class="form-emphasis">${escapeHtml(t("setup_offline_caption"))}</strong>
-          </div>
-          <form class="setup-main-form" data-api-action="startGame" data-form-id="startGame">
-            <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
-            <input type="hidden" name="variant" value="${state.variant}">
-            ${renderPlayerCountToggle("offline", state.offlinePlayers)}
-            <button class="primary-button setup-cta" type="submit"${busyAttr("startGame")}>
-              <span aria-hidden="true">▶</span> ${buttonLabel("startGame", t("setup_start"))}
-            </button>
-          </form>
-        </article>
-
-        <article class="surface-card form-card online-form-card${state.pendingInvite ? " online-form-card-highlight" : ""}">
-          <div class="card-head">
-            <div>
-              <span class="section-pill section-pill-hot">${escapeHtml(t("setup_mode_online"))}</span>
-              <h2>${escapeHtml(t("setup_online_title"))}</h2>
-              <p>${escapeHtml(t("setup_online_note"))}</p>
-            </div>
-            <strong class="form-emphasis">${escapeHtml(t("setup_online_caption"))}</strong>
-          </div>
-
-          <div class="online-tabs online-tabs-3" role="tablist" aria-label="${escapeHtml(t("setup_online_title"))}">
-            <button type="button" role="tab" aria-selected="${isPublicTab ? "true" : "false"}" class="online-tab-btn${isPublicTab ? " is-active" : ""}" data-online-tab="public">
-              ${escapeHtml(t("setup_public_tab"))}
-            </button>
-            <button type="button" role="tab" aria-selected="${state.onlineTab === "host" ? "true" : "false"}" class="online-tab-btn${state.onlineTab === "host" ? " is-active" : ""}" data-online-tab="host">
-              ${escapeHtml(t("setup_host_tab"))}
-            </button>
-            <button type="button" role="tab" aria-selected="${isJoinTab ? "true" : "false"}" class="online-tab-btn${isJoinTab ? " is-active" : ""}" data-online-tab="join">
-              ${escapeHtml(t("setup_join_tab"))}
-            </button>
-          </div>
-
-          ${isPublicTab ? `
-            <form class="mode-form mode-form-clean" data-api-action="joinPublicQueue" data-form-id="joinPublicQueue">
-              <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
+            <h3>${escapeHtml(t("setup_solo_heading"))}</h3>
+            <p class="panel-copy">${escapeHtml(t("setup_solo_body"))}</p>
+            <form class="panel-bottom setup-main-form" data-api-action="startGame" data-form-id="startGame">
+              <input type="hidden" name="name" value="${escapeHtml(formName)}" data-sync-player-name="true">
               <input type="hidden" name="variant" value="${state.variant}">
-              <p class="supporting-copy">${escapeHtml(t("setup_public_note"))}</p>
-              <ol class="online-steps" aria-label="Passos">
-                <li>${escapeHtml(t("setup_public_step_1"))}</li>
-                <li>${escapeHtml(t("setup_public_step_2"))}</li>
-                <li>${escapeHtml(t("setup_public_step_3"))}</li>
-              </ol>
-              ${renderPlayerCountToggle("online", state.onlinePlayers)}
-              <button class="primary-button setup-cta" type="submit"${busyAttr("joinPublicQueue")}>
-                <span aria-hidden="true">▶</span> ${buttonLabel("joinPublicQueue", t("setup_public"))}
+              ${renderPlayerCountToggle("offline", state.offlinePlayers, t("setup_solo_format_label"))}
+              <button class="play-button primary-button" type="submit"${busyAttr("startGame")}>
+                <span>${buttonLabel("startGame", t("setup_solo_cta"))}</span>
+                ${ICON_ARROW_RIGHT}
               </button>
+              <span class="button-note">${ICON_SHIELD} ${escapeHtml(t("setup_solo_note"))}</span>
             </form>
-          ` : !isJoinTab ? `
-            <form class="mode-form mode-form-clean" data-api-action="startOnlineHost" data-form-id="startOnlineHost">
-              <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
-              <input type="hidden" name="variant" value="${state.variant}">
-              <ol class="online-steps" aria-label="Passos">
-                <li>${escapeHtml(t("setup_online_step_1"))}</li>
-                <li>${escapeHtml(t("setup_online_step_2"))}</li>
-                <li>${escapeHtml(t("setup_online_step_3"))}</li>
-              </ol>
-              ${renderPlayerCountToggle("online", state.onlinePlayers)}
-              <button class="secondary-button strong setup-cta" type="submit"${busyAttr("startOnlineHost")}>
-                ${buttonLabel("startOnlineHost", t("setup_host"))}
+          </article>
+
+          <article class="play-panel friends-panel">
+            <div class="panel-top">
+              <span class="mode-icon">${ICON_USERS}</span>
+              <span class="pill">${escapeHtml(t("setup_friends_pill"))}</span>
+            </div>
+            <h3>${escapeHtml(t("setup_friends_heading"))}</h3>
+            <p class="panel-copy">${escapeHtml(t("setup_friends_body"))}</p>
+
+            <div class="friends-tabs" role="tablist" aria-label="${escapeHtml(t("setup_online_title"))}">
+              <button type="button" role="tab" aria-selected="${isHostTab ? "true" : "false"}" class="friends-tab-btn${isHostTab ? " active is-active" : ""}" data-online-tab="host">
+                ${escapeHtml(t("setup_host_tab"))}
               </button>
-              <details class="details-advanced" data-details-key="advanced-relay">
-                <summary>${escapeHtml(t("setup_advanced_short"))}</summary>
-                <div class="advanced-fields">
+              <button type="button" role="tab" aria-selected="${isPublicTab ? "true" : "false"}" class="friends-tab-btn${isPublicTab ? " active is-active" : ""}" data-online-tab="public">
+                ${escapeHtml(t("setup_public_tab"))}
+              </button>
+              <button type="button" role="tab" aria-selected="${isJoinTab ? "true" : "false"}" class="friends-tab-btn${isJoinTab ? " active is-active" : ""}" data-online-tab="join">
+                ${escapeHtml(t("setup_join_tab"))}
+              </button>
+            </div>
+
+            ${isHostTab ? `
+              <p class="tab-description">${escapeHtml(t("setup_host_desc"))}</p>
+              <form class="panel-bottom mode-form-clean" data-api-action="startOnlineHost" data-form-id="startOnlineHost">
+                <input type="hidden" name="name" value="${escapeHtml(formName || t("name_placeholder"))}" data-sync-player-name="true">
+                <input type="hidden" name="variant" value="${state.variant}">
+                ${renderPlayerCountToggle("online", state.onlinePlayers, t("setup_players"))}
+                <button class="play-button secondary-cta-button" type="submit"${busyAttr("startOnlineHost")}>
+                  <span>${buttonLabel("startOnlineHost", t("setup_host_cta"))}</span>
+                  ${ICON_ARROW_RIGHT}
+                </button>
+                <span class="button-note">${ICON_USERS} ${escapeHtml(t("setup_friends_note"))}</span>
+                <details class="details-advanced" data-details-key="advanced-relay">
+                  <summary>${escapeHtml(t("setup_advanced_short"))}</summary>
+                  <div class="advanced-fields">
+                    <label>
+                      <span>${escapeHtml(t("setup_relay"))}</span>
+                      <input name="relay_url" type="text" value="${escapeHtml(state.relayURL)}" placeholder="${escapeHtml(t("relay_placeholder"))}" autocomplete="off" title="${escapeHtml(t("setup_relay_hint"))}">
+                    </label>
+                    <label>
+                      <span>${escapeHtml(t("setup_transport"))}</span>
+                      <select name="transport_mode">
+                        <option value="">${escapeHtml(t("transport_auto"))}</option>
+                        <option value="tcp_tls">${escapeHtml(t("transport_direct"))}</option>
+                        <option value="tailnet_tsnet_v1">${escapeHtml(t("transport_tailnet"))}</option>
+                        <option value="relay_quic_v2">${escapeHtml(t("transport_relay"))}</option>
+                      </select>
+                    </label>
+                  </div>
+                </details>
+              </form>
+            ` : isPublicTab ? `
+              <p class="tab-description">${escapeHtml(t("setup_public_desc"))}</p>
+              <form class="panel-bottom mode-form-clean" data-api-action="joinPublicQueue" data-form-id="joinPublicQueue">
+                <input type="hidden" name="name" value="${escapeHtml(formName || t("name_placeholder"))}" data-sync-player-name="true">
+                <input type="hidden" name="variant" value="${state.variant}">
+                ${renderPlayerCountToggle("online", state.onlinePlayers, t("setup_players"))}
+                <button class="play-button secondary-cta-button" type="submit"${busyAttr("joinPublicQueue")}>
+                  <span>${buttonLabel("joinPublicQueue", t("setup_public_cta"))}</span>
+                  ${ICON_ARROW_RIGHT}
+                </button>
+                <span class="button-note">${ICON_USERS} ${escapeHtml(t("setup_friends_note"))}</span>
+              </form>
+            ` : `
+              <p class="tab-description">${escapeHtml(t("setup_join_desc"))}</p>
+              <form class="panel-bottom mode-form-clean" data-api-action="joinOnline" data-form-id="joinOnline">
+                <input type="hidden" name="name" value="${escapeHtml(formName || t("name_placeholder"))}" data-sync-player-name="true">
+                <div class="join-fields">
                   <label>
-                    <span>${escapeHtml(t("setup_relay"))}</span>
-                    <input name="relay_url" type="text" value="${escapeHtml(state.relayURL)}" placeholder="${escapeHtml(t("relay_placeholder"))}" autocomplete="off" title="${escapeHtml(t("setup_relay_hint"))}">
+                    <span>${escapeHtml(t("setup_invite"))}</span>
+                    <input name="key" type="text" value="${escapeHtml(state.pendingInvite)}" autocomplete="off" placeholder="${escapeHtml(t("setup_invite_placeholder"))}" required>
                   </label>
                   <label>
-                    <span>${escapeHtml(t("setup_transport"))}</span>
-                    <select name="transport_mode">
-                      <option value="">${escapeHtml(t("transport_auto"))}</option>
-                      <option value="tcp_tls">${escapeHtml(t("transport_direct"))}</option>
-                      <option value="tailnet_tsnet_v1">${escapeHtml(t("transport_tailnet"))}</option>
-                      <option value="relay_quic_v2">${escapeHtml(t("transport_relay"))}</option>
+                    <span>${escapeHtml(t("setup_role"))}</span>
+                    <select name="role">
+                      <option value="auto">${escapeHtml(t("role_auto"))}</option>
+                      <option value="partner">${escapeHtml(t("role_partner"))}</option>
+                      <option value="opponent">${escapeHtml(t("role_opponent"))}</option>
                     </select>
                   </label>
                 </div>
-              </details>
-            </form>
-          ` : `
-            <form class="mode-form mode-form-clean" data-api-action="joinOnline" data-form-id="joinOnline">
-              <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
-              <label>
-                <span>${escapeHtml(t("setup_invite"))}</span>
-                <input name="key" type="text" value="${escapeHtml(state.pendingInvite)}" autocomplete="off" placeholder="${escapeHtml(t("setup_invite_placeholder"))}" required>
-              </label>
-              <label>
-                <span>${escapeHtml(t("setup_role"))}</span>
-                <select name="role">
-                  <option value="auto">${escapeHtml(t("role_auto"))}</option>
-                  <option value="partner">${escapeHtml(t("role_partner"))}</option>
-                  <option value="opponent">${escapeHtml(t("role_opponent"))}</option>
-                </select>
-              </label>
-              <button class="primary-button setup-cta" type="submit"${busyAttr("joinOnline")}>
-                ${buttonLabel("joinOnline", t("setup_join"))}
-              </button>
-            </form>
-          `}
-        </article>
-      </div>
-
-      <details class="surface-card rules-banner-card rules-collapsible" data-details-key="quick-rules" open>
-        <summary class="rules-summary">${escapeHtml(t("setup_rules_toggle"))} · ${escapeHtml(t(`variant_${state.variant}_short`))}</summary>
-        <div class="rules-grid">
-          <div class="rules-item">
-            <strong>${escapeHtml(t(`setup_rules_title_${state.variant}`))}</strong>
-            <p>${escapeHtml(t(`setup_rules_body_${state.variant}`))}</p>
-            <button type="button" class="tutorial-rules-link" data-open-tutorial="true">${escapeHtml(t("tutorial_link"))} →</button>
-          </div>
-          <div class="rules-item">
-            <strong>${escapeHtml(t(`setup_rules_manilha_${state.variant}`))}</strong>
-            ${isMineiro(state.variant) ? `
-            <div class="manilha-suit-pills" aria-label="${escapeHtml(t("setup_rules_manilha_detail_mineiro"))}">
-              <span class="suit-pill">4♣ Zap</span>
-              <span class="suit-pill suit-pill-red">7♥ Copas</span>
-              <span class="suit-pill">A♠ Espadilha</span>
-              <span class="suit-pill suit-pill-red">7♦ Pica-fumo</span>
-            </div>` : `
-            <div class="manilha-suit-pills" aria-label="${escapeHtml(t("setup_rules_manilha_detail"))}">
-              <span class="suit-pill">♣ Zap</span>
-              <span class="suit-pill suit-pill-red">♥ Copas</span>
-              <span class="suit-pill">♠ Espadas</span>
-              <span class="suit-pill suit-pill-red">♦ Ouros</span>
-            </div>`}
-            <strong class="rules-sub-head">${escapeHtml(t("setup_rules_power"))}</strong>
-            <p class="power-ladder">${escapeHtml(t("setup_rules_power_detail"))}</p>
-          </div>
+                <button class="play-button secondary-cta-button" type="submit"${busyAttr("joinOnline")}>
+                  <span>${buttonLabel("joinOnline", t("setup_join_cta"))}</span>
+                  ${ICON_ARROW_RIGHT}
+                </button>
+                <span class="button-note">${ICON_USERS} ${escapeHtml(t("setup_friends_note"))}</span>
+              </form>
+            `}
+          </article>
         </div>
-      </details>
+      </section>
 
-      ${renderAgentSetupCard(defaultName)}
+      <section class="learn-strip">
+        <span class="learn-icon">${ICON_BOOK}</span>
+        <div class="learn-copy">
+          <h3>${escapeHtml(t("setup_learn_title"))}</h3>
+          <p>${escapeHtml(t("setup_learn_body"))}</p>
+        </div>
+        <button type="button" class="learn-strip-btn" data-open-tutorial="true">
+          <span>${escapeHtml(t("setup_learn_cta"))}</span>
+          ${ICON_ARROW_UP_RIGHT}
+        </button>
+      </section>
+
+      <section class="agent-strip">
+        <span class="agent-icon">${ICON_BOT}</span>
+        <div class="agent-copy">
+          <h3>${escapeHtml(t("setup_agent_strip_title"))}</h3>
+          <p>${escapeHtml(t("setup_agent_strip_body"))}</p>
+        </div>
+        <button type="button" class="agent-strip-btn" data-toggle-agent-setup="true" aria-expanded="${state.agentSetupOpen ? "true" : "false"}">
+          <span>${escapeHtml(t(state.agentSetupOpen ? "setup_agent_strip_close" : "setup_agent_strip_open"))}</span>
+          ${ICON_ARROW_RIGHT}
+        </button>
+      </section>
+
+      ${state.agentSetupOpen ? renderAgentSetupCard(formName || t("name_placeholder")) : ""}
     </section>
   `;
 }
 
-const WHATSAPP_ICON_SVG = `<svg class="wa-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="currentColor"><path d="M20.52 3.48A11.86 11.86 0 0 0 12.06 0C5.49 0 .14 5.35.14 11.92c0 2.1.55 4.15 1.6 5.96L0 24l6.3-1.65a11.87 11.87 0 0 0 5.76 1.47h.01c6.57 0 11.92-5.35 11.92-11.92 0-3.18-1.24-6.17-3.47-8.42ZM12.07 21.8h-.01a9.87 9.87 0 0 1-5.03-1.38l-.36-.21-3.74.98 1-3.64-.24-.37a9.86 9.86 0 0 1-1.52-5.26c0-5.46 4.44-9.9 9.91-9.9 2.65 0 5.13 1.03 7 2.9a9.84 9.84 0 0 1 2.9 7c0 5.46-4.45 9.88-9.91 9.88Zm5.43-7.41c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.65.07-.3-.15-1.26-.46-2.4-1.48-.89-.79-1.49-1.77-1.66-2.07-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.08-.15-.67-1.62-.92-2.22-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.8.37-.27.3-1.04 1.02-1.04 2.48s1.07 2.88 1.22 3.08c.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.7.63.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2.01-1.41.25-.7.25-1.29.17-1.42-.07-.12-.27-.2-.57-.35Z"/></svg>`;
+const WHATSAPP_ICON_SVG = `<svg class="wa-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor"><path d="M20.52 3.48A11.86 11.86 0 0 0 12.06 0C5.49 0 .14 5.35.14 11.92c0 2.1.55 4.15 1.6 5.96L0 24l6.3-1.65a11.87 11.87 0 0 0 5.76 1.47h.01c6.57 0 11.92-5.35 11.92-11.92 0-3.18-1.24-6.17-3.47-8.42ZM12.07 21.8h-.01a9.87 9.87 0 0 1-5.03-1.38l-.36-.21-3.74.98 1-3.64-.24-.37a9.86 9.86 0 0 1-1.52-5.26c0-5.46 4.44-9.9 9.91-9.9 2.65 0 5.13 1.03 7 2.9a9.84 9.84 0 0 1 2.9 7c0 5.46-4.45 9.88-9.91 9.88Zm5.43-7.41c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.65.07-.3-.15-1.26-.46-2.4-1.48-.89-.79-1.49-1.77-1.66-2.07-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.08-.15-.67-1.62-.92-2.22-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.8.37-.27.3-1.04 1.02-1.04 2.48s1.07 2.88 1.22 3.08c.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.7.63.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2.01-1.41.25-.7.25-1.29.17-1.42-.07-.12-.27-.2-.57-.35Z"/></svg>`;
+
+function currentHostShareMeta(): Partial<InviteMeta> {
+  const bundle = state.bundle;
+  const lobby = bundle?.lobby;
+  const slots = bundle?.ui?.lobby_slots || [];
+  const hostSlot = slots.find((s) => s.is_host) || slots.find((s) => s.is_local);
+  const hostName = (hostSlot?.name || state.playerName || "").trim();
+  const numPlayersRaw = lobby?.num_players || slots.length;
+  const numPlayers: 2 | 4 | 0 = numPlayersRaw === 4 ? 4 : numPlayersRaw === 2 ? 2 : 0;
+  return {
+    hostName,
+    variant: bundleVariant(bundle),
+    numPlayers,
+  };
+}
 
 function buildInviteShareUrl(inviteKey: string): string {
-  const url = new URL(window.location.href);
-  url.search = "";
-  url.hash = "";
-  url.searchParams.set("convite", inviteKey);
-  return url.toString();
+  return buildInviteLinkUrl(window.location.href, inviteKey, currentHostShareMeta());
 }
 
 function buildWhatsAppShareUrl(inviteKey: string): string {
-  const shareUrl = buildInviteShareUrl(inviteKey);
-  const message = t("invite_whatsapp_msg", t(`variant_${bundleVariant(state.bundle)}_name`), shareUrl, inviteKey);
+  const meta = currentHostShareMeta();
+  const shareUrl = buildInviteLinkUrl(window.location.href, inviteKey, meta);
+  const variantName = t(`variant_${meta.variant || bundleVariant(state.bundle)}_name`);
+  const message = meta.hostName && meta.hostName !== t("name_placeholder")
+    ? t("invite_whatsapp_msg_named", meta.hostName, variantName, shareUrl)
+    : t("invite_whatsapp_msg", variantName, shareUrl);
   return `https://wa.me/?text=${encodeURIComponent(message)}`;
 }
 
-function renderInviteShareBox(inviteKey: string, bannerTitle = ""): string {
+function renderInviteShareBox(inviteKey: string, bannerTitle = "", includeAgentPanel = false): string {
   const shareUrl = buildInviteShareUrl(inviteKey);
   const waUrl = buildWhatsAppShareUrl(inviteKey);
   return `
     <div class="invite-share-box">
-      ${bannerTitle ? `<div class="invite-share-heading">${escapeHtml(bannerTitle)}</div>` : ""}
+      <div class="invite-share-copy">
+        <h3>${escapeHtml(bannerTitle || t("lobby_share_title"))}</h3>
+        <p>${escapeHtml(t("lobby_share_sub"))}</p>
+      </div>
       <div class="invite-share-actions">
         <a class="whatsapp-button" href="${escapeHtml(waUrl)}" target="_blank" rel="noopener noreferrer">
           ${WHATSAPP_ICON_SVG}
           <span>${escapeHtml(t("invite_whatsapp"))}</span>
         </a>
-        <button type="button" class="secondary-button strong" data-copy-text="${escapeHtml(shareUrl)}" data-copy-done="${escapeHtml(t("invite_link_copied"))}">
-          ${escapeHtml(t("invite_copy_link"))}
-        </button>
-        <button type="button" class="ghost-button" data-copy-text="${escapeHtml(inviteKey)}" data-copy-done="${escapeHtml(t("copy_done"))}">
-          ${escapeHtml(t("invite_copy"))}
+        <button type="button" class="copy-link-button" data-copy-text="${escapeHtml(shareUrl)}" data-copy-done="${escapeHtml(t("invite_link_copied"))}">
+          ${ICON_LINK}
+          <span>${escapeHtml(t("invite_copy_link"))}</span>
         </button>
       </div>
-      <code class="invite-code" data-copy-text="${escapeHtml(shareUrl)}" data-copy-done="${escapeHtml(t("invite_link_copied"))}" role="button" tabindex="0" title="${escapeHtml(t("invite_click_copy"))}">${escapeHtml(inviteKey)}</code>
+      <details class="lobby-more-details" data-details-key="lobby-more-${bannerTitle ? "rep" : "main"}"${includeAgentPanel && state.openAgentPanel ? " open" : ""}>
+        <summary>${escapeHtml(t("lobby_more_options"))}</summary>
+        <div class="lobby-more-body">
+          <div class="manual-code-row">
+            <code class="invite-code" data-copy-text="${escapeHtml(inviteKey)}" data-copy-done="${escapeHtml(t("copy_done"))}" role="button" tabindex="0" title="${escapeHtml(t("invite_click_copy"))}">${escapeHtml(inviteKey)}</code>
+            <button type="button" class="ghost-button" data-copy-text="${escapeHtml(inviteKey)}" data-copy-done="${escapeHtml(t("copy_done"))}">
+              ${escapeHtml(t("invite_copy"))}
+            </button>
+          </div>
+          ${includeAgentPanel ? renderAgentInvitePanel(inviteKey) : ""}
+        </div>
+      </details>
     </div>
   `;
 }
@@ -2322,25 +2482,25 @@ function renderQueue(): string {
           <input type="hidden" name="variant" value="${queue.variant}">
           <input type="hidden" name="numPlayers" value="${queue.numPlayers}">
           <input type="hidden" name="extend" value="true">
-          <button class="primary-button setup-cta" type="submit"${busyAttr("queueExtend")}>${buttonLabel("queueExtend", t("queue_continue_waiting"))}</button>
+          <button class="play-button primary-button" type="submit"${busyAttr("queueExtend")}><span>${buttonLabel("queueExtend", t("queue_continue_waiting"))}</span>${ICON_ARROW_RIGHT}</button>
         </form>` : `
         <form data-api-action="joinPublicQueue" data-form-id="queueRejoin">
           <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
           <input type="hidden" name="variant" value="${queue.variant}">
           <input type="hidden" name="numPlayers" value="${queue.numPlayers}">
-          <button class="primary-button setup-cta" type="submit"${busyAttr("queueRejoin")}>${buttonLabel("queueRejoin", t("queue_rejoin"))}</button>
+          <button class="play-button primary-button" type="submit"${busyAttr("queueRejoin")}><span>${buttonLabel("queueRejoin", t("queue_rejoin"))}</span>${ICON_ARROW_RIGHT}</button>
         </form>`}
         <form data-api-action="startGame" data-form-id="queueCpu">
           <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
           <input type="hidden" name="variant" value="${queue.variant}">
           <input type="hidden" name="numPlayers" value="${queue.numPlayers}">
-          <button class="secondary-button strong setup-cta" type="submit"${busyAttr("queueCpu")}>${buttonLabel("queueCpu", t("queue_play_cpu"))}</button>
+          <button class="play-button secondary-cta-button" type="submit"${busyAttr("queueCpu")}><span>${buttonLabel("queueCpu", t("queue_play_cpu"))}</span>${ICON_ARROW_RIGHT}</button>
         </form>
         <form data-api-action="startOnlineHost" data-form-id="queueInvite">
           <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
           <input type="hidden" name="variant" value="${queue.variant}">
           <input type="hidden" name="numPlayers" value="${queue.numPlayers}">
-          <button class="secondary-button strong setup-cta" type="submit"${busyAttr("queueInvite")}>${buttonLabel("queueInvite", t("queue_create_invite"))}</button>
+          <button class="play-button outline-cta-button" type="submit"${busyAttr("queueInvite")}><span>${buttonLabel("queueInvite", t("queue_create_invite"))}</span>${ICON_ARROW_RIGHT}</button>
         </form>
       </div>`;
 
@@ -2356,10 +2516,13 @@ function renderQueue(): string {
       <article class="surface-card queue-card">
         <div class="card-head">
           <div>
-            <p class="eyebrow">${escapeHtml(t("queue_title"))}</p>
+            <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span> ${escapeHtml(t("queue_title"))}</p>
             <h2>${escapeHtml(headline)}</h2>
             <p class="supporting-copy">${escapeHtml(body)}</p>
-            <p class="lobby-variant-line"><span class="section-pill">${escapeHtml(variantName)} · ${escapeHtml(formatLabel)}</span></p>
+            <div class="invite-meta-pills">
+              <span class="meta-pill">${escapeHtml(variantName)}</span>
+              <span class="meta-pill">${escapeHtml(formatLabel)}</span>
+            </div>
           </div>
           ${waiting ? `
           <div class="lobby-top-actions">
@@ -2372,6 +2535,7 @@ function renderQueue(): string {
         <section class="lobby-starting-banner" role="status" aria-live="polite">
           <span class="lobby-starting-spinner" aria-hidden="true"></span>
           <span><strong>${escapeHtml(t("queue_waiting_title"))}</strong>
+          <small>${escapeHtml(t("queue_waiting_hint"))}</small>
           <small>${escapeHtml(t("queue_keep_tab_open"))}</small></span>
         </section>
         <div class="telemetry-strip queue-telemetry">
@@ -2401,11 +2565,14 @@ function renderLobby(): string {
   const slots = bundle.ui.lobby_slots || [];
   const invite = lobby?.invite_key || "";
   const isHost = bundle.connection.is_host;
-  const statusLabel = formatConnectionStatus(bundle.connection.status);
   const replacementInvite = latestReplacementInviteKey();
   const variant = bundleVariant(bundle);
   const starting = currentView() === "starting";
   const localSlot = slots.find((slot) => slot.is_local);
+  const totalSeats = lobby?.num_players || slots.length || 2;
+  const filledSeats = slots.filter((s) => !s.is_empty).length;
+  const missingSeats = Math.max(0, totalSeats - filledSeats);
+  const tableFull = missingSeats === 0 && totalSeats > 0;
   const effectiveRole = !isHost && localSlot && lobby
     ? actualGuestRole(localSlot.seat, lobby.host_seat)
     : (bundle.lobby?.role || "");
@@ -2415,49 +2582,97 @@ function renderLobby(): string {
       </section>`
     : "";
 
+  const step1Done = true;
+  const step2Done = tableFull || starting;
+  const step3Active = tableFull || starting;
+
+  const progressBar = `
+    <ol class="lobby-steps-bar" aria-label="${escapeHtml(t("lobby_title"))}">
+      <li class="lobby-step is-done">
+        <span class="step-badge" aria-hidden="true">${step1Done ? ICON_CHECK : "1"}</span>
+        <span>${escapeHtml(t(isHost ? "lobby_step_created" : "lobby_step_joined"))}</span>
+      </li>
+      <li class="lobby-step${step2Done ? " is-done" : " is-active"}">
+        <span class="step-badge" aria-hidden="true">${step2Done ? ICON_CHECK : "2"}</span>
+        <span>${escapeHtml(t(isHost ? "lobby_step_invite" : "lobby_step_waiting"))}</span>
+      </li>
+      <li class="lobby-step${step3Active ? " is-active" : ""}">
+        <span class="step-badge" aria-hidden="true">3</span>
+        <span>${escapeHtml(t(isHost ? "lobby_step_start" : "lobby_step_auto_start"))}</span>
+      </li>
+    </ol>`;
+
+  const readinessCopy = tableFull
+    ? t("lobby_ready_title")
+    : missingSeats === 1
+      ? t("lobby_missing_one")
+      : t("lobby_missing_many", missingSeats);
+
   return `
     <section class="lobby-layout">
       <article class="surface-card invite-card lobby-lead-card">
         <div class="card-head">
           <div>
-            <p class="eyebrow">${escapeHtml(isHost ? t("slot_host") : t("connection_online"))}</p>
+            <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span> ${escapeHtml(isHost ? t("slot_host") : t("connection_online"))}</p>
             <h2>${escapeHtml(t("lobby_title"))}</h2>
-            <p class="supporting-copy">${escapeHtml(isHost ? t("invite_step_hint") : t("invite_hint"))}</p>
-            <p class="lobby-variant-line"><span class="section-pill">${escapeHtml(t("variant_table_label"))}: ${escapeHtml(t(`variant_${variant}_name`))}</span>
-            <small>${escapeHtml(t(`lobby_variant_note_${variant}`))}</small></p>
+            <div class="invite-meta-pills">
+              <span class="meta-pill">${escapeHtml(t(`variant_${variant}_name`))}</span>
+              <span class="meta-pill">${escapeHtml(t(totalSeats === 4 ? "queue_format_4" : "queue_format_2"))}</span>
+              ${effectiveRole ? `<span class="meta-pill">${escapeHtml(formatRoleLabel(effectiveRole))}</span>` : ""}
+            </div>
+            <p class="lobby-variant-note">${escapeHtml(t(`lobby_variant_note_${variant}`))}</p>
           </div>
           <div class="lobby-top-actions">
-            ${isHost && !starting ? `<form data-api-action="startOnlineMatch" data-form-id="startOnlineMatch"><button class="primary-button lobby-start-cta" type="submit"${busyAttr("startOnlineMatch")}><span aria-hidden="true">▶</span> ${buttonLabel("startOnlineMatch", t("lobby_start"))}</button></form>` : ""}
             <form data-api-action="closeSession" data-form-id="closeSession">
               <button class="ghost-button danger" type="submit"${busyAttr("closeSession")}>${buttonLabel("closeSession", t("lobby_leave"))}</button>
             </form>
           </div>
         </div>
+
+        ${progressBar}
         ${conflictBanner}
+
         ${starting ? `
         <section class="lobby-starting-banner" role="status" aria-live="polite">
           <span class="lobby-starting-spinner" aria-hidden="true"></span>
           <span><strong>${escapeHtml(t(isHost ? "lobby_starting_host_title" : "lobby_starting_title"))}</strong>
           <small>${escapeHtml(t(isHost ? "lobby_starting_host_body" : "lobby_starting_body"))}</small></span>
         </section>` : ""}
-        ${invite && !starting ? renderInviteShareBox(invite) : ""}
-        ${invite && !starting ? renderAgentInvitePanel(invite) : ""}
-        ${replacementInvite && replacementInvite !== invite ? renderInviteShareBox(replacementInvite, t("invite_replacement_banner")) : ""}
-        <div class="telemetry-strip">
-          ${renderMetric(t("connection_status"), statusLabel)}
-          ${renderMetric(t("connection_mode"), bundle.connection.is_online ? t("connection_online") : t("connection_offline"))}
-          ${renderMetric(t("variant_table_label"), t(`variant_${variant}_short`))}
-          ${effectiveRole ? renderMetric(t("connection_role"), formatRoleLabel(effectiveRole)) : renderMetric(t("lobby_slots"), String(lobby?.num_players || slots.length))}
-        </div>
+
+        ${!isHost && !starting ? `
+        <section class="lobby-guest-relax" role="status" aria-live="polite">
+          <span class="lobby-relax-icon" aria-hidden="true">${ICON_CHECK}</span>
+          <div>
+            <strong>${escapeHtml(t("lobby_guest_relax_title"))}</strong>
+            <p>${escapeHtml(t("lobby_guest_relax_body"))}</p>
+          </div>
+        </section>` : ""}
+
+        ${isHost && invite && !starting ? renderInviteShareBox(invite, "", true) : ""}
+        ${replacementInvite && replacementInvite !== invite ? renderInviteShareBox(replacementInvite, t("invite_replacement_banner"), false) : ""}
+
+        ${isHost && !starting ? `
+        <div class="lobby-start-bar${tableFull ? " is-ready" : ""}">
+          <div class="lobby-readiness">
+            <strong>${escapeHtml(readinessCopy)}</strong>
+            <span>${escapeHtml(t("lobby_seats_count", filledSeats, totalSeats))}</span>
+          </div>
+          <form data-api-action="startOnlineMatch" data-form-id="startOnlineMatch">
+            <button class="play-button primary-button lobby-start-cta" type="submit"${busyAttr("startOnlineMatch")}>
+              <span>${buttonLabel("startOnlineMatch", t("lobby_start"))}</span>
+              ${ICON_ARROW_RIGHT}
+            </button>
+          </form>
+        </div>` : ""}
       </article>
 
       <article class="surface-card seat-card">
         <div class="card-head">
           <h3>${escapeHtml(t("lobby_slots"))}</h3>
-          <span class="section-pill">${escapeHtml(`${slots.filter((s) => !s.is_empty).length} / ${lobby?.num_players || slots.length}`)}</span>
+          <span class="meta-pill">${escapeHtml(t("lobby_seats_count", filledSeats, totalSeats))}</span>
         </div>
         <div class="seat-list">
-          ${slots.map((slot) => renderSeat(slot)).join("")}
+          ${slots.map((slot) => renderSeat(slot, localSlot?.seat ?? -1)).join("")}
         </div>
       </article>
 
@@ -2474,15 +2689,18 @@ function renderLobby(): string {
             <input name="message" type="text" maxlength="256" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
             <button class="secondary-button" type="submit"${busyAttr("sendChat")}>${buttonLabel("sendChat", t("lobby_chat_send"))}</button>
           </form>
-          <button type="button" class="tutorial-rules-link" data-open-tutorial="true">${escapeHtml(t("tutorial_link"))} →</button>
+          <button type="button" class="tutorial-rules-link" data-open-tutorial="true">${escapeHtml(t("setup_learn_cta"))} ↗</button>
         </article>
       </div>
     </section>
   `;
 }
 
-function renderSeat(slot: LobbySlotState): string {
-  const teamLabel = slot.seat % 2 === 0 ? t("lobby_team_1") : t("lobby_team_2");
+function renderSeat(slot: LobbySlotState, localSeat = -1): string {
+  const sameTeamAsLocal = localSeat >= 0 ? (slot.seat % 2) === (localSeat % 2) : (slot.seat % 2) === 0;
+  const teamLabel = localSeat >= 0
+    ? (sameTeamAsLocal ? t("lobby_my_team") : t("lobby_other_team"))
+    : (slot.seat % 2 === 0 ? t("lobby_team_1") : t("lobby_team_2"));
   const tags = [
     teamLabel,
     slot.is_local ? t("slot_you") : "",
@@ -2493,9 +2711,9 @@ function renderSeat(slot: LobbySlotState): string {
   const presence = slot.is_empty ? "empty" : slot.is_provisional_cpu ? "cpu" : slot.is_connected ? "online" : "offline";
 
   return `
-    <div class="seat-tile${slot.is_local ? " seat-tile-local" : ""}">
+    <div class="seat-tile${slot.is_local ? " seat-tile-local" : ""}${slot.is_empty ? " seat-tile-empty" : ""}">
       <div class="seat-heading">
-        <strong><i class="presence-dot presence-${presence}" aria-hidden="true"></i>${escapeHtml(slot.name || t("slot_empty"))}</strong>
+        <strong><i class="presence-dot presence-${presence}" aria-hidden="true"></i>${escapeHtml(slot.name || t("lobby_seat_open"))}</strong>
         <span class="seat-number">#${slot.seat + 1}</span>
       </div>
       <div class="tag-row">${tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>
@@ -3385,7 +3603,7 @@ function formatEventLine(event: RuntimeEvent): string {
   const author = typeof payload.author === "string" ? payload.author : "";
   const text = typeof payload.text === "string" ? payload.text : "";
   const message = typeof payload.message === "string" ? payload.message : "";
-  const invite = typeof payload.invite_key === "string" ? payload.invite_key : "";
+  const invite = event.kind === "replacement_invite" && typeof payload.invite_key === "string" ? payload.invite_key : "";
   const code = typeof payload.code === "string" ? payload.code : "";
   const seatTag = typeof payload.seat === "number" ? t("event_seat_tag", payload.seat + 1) : "";
   const hostSeatTag = typeof payload.host_seat === "number" ? t("event_host_seat_tag", payload.host_seat + 1) : "";
@@ -3744,8 +3962,10 @@ function computeViewSignature(): string {
     currentView(),
     state.agentTab,
     state.agentMode ? 1 : 0,
+    state.agentSetupOpen ? 1 : 0,
     state.openAgentPanel ? 1 : 0,
     state.pendingInvite,
+    `${state.inviteMeta.hostName}|${state.inviteMeta.variant}|${state.inviteMeta.numPlayers}`,
     state.inviteRole,
     state.inviteRoleNotice,
     state.queue && !state.privacyOpen
@@ -4100,9 +4320,15 @@ function extractInviteFromLocation(): string {
 
 function clearInviteFromUrl(): void {
   const url = new URL(window.location.href);
-  if (url.searchParams.has("convite") || url.searchParams.has("invite")) {
-    url.searchParams.delete("convite");
-    url.searchParams.delete("invite");
+  const inviteParams = ["convite", "invite", "anfitriao", "host", "variante", "variant", "jogadores", "players"];
+  let changed = false;
+  for (const param of inviteParams) {
+    if (url.searchParams.has(param)) {
+      url.searchParams.delete(param);
+      changed = true;
+    }
+  }
+  if (changed) {
     window.history.replaceState({}, "", url.toString());
   }
 }
@@ -4179,11 +4405,12 @@ async function copyInvite(button: HTMLElement): Promise<void> {
     button.classList.remove("copy-flash");
   }, 1000);
   if (button.tagName === "BUTTON") {
-    const label = button.dataset.origLabel || button.textContent || t("invite_copy");
+    const labelTarget = button.querySelector<HTMLElement>("span") || button;
+    const label = button.dataset.origLabel || labelTarget.textContent || t("invite_copy");
     button.dataset.origLabel = label;
-    button.textContent = button.dataset.copyDone || t("copy_done");
+    labelTarget.textContent = button.dataset.copyDone || t("copy_done");
     window.setTimeout(() => {
-      button.textContent = button.dataset.origLabel || label;
+      labelTarget.textContent = button.dataset.origLabel || label;
     }, 1200);
   }
 }
