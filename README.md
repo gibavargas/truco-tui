@@ -320,3 +320,20 @@ Baralho de 40 cartas (sem 8, 9 e 10) e meta de 12 pontos nas duas variantes. Pau
 ### Tem versão para desktop?
 
 Sim. Há o app desktop em Wails (Windows e Linux) e o cliente nativo para macOS; os clientes Linux GTK e Windows WinUI estão descontinuados. Veja a seção [Main Commands](#main-commands) para instruções de build de cada plataforma.
+
+## Licença
+
+Este projeto é licenciado sob a **GNU Affero General Public License v3.0**
+(`AGPL-3.0-only`, sem cláusula "or later") — veja o arquivo [LICENSE](LICENSE).
+
+Em resumo: você pode usar, estudar, modificar e redistribuir o código,
+inclusive comercialmente, desde que versões modificadas distribuídas ou
+oferecidas pela rede publiquem o código-fonte correspondente sob a mesma
+licença.
+
+O detentor dos direitos autorais reserva o direito de licenciar o projeto
+sob outros termos (por exemplo, uma exceção comercial ou build para lojas
+de aplicativos) mediante acordo separado. Contribuições externas são
+aceitas sob o [CLA](CLA.md) descrito em [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Componentes de terceiros e suas licenças estão listados em [NOTICE](NOTICE).

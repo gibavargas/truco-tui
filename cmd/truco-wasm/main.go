@@ -1,5 +1,7 @@
 //go:build js && wasm
 
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Command truco-wasm exposes the shared Go game engine to the browser.
 // It deliberately imports only internal/truco: the desktop/runtime package
 // pulls in terminal UI dependencies that are not available on js/wasm.
