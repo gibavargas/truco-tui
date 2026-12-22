@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node ./scripts/build-static.mjs",
-    "test": "node ./scripts/test-boot-progress.mjs && node ./scripts/test-variant-transitions.mjs && node ./scripts/test-matchmaking.mjs && node ./scripts/test-privacy.mjs",
+    "test": "node ./scripts/test-boot-progress.mjs && node ./scripts/test-variant-transitions.mjs && node ./scripts/test-matchmaking.mjs && node ./scripts/test-privacy.mjs && node ./scripts/test-invite-flow.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

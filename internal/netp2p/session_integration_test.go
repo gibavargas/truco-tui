@@ -321,6 +321,67 @@ func TestFourPlayerRoleAssignment(t *testing.T) {
 	}
 }
 
+func TestFourPlayerRoleConflictFirstComeFirstServed(t *testing.T) {
+	// Partner conflict: two guests ask to be host's partner; first gets seat 2, second falls back to opponent seat 1.
+	host1, key1, err := NewHostSession("127.0.0.1:0", "Host", 4)
+	if err != nil {
+		t.Fatalf("NewHostSession(1): %v", err)
+	}
+	defer host1.Close()
+
+	firstPartner, err := JoinSession(key1, "Ana", "partner")
+	if err != nil {
+		t.Fatalf("JoinSession(Ana, partner): %v", err)
+	}
+	defer firstPartner.Close()
+	if got := firstPartner.AssignedSeat(); got != 2 {
+		t.Fatalf("first partner seat=%d, want 2", got)
+	}
+
+	secondPartner, err := JoinSession(key1, "Bruno", "partner")
+	if err != nil {
+		t.Fatalf("JoinSession(Bruno, partner): %v", err)
+	}
+	defer secondPartner.Close()
+	if got := secondPartner.AssignedSeat(); got != 1 {
+		t.Fatalf("second partner fallback seat=%d, want 1", got)
+	}
+
+	// Opponent conflict: three guests ask to be host's opponent; first two get seats 1 & 3, third falls back to partner seat 2.
+	host2, key2, err := NewHostSession("127.0.0.1:0", "Host", 4)
+	if err != nil {
+		t.Fatalf("NewHostSession(2): %v", err)
+	}
+	defer host2.Close()
+
+	oppA, err := JoinSession(key2, "OppA", "opponent")
+	if err != nil {
+		t.Fatalf("JoinSession(OppA, opponent): %v", err)
+	}
+	defer oppA.Close()
+	if got := oppA.AssignedSeat(); got != 1 {
+		t.Fatalf("oppA seat=%d, want 1", got)
+	}
+
+	oppB, err := JoinSession(key2, "OppB", "opponent")
+	if err != nil {
+		t.Fatalf("JoinSession(OppB, opponent): %v", err)
+	}
+	defer oppB.Close()
+	if got := oppB.AssignedSeat(); got != 3 {
+		t.Fatalf("oppB seat=%d, want 3", got)
+	}
+
+	oppC, err := JoinSession(key2, "OppC", "opponent")
+	if err != nil {
+		t.Fatalf("JoinSession(OppC, opponent): %v", err)
+	}
+	defer oppC.Close()
+	if got := oppC.AssignedSeat(); got != 2 {
+		t.Fatalf("oppC fallback seat=%d, want 2", got)
+	}
+}
+
 func TestHeartbeatTimeoutEvictsIdleClient(t *testing.T) {
 	host, key, err := NewHostSessionWithConfig("127.0.0.1:0", "Host", 2, HostConfig{
 		HeartbeatInterval: 40 * time.Millisecond,

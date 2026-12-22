@@ -4997,3 +4997,122 @@ button:disabled {
 .app-footer-link:hover {
   color: var(--gold, #e5b85c);
 }
+
+/* ==========================================================================
+   Direct WhatsApp Invite Gate (skips homepage, asks name + partner/opponent)
+   ========================================================================== */
+
+.app-shell-invite {
+  width: min(620px, 100%);
+  align-content: center;
+}
+
+.invite-gate-shell {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.invite-gate-card {
+  display: grid;
+  gap: 1.15rem;
+  padding: clamp(1.1rem, 2.8vw, 1.75rem);
+  border-color: rgba(229, 184, 92, 0.42);
+  box-shadow: var(--shadow-lg);
+}
+
+.invite-gate-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+}
+
+.invite-gate-copy {
+  display: grid;
+  gap: 0.22rem;
+}
+
+.invite-gate-copy h1 {
+  font-size: clamp(1.35rem, 3vw, 1.75rem);
+  line-height: 1.15;
+}
+
+.invite-gate-form {
+  display: grid;
+  gap: 1rem;
+}
+
+.invite-gate-field {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.invite-gate-field .identity-input {
+  width: 100%;
+  min-height: 2.85rem;
+  font-size: 1rem;
+}
+
+.invite-role-fieldset {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.invite-role-card {
+  min-height: 4.4rem;
+  align-content: center;
+}
+
+.invite-role-option input:checked + .invite-role-card-ally {
+  border-color: var(--ally);
+  background: rgba(79, 209, 149, 0.16);
+  box-shadow: 0 0 0 1px rgba(79, 209, 149, 0.45);
+}
+
+.invite-role-option input:checked + .invite-role-card-foe {
+  border-color: var(--foe);
+  background: rgba(244, 124, 99, 0.16);
+  box-shadow: 0 0 0 1px rgba(244, 124, 99, 0.45);
+}
+
+.invite-role-hint {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+}
+
+.invite-gate-actions {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.invite-gate-home-btn {
+  width: 100%;
+}
+
+.invite-role-conflict-banner {
+  padding: 0.65rem 0.88rem;
+  margin-bottom: 0.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(229, 184, 92, 0.48);
+  background: rgba(229, 184, 92, 0.14);
+  color: var(--brass-bright);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+@media (max-width: 768px) {
+  .invite-gate-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .invite-gate-locale {
+    width: 100%;
+  }
+
+  .invite-role-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

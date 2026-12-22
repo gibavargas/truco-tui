@@ -11,6 +11,13 @@ import {
 import { renderTutorial } from "./tutorial";
 import { renderPrivacy } from "./privacy";
 import {
+  actualGuestRole,
+  resolveInviteRoleConflict,
+  shouldShowInviteGate,
+  type InviteRoleChoice,
+  type InviteRoleConflict,
+} from "./invite";
+import {
   formatWaited,
   nextQueueUIState,
   normalizeQueueSnapshot,
@@ -61,7 +68,7 @@ declare global {
 }
 
 /** "starting" = host started, match snapshot still in flight (see variant.ts). */
-type DisplayView = ViewName | "tutorial" | "privacy" | "queue";
+type DisplayView = ViewName | "tutorial" | "privacy" | "queue" | "invite";
 
 interface TrickRevealState {
   seq: number;
@@ -121,6 +128,8 @@ interface AppState {
   playerName: string;
   relayURL: string;
   pendingInvite: string;
+  inviteRole: InviteRoleChoice;
+  inviteRoleNotice: InviteRoleConflict;
   /** User's preferred variant for solo play and tables they host (persisted). */
   variant: GameVariant;
   tutorialOpen: boolean;
@@ -216,6 +225,8 @@ const state: AppState = {
     : (localStorage.getItem(PLAYER_KEY) || ""),
   relayURL: localStorage.getItem(RELAY_KEY) || "",
   pendingInvite: initialInviteFromUrl,
+  inviteRole: "partner",
+  inviteRoleNotice: "",
   variant: initialAgentParams.variant || normalizeVariant(localStorage.getItem(VARIANT_KEY)),
   tutorialOpen: window.location.hash === "#how-to-play" || window.location.hash === "#como-jogar",
   tutorialLang: readLocale(localStorage.getItem(LOCALE_KEY)),
@@ -385,6 +396,7 @@ root.addEventListener("click", (event) => {
   const dismissInvite = target.closest<HTMLElement>("[data-dismiss-invite]");
   if (dismissInvite) {
     state.pendingInvite = "";
+    state.inviteRoleNotice = "";
     clearInviteFromUrl();
     render();
     return;
@@ -482,6 +494,10 @@ root.addEventListener("change", (event) => {
       state.agentSoloPlayers = count;
       syncAgentOutputs();
     }
+  }
+  if (target instanceof HTMLInputElement && target.type === "radio" && target.name === "role" && target.dataset.inviteRole === "true") {
+    state.inviteRole = target.value === "opponent" ? "opponent" : "partner";
+    return;
   }
   if (target instanceof HTMLSelectElement && target.dataset.agentRole === "true") {
     const r = target.value;
@@ -881,14 +897,24 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
   const viewBeforeSubmit = currentView();
   let viewChanged = false;
   const payload = formPayload(form);
+  if (typeof payload.name === "string") {
+    payload.name = payload.name.trim();
+  }
   if ((action === "startGame" || action === "startOnlineHost" || action === "joinPublicQueue") && !payload.variant) {
     payload.variant = state.variant;
   }
+  const requestedInviteRole: InviteRoleChoice | "" =
+    action === "joinOnline" && (payload.role === "partner" || payload.role === "opponent")
+      ? payload.role
+      : "";
   const formId = form.dataset.formId || action;
   state.busyForm = formId;
   render();
 
   try {
+    if (action === "joinOnline" && (!payload.name || String(payload.name).trim() === "")) {
+      throw new Error(t("invite_gate_name_placeholder"));
+    }
     persistInputs(payload);
     if (action === "startGame") {
       await enableLocalWasm();
@@ -941,7 +967,16 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
       // (the server dropped the entry too).
       state.queue = null;
     }
+    if (action === "closeSession" || action === "reset" || action === "startGame" || action === "startOnlineHost" || action === "joinPublicQueue") {
+      state.inviteRoleNotice = "";
+    }
     if (action === "joinOnline") {
+      const lobby = state.bundle?.lobby;
+      const slots = state.bundle?.ui?.lobby_slots || [];
+      const localSlot = slots.find((slot) => slot.is_local);
+      state.inviteRoleNotice = localSlot && lobby
+        ? resolveInviteRoleConflict(requestedInviteRole, localSlot.seat, lobby.host_seat, lobby.num_players || slots.length)
+        : "";
       state.pendingInvite = "";
       clearInviteFromUrl();
     }
@@ -1608,6 +1643,18 @@ function currentView(): DisplayView {
   if (view === "setup" && state.queue) {
     return "queue";
   }
+  if (
+    shouldShowInviteGate({
+      resolvedView: view,
+      pendingInvite: state.pendingInvite,
+      agentMode: state.agentMode,
+      privacyOpen: state.privacyOpen,
+      tutorialOpen: state.tutorialOpen,
+      queueActive: Boolean(state.queue),
+    })
+  ) {
+    return "invite";
+  }
   return view;
 }
 
@@ -1775,7 +1822,7 @@ function renderAppContent(): string {
       </section>`
     : "";
   const heroVariant = screenVariant();
-  const chrome = view === "game" || view === "tutorial" || view === "privacy" ? "" : `
+  const chrome = view === "game" || view === "tutorial" || view === "privacy" || view === "invite" ? "" : `
         <header class="hero-card">
           <div class="hero-brand-wrap">
             <div class="hero-emblem" aria-hidden="true">
@@ -1885,6 +1932,8 @@ function renderView(): string {
       return renderLobby();
     case "queue":
       return renderQueue();
+    case "invite":
+      return renderInviteGate();
     case "game":
       return renderGame();
     default:
@@ -1936,6 +1985,88 @@ function renderVariantSelector(): string {
           ${option("mineiro")}
         </div>
       </section>`;
+}
+
+function renderInviteGate(): string {
+  const busy = state.busyForm !== "";
+  const isPartner = state.inviteRole !== "opponent";
+  return `
+    <section class="invite-gate-shell" aria-label="${escapeHtml(t("invite_gate_title"))}">
+      <article class="surface-card invite-gate-card">
+        <div class="invite-gate-head">
+          <div class="hero-brand-wrap">
+            <div class="hero-emblem" aria-hidden="true">
+              <span class="emblem-card emblem-card-back">4♣</span>
+              <span class="emblem-card emblem-card-front">7♥</span>
+            </div>
+            <div class="invite-gate-copy">
+              <p class="eyebrow">${escapeHtml(t("invite_gate_eyebrow"))}</p>
+              <h1>${escapeHtml(t("invite_gate_title"))}</h1>
+              <p class="supporting-copy">${escapeHtml(t("invite_gate_subtitle"))}</p>
+            </div>
+          </div>
+          <form class="locale-card invite-gate-locale" data-api-action="setLocale" data-form-id="setLocale">
+            <label for="invite-locale-select">${escapeHtml(t("locale_label"))}</label>
+            <select id="invite-locale-select" name="locale" ${busy ? "disabled" : ""}>
+              ${localeOptions(state.locale)}
+            </select>
+          </form>
+        </div>
+
+        <form class="invite-gate-form" data-api-action="joinOnline" data-form-id="inviteGateJoin">
+          <input type="hidden" name="key" value="${escapeHtml(state.pendingInvite)}">
+
+          <label class="invite-gate-field" for="invite-player-name">
+            <span class="identity-title">${escapeHtml(t("invite_gate_name_label"))}</span>
+            <input
+              id="invite-player-name"
+              class="identity-input"
+              name="name"
+              type="text"
+              value="${escapeHtml(state.playerName)}"
+              placeholder="${escapeHtml(t("invite_gate_name_placeholder"))}"
+              autocomplete="nickname"
+              maxlength="24"
+              pattern=".*\\S.*"
+              required
+              autofocus
+              data-sync-player-name="true"
+            >
+          </label>
+
+          <fieldset class="format-fieldset invite-role-fieldset">
+            <legend>${escapeHtml(t("invite_gate_role_label"))}</legend>
+            <div class="format-toggle-grid invite-role-grid" role="radiogroup" aria-label="${escapeHtml(t("invite_gate_role_label"))}">
+              <label class="format-option invite-role-option">
+                <input type="radio" name="role" value="partner" data-invite-role="true"${isPartner ? " checked" : ""}>
+                <span class="format-option-card invite-role-card invite-role-card-ally">
+                  <strong>🛡 ${escapeHtml(t("invite_gate_role_partner_title"))}</strong>
+                  <small>${escapeHtml(t("invite_gate_role_partner_sub"))}</small>
+                </span>
+              </label>
+              <label class="format-option invite-role-option">
+                <input type="radio" name="role" value="opponent" data-invite-role="true"${!isPartner ? " checked" : ""}>
+                <span class="format-option-card invite-role-card invite-role-card-foe">
+                  <strong>⚔ ${escapeHtml(t("invite_gate_role_opponent_title"))}</strong>
+                  <small>${escapeHtml(t("invite_gate_role_opponent_sub"))}</small>
+                </span>
+              </label>
+            </div>
+            <p class="invite-role-hint">${escapeHtml(t("invite_gate_role_hint"))}</p>
+          </fieldset>
+
+          <div class="invite-gate-actions">
+            <button class="primary-button setup-cta" type="submit"${busyAttr("inviteGateJoin")}>
+              <span aria-hidden="true">▶</span> ${buttonLabel("inviteGateJoin", t("invite_gate_submit"))}
+            </button>
+            <button type="button" class="ghost-button invite-gate-home-btn" data-dismiss-invite="true">
+              ${escapeHtml(t("invite_gate_go_home"))}
+            </button>
+          </div>
+        </form>
+      </article>
+    </section>
+  `;
 }
 
 function renderSetup(): string {
@@ -2274,6 +2405,15 @@ function renderLobby(): string {
   const replacementInvite = latestReplacementInviteKey();
   const variant = bundleVariant(bundle);
   const starting = currentView() === "starting";
+  const localSlot = slots.find((slot) => slot.is_local);
+  const effectiveRole = !isHost && localSlot && lobby
+    ? actualGuestRole(localSlot.seat, lobby.host_seat)
+    : (bundle.lobby?.role || "");
+  const conflictBanner = !isHost && !starting && state.inviteRoleNotice
+    ? `<section class="invite-role-conflict-banner" role="status" aria-live="polite">
+        <span>ℹ️ ${escapeHtml(t(state.inviteRoleNotice === "partner_taken" ? "invite_role_conflict_partner_taken" : "invite_role_conflict_opponent_taken"))}</span>
+      </section>`
+    : "";
 
   return `
     <section class="lobby-layout">
@@ -2293,6 +2433,7 @@ function renderLobby(): string {
             </form>
           </div>
         </div>
+        ${conflictBanner}
         ${starting ? `
         <section class="lobby-starting-banner" role="status" aria-live="polite">
           <span class="lobby-starting-spinner" aria-hidden="true"></span>
@@ -2306,7 +2447,7 @@ function renderLobby(): string {
           ${renderMetric(t("connection_status"), statusLabel)}
           ${renderMetric(t("connection_mode"), bundle.connection.is_online ? t("connection_online") : t("connection_offline"))}
           ${renderMetric(t("variant_table_label"), t(`variant_${variant}_short`))}
-          ${bundle.lobby?.role ? renderMetric(t("connection_role"), formatRoleLabel(bundle.lobby.role)) : renderMetric(t("lobby_slots"), String(lobby?.num_players || slots.length))}
+          ${effectiveRole ? renderMetric(t("connection_role"), formatRoleLabel(effectiveRole)) : renderMetric(t("lobby_slots"), String(lobby?.num_players || slots.length))}
         </div>
       </article>
 
@@ -3605,6 +3746,8 @@ function computeViewSignature(): string {
     state.agentMode ? 1 : 0,
     state.openAgentPanel ? 1 : 0,
     state.pendingInvite,
+    state.inviteRole,
+    state.inviteRoleNotice,
     state.queue && !state.privacyOpen
       ? `${state.queue.phase};${state.queue.variant};${state.queue.numPlayers};${state.queue.position};${state.queue.waitingCount};${state.queue.waitedSeconds};${state.queue.timedOut ? 1 : 0};${state.queue.error}`
       : "",
