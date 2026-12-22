@@ -230,3 +230,31 @@ func TestStartGameAppliesVariant(t *testing.T) {
 		t.Fatalf("bundle variant after closeSession = %q, want paulista", got)
 	}
 }
+
+func TestSendChatBlocksMultilingualAbuseInWasm(t *testing.T) {
+	defer closeGame(js.Undefined(), nil)
+	initGame(js.Undefined(), nil)
+	if started := dispatchJSON(t, "startGame", `{"name":"Joao","numPlayers":4}`); started["ok"] != true {
+		t.Fatalf("startGame failed: %v", started["error"])
+	}
+
+	if okRes := dispatchJSON(t, "sendChat", `{"message":"Boa mão, parceiro!"}`); okRes["ok"] != true {
+		t.Fatalf("benign chat rejected in wasm: %v", okRes["error"])
+	}
+
+	for _, abusive := range []string{
+		`{"message":"vai tomar no cu"}`,
+		`{"message":"@$$h073"}`,
+		`{"message":"eres un gilipollas"}`,
+		`{"message":"ты блять"}`,
+		`{"message":"你这个傻逼"}`,
+	} {
+		res := dispatchJSON(t, "sendChat", abusive)
+		if res["ok"] != false {
+			t.Fatalf("expected wasm sendChat(%s) to be rejected", abusive)
+		}
+		if res["error_code"] != "send_chat_failed" {
+			t.Fatalf("sendChat(%s): error_code = %v, want send_chat_failed", abusive, res["error_code"])
+		}
+	}
+}

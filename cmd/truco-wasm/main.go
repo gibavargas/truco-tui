@@ -14,6 +14,7 @@ import (
 	"syscall/js"
 	"time"
 
+	"truco-tui/internal/chatguard"
 	"truco-tui/internal/truco"
 )
 
@@ -74,6 +75,7 @@ var game *truco.Game
 var locale = "pt-BR"
 var nextEvent int64
 var events []wasmEvent
+var chatLimiter = chatguard.NewDefaultLimiter()
 
 // variant is the rules variant chosen by the last startGame, like
 // appcore.Runtime.variant: the running match decides what the bundle
@@ -101,6 +103,7 @@ func initGame(js.Value, []js.Value) any {
 	variant = truco.VariantPaulista
 	events = nil
 	nextEvent = 0
+	chatLimiter = chatguard.NewDefaultLimiter()
 	return encode(okResult())
 }
 
@@ -154,6 +157,8 @@ func dispatch(_ js.Value, args []js.Value) any {
 		code := "game_action_failed"
 		if errors.Is(err, errInvalidVariant) {
 			code = "invalid_variant"
+		} else if action == "sendChat" {
+			code = "send_chat_failed"
 		}
 		return encode(failResult(err.Error(), code))
 	}
@@ -361,12 +366,13 @@ func sendChat(payload map[string]any) error {
 	if game == nil {
 		return errors.New("partida ausente")
 	}
-	text, _ := payload["message"].(string)
-	if text == "" {
-		return errors.New("mensagem vazia")
+	raw, _ := payload["message"].(string)
+	clean, err := chatLimiter.CheckAndRecord("local", raw)
+	if err != nil {
+		return err
 	}
-	emit("chat", map[string]any{"author": "local", "text": text})
-	if author, reply, ok := truco.HandlePartnerChat(game, 0, text, locale); ok {
+	emit("chat", map[string]any{"author": "local", "text": clean})
+	if author, reply, ok := truco.HandlePartnerChat(game, 0, clean, locale); ok {
 		emit("chat", map[string]any{"author": author, "text": reply})
 	}
 	return nil
