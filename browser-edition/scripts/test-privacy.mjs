@@ -2,7 +2,7 @@
 // Bundles the TS module with esbuild into a temp file, like the other
 // script tests: no browser needed.
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -50,5 +50,17 @@ assert.ok(en.includes("technical access logs"));
 assert.ok(en.includes("15 days"));
 assert.ok(en.includes("only in memory"));
 assert.ok(en.includes("machine restarts"));
+
+// The privacy policy enumerates the site's connections; webfonts must be
+// self-hosted so no font CDN sees visitor IP/UA/referer.
+const indexHtml = readFileSync(path.join(__dirname, "..", "web", "index.html"), "utf8");
+assert.ok(!indexHtml.includes("fonts.googleapis.com"), "no Google Fonts stylesheet");
+assert.ok(!indexHtml.includes("fonts.gstatic.com"), "no Google Fonts files");
+for (const match of indexHtml.matchAll(/url\(\/(fonts\/[^)]+\.woff2)\)/g)) {
+  assert.ok(
+    existsSync(path.join(__dirname, "..", "public", match[1])),
+    `self-hosted font present: ${match[1]}`,
+  );
+}
 
 console.log("test-privacy: ok");
