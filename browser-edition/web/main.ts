@@ -149,6 +149,7 @@ interface AppState {
   onlineTab: "public" | "host" | "join";
   offlinePlayers: 2 | 4;
   onlinePlayers: 2 | 4;
+  publicPlayers: 2 | 4;
   agentMode: boolean;
   agentAutoJoinPending: boolean;
   agentAutoStartMode: "" | "offline";
@@ -217,7 +218,7 @@ if (PERF_HUD_ENABLED) {
 }
 
 const initialInviteFromUrl = extractInviteFromLocation();
-const initialInviteMetaFromUrl = initialInviteFromUrl ? parseInviteMeta(window.location.search) : EMPTY_INVITE_META;
+const initialInviteMetaFromUrl = initialInviteFromUrl ? parseInviteMeta(window.location.search, window.location.hash) : EMPTY_INVITE_META;
 const initialAgentParams = extractAgentParamsFromLocation();
 
 const initialSessionId = sessionStorage.getItem(SESSION_KEY) || "";
@@ -246,6 +247,7 @@ const state: AppState = {
   onlineTab: initialInviteFromUrl ? "join" : "host",
   offlinePlayers: 2,
   onlinePlayers: 4,
+  publicPlayers: 2,
   agentMode: initialAgentParams.agentMode,
   agentAutoJoinPending: Boolean(initialInviteFromUrl && initialAgentParams.autojoin),
   agentAutoStartMode: initialAgentParams.autostart,
@@ -508,6 +510,8 @@ root.addEventListener("change", (event) => {
       state.offlinePlayers = count;
     } else if (scope === "online") {
       state.onlinePlayers = count;
+    } else if (scope === "public") {
+      state.publicPlayers = count;
     } else if (scope === "agent-solo") {
       state.agentSoloPlayers = count;
       syncAgentOutputs();
@@ -915,8 +919,9 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
   const viewBeforeSubmit = currentView();
   let viewChanged = false;
   const payload = formPayload(form);
+  const rawName = typeof payload.name === "string" ? payload.name.trim() : "";
   if (typeof payload.name === "string") {
-    payload.name = payload.name.trim();
+    payload.name = rawName;
     if (!payload.name && (action === "startGame" || action === "startOnlineHost" || action === "joinPublicQueue")) {
       payload.name = t("name_placeholder");
     }
@@ -936,7 +941,7 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
     if (action === "joinOnline" && (!payload.name || String(payload.name).trim() === "")) {
       throw new Error(t("invite_gate_name_placeholder"));
     }
-    persistInputs(payload);
+    persistInputs(rawName ? payload : { ...payload, name: "" });
     if (action === "startGame") {
       await enableLocalWasm();
     } else if (isOnlineOnlyAction(action)) {
@@ -1999,7 +2004,7 @@ function renderView(): string {
 }
 
 function renderPlayerCountToggle(
-  scope: "offline" | "online" | "agent-solo",
+  scope: "offline" | "online" | "public" | "agent-solo",
   selected: 2 | 4,
   legendText = t("setup_players"),
 ): string {
@@ -2329,7 +2334,7 @@ function renderSetup(): string {
               <form class="panel-bottom mode-form-clean" data-api-action="joinPublicQueue" data-form-id="joinPublicQueue">
                 <input type="hidden" name="name" value="${escapeHtml(formName || t("name_placeholder"))}" data-sync-player-name="true">
                 <input type="hidden" name="variant" value="${state.variant}">
-                ${renderPlayerCountToggle("online", state.onlinePlayers, t("setup_players"))}
+                ${renderPlayerCountToggle("public", state.publicPlayers, t("setup_players"))}
                 <button class="play-button secondary-cta-button" type="submit"${busyAttr("joinPublicQueue")}>
                   <span>${buttonLabel("joinPublicQueue", t("setup_public_cta"))}</span>
                   ${ICON_ARROW_RIGHT}
@@ -2654,7 +2659,7 @@ function renderLobby(): string {
           </div>
         </section>` : ""}
 
-        ${isHost && invite && !starting ? renderInviteShareBox(invite, "", true) : ""}
+        ${invite && !starting ? renderInviteShareBox(invite, "", isHost) : ""}
         ${replacementInvite && replacementInvite !== invite ? renderInviteShareBox(replacementInvite, t("invite_replacement_banner"), false) : ""}
 
         ${isHost && !starting ? `
@@ -4334,6 +4339,11 @@ function clearInviteFromUrl(): void {
       changed = true;
     }
   }
+  const hashRaw = url.hash.startsWith("#") ? url.hash.slice(1) : url.hash;
+  if (hashRaw && /(^|&)(anfitriao|host|variante|variant|jogadores|players)=/.test(hashRaw)) {
+    url.hash = "";
+    changed = true;
+  }
   if (changed) {
     window.history.replaceState({}, "", url.toString());
   }
@@ -5030,7 +5040,7 @@ function installAgentWindowBridge(): void {
     sendChat: (message: string) => runAgentAction("sendChat", { message }),
     newHand: () => runAgentAction("newHand"),
     joinPublicQueue: (payload?: Record<string, unknown>) =>
-      runAgentAction("joinPublicQueue", { name: state.playerName || state.agentName, variant: state.variant, numPlayers: state.onlinePlayers, ...payload }),
+      runAgentAction("joinPublicQueue", { name: state.playerName || state.agentName, variant: state.variant, numPlayers: state.publicPlayers, ...payload }),
     publicQueueStatus: () => runAgentAction("publicQueueStatus"),
     leavePublicQueue: () => runAgentAction("leavePublicQueue"),
     pollEvents: async () => {

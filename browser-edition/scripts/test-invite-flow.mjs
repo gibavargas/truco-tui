@@ -97,15 +97,22 @@ const shareUrl = inv.buildInviteLinkUrl("https://truco.jvguidi.com.br/#old?foo=b
   numPlayers: 4,
 });
 const parsedShare = new URL(shareUrl);
-assert.equal(parsedShare.hash, "");
-assert.equal(parsedShare.searchParams.get("convite"), "KEY123");
-assert.equal(parsedShare.searchParams.get("anfitriao"), "Vó Maria");
-assert.equal(parsedShare.searchParams.get("variante"), "paulista");
-assert.equal(parsedShare.searchParams.get("jogadores"), "4");
-assert.deepEqual(inv.parseInviteMeta(parsedShare.search), {
+assert.equal(parsedShare.search, "?convite=KEY123", "only convite travels in query string");
+assert.equal(parsedShare.searchParams.get("anfitriao"), null, "hostName must stay out of HTTP query logs");
+const parsedFrag = new URLSearchParams(parsedShare.hash.slice(1));
+assert.equal(parsedFrag.get("anfitriao"), "Vó Maria");
+assert.equal(parsedFrag.get("variante"), "paulista");
+assert.equal(parsedFrag.get("jogadores"), "4");
+assert.deepEqual(inv.parseInviteMeta(parsedShare.search, parsedShare.hash), {
   hostName: "Vó Maria",
   variant: "paulista",
   numPlayers: 4,
+});
+// Fragment takes precedence over legacy query hints.
+assert.deepEqual(inv.parseInviteMeta("?convite=KEY123&jogadores=4", "#anfitriao=Ana&variante=mineiro&jogadores=2"), {
+  hostName: "Ana",
+  variant: "mineiro",
+  numPlayers: 2,
 });
 
 console.log("invite flow tests passed");

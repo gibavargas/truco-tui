@@ -878,9 +878,6 @@ const translations: Record<LocaleCode, Dictionary> = {
 export function translate(locale: LocaleCode, key: string, ...args: Array<string | number>): string {
   const table = translations[locale] || translations["pt-BR"];
   const template = table[key] || translations["pt-BR"][key] || key;
-  let out = template;
-  for (const value of args) {
-    out = out.replace("%s", () => String(value));
-  }
-  return out;
+  let idx = 0;
+  return template.replace(/%s/g, () => (idx < args.length ? String(args[idx++]) : "%s"));
 }

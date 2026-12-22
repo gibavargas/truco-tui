@@ -31,19 +31,34 @@ export const EMPTY_INVITE_META: InviteMeta = {
 
 /**
  * Extracts optional human-friendly display hints from a shared invite URL
- * (host name, variant, player count). Purely cosmetic/UX — the authoritative
- * table config always comes from the host after joining.
+ * (host name, variant, player count). Reads the URL fragment (#...) first so
+ * cosmetic metadata never hits server access logs, with query-string fallback
+ * for compatibility. Purely cosmetic/UX — the authoritative table config always
+ * comes from the host after joining.
  */
-export function parseInviteMeta(search: string): InviteMeta {
-  const params = new URLSearchParams(search);
-  const rawHost = (params.get("anfitriao") || params.get("host") || "")
+export function parseInviteMeta(search: string, hash = ""): InviteMeta {
+  const hashRaw = hash.startsWith("#") ? hash.slice(1) : hash;
+  const hashParams = new URLSearchParams(hashRaw);
+  const queryParams = new URLSearchParams(search);
+  const get = (...keys: string[]): string => {
+    for (const key of keys) {
+      const fromHash = hashParams.get(key);
+      if (fromHash !== null && fromHash.trim() !== "") return fromHash;
+    }
+    for (const key of keys) {
+      const fromQuery = queryParams.get(key);
+      if (fromQuery !== null && fromQuery.trim() !== "") return fromQuery;
+    }
+    return "";
+  };
+  const rawHost = get("anfitriao", "host")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 24);
-  const rawVariant = (params.get("variante") || params.get("variant") || "").trim().toLowerCase();
+  const rawVariant = get("variante", "variant").trim().toLowerCase();
   const variant: GameVariant | "" =
     rawVariant === "mineiro" ? "mineiro" : rawVariant === "paulista" ? "paulista" : "";
-  const rawPlayers = (params.get("jogadores") || params.get("players") || "").trim();
+  const rawPlayers = get("jogadores", "players").trim();
   const numPlayers: 2 | 4 | 0 = rawPlayers === "2" ? 2 : rawPlayers === "4" ? 4 : 0;
   return { hostName: rawHost, variant, numPlayers };
 }
@@ -58,8 +73,9 @@ export function shouldAskInviteRole(meta: InviteMeta): boolean {
 
 /**
  * Builds the shareable invite URL sent over WhatsApp or copied from the lobby.
- * Preserves `?convite=<key>` and appends optional human-friendly hints so the
- * guest's invite gate greets them by host name, variant, and format.
+ * Keeps only `?convite=<key>` in the query string and puts cosmetic display
+ * hints (`anfitriao`, `variante`, `jogadores`) in the URL fragment so the
+ * host's nickname never appears in HTTP server access logs.
  */
 export function buildInviteLinkUrl(
   baseHref: string,
@@ -70,15 +86,20 @@ export function buildInviteLinkUrl(
   url.search = "";
   url.hash = "";
   url.searchParams.set("convite", inviteKey);
+  const frag = new URLSearchParams();
   const hostName = (meta?.hostName || "").replace(/\s+/g, " ").trim().slice(0, 24);
   if (hostName) {
-    url.searchParams.set("anfitriao", hostName);
+    frag.set("anfitriao", hostName);
   }
   if (meta?.variant === "paulista" || meta?.variant === "mineiro") {
-    url.searchParams.set("variante", meta.variant);
+    frag.set("variante", meta.variant);
   }
   if (meta?.numPlayers === 2 || meta?.numPlayers === 4) {
-    url.searchParams.set("jogadores", String(meta.numPlayers));
+    frag.set("jogadores", String(meta.numPlayers));
+  }
+  const fragStr = frag.toString();
+  if (fragStr) {
+    url.hash = fragStr;
   }
   return url.toString();
 }
