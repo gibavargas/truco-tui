@@ -55,6 +55,7 @@
       .boot-meta{display:flex;justify-content:space-between;gap:1rem;color:#455950;font-size:.92rem;margin-top:.7rem}
       .boot-percent{color:#1a5440;font-weight:700}
       .boot-retry{margin-top:1.1rem;border:0;border-radius:10px;padding:.85rem 1.35rem;min-height:48px;background:#1a5440;color:#fcfaf5;font-size:1rem;font-weight:700;cursor:pointer}
+      .boot-retry:focus-visible{outline:3px solid #8a5d0c;outline-offset:3px}
       .boot-error{color:#a8241b;font-weight:600}
     </style>
     <meta name="truco-wasm-url" content="/assets/truco.wasm">
@@ -69,7 +70,7 @@
            (PerformanceResourceTiming), never on a timer. -->
       <main class="boot-shell" id="boot-skeleton">
         <section class="boot-card" aria-label="Truco">
-          <h1 class="boot-title">♣ truco<span style="color:#c69a43">.</span></h1>
+          <h1 class="boot-title"><span aria-hidden="true">♣</span> truco<span aria-hidden="true" style="color:#c69a43">.</span></h1>
           <p class="boot-stage" id="boot-stage" aria-live="polite">Baixando o jogo…</p>
           <div class="boot-track">
             <div class="boot-fill" id="boot-fill" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Baixando o jogo…"></div>
@@ -93,6 +94,7 @@
         var DOWNLOAD_WEIGHT = 50;
         var en = false;
         try { en = localStorage.getItem("truco-browser-locale") === "en-US"; } catch (e) {}
+        document.documentElement.lang = en ? "en" : "pt-BR";
         var text = en
           ? { stage: "Downloading the game…", of: "of", downloaded: "downloaded", slow: "This is taking a while — check your connection.", failed: "Could not download the game. Check your connection.", retry: "Try again" }
           : { stage: "Baixando o jogo…", of: "de", downloaded: "baixados", slow: "Está demorando — confira sua conexão.", failed: "Não consegui baixar o jogo. Confira sua conexão.", retry: "Tentar de novo" };

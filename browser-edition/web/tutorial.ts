@@ -13,8 +13,14 @@ function section(id: string, title: string, body: string): string {
   return `<section class="tut-section" id="tut-${id}"><h3>${title}</h3>${body}</section>`;
 }
 
-function ladderTable(rows: Array<[string, string, string]>): string {
+function ladderTable(
+  rows: Array<[string, string, string]>,
+  caption: string,
+  headers: [string, string, string],
+): string {
   return `<div class="tut-table-wrap"><table class="tut-table">
+    <caption class="sr-only">${caption}</caption>
+    <thead><tr><th scope="col">${headers[0]}</th><th scope="col">${headers[1]}</th><th scope="col">${headers[2]}</th></tr></thead>
     <tbody>${rows
       .map(
         ([a, b, c]) =>
@@ -23,12 +29,18 @@ function ladderTable(rows: Array<[string, string, string]>): string {
       .join("")}</tbody></table></div>`;
 }
 
-function glossary(rows: Array<[string, string, string]>): string {
+function glossary(
+  rows: Array<[string, string, string]>,
+  caption: string,
+  headers: [string, string, string],
+): string {
   return `<div class="tut-table-wrap"><table class="tut-table tut-glossary">
+    <caption class="sr-only">${caption}</caption>
+    <thead><tr><th scope="col">${headers[0]}</th><th scope="col">${headers[1]}</th><th scope="col">${headers[2]}</th></tr></thead>
     <tbody>${rows
       .map(
         ([pt, en, meaning]) =>
-          `<tr><th scope="row" lang="pt-BR">${pt}</th><td>${en}</td><td>${meaning}</td></tr>`,
+          `<tr><th scope="row" lang="pt-BR">${pt}</th><td lang="en">${en}</td><td>${meaning}</td></tr>`,
       )
       .join("")}</tbody></table></div>`;
 }
@@ -162,10 +174,14 @@ function tutorialEn(variant: GameVariant): string {
       (“Seis!”), throwing the decision back at the caller.</li>
     </ul>
     <p>The ladders differ by variant:</p>
-    ${ladderTable([
-      ["Paulista", "Hand starts worth <strong>1</strong>", "Truco <strong>3</strong> → Seis <strong>6</strong> → Nove <strong>9</strong> → Doze <strong>12</strong>"],
-      ["Mineiro", "Hand starts worth <strong>2</strong>", "Truco <strong>4</strong> → Seis <strong>6</strong> → Dez <strong>10</strong> → Doze <strong>12</strong>"],
-    ])}
+    ${ladderTable(
+      [
+        ["Paulista", "Hand starts worth <strong>1</strong>", "Truco <strong>3</strong> → Seis <strong>6</strong> → Nove <strong>9</strong> → Doze <strong>12</strong>"],
+        ["Mineiro", "Hand starts worth <strong>2</strong>", "Truco <strong>4</strong> → Seis <strong>6</strong> → Dez <strong>10</strong> → Doze <strong>12</strong>"],
+      ],
+      "Stakes progression by variant",
+      ["Variant", "Starting stake", "Raise ladder"],
+    )}
     <p>So in Paulista, if you call truco (3) and they run, you score the 1 point the hand was
     worth before the call. If they accept, the hand is worth 3; if they raise to seis (6) and
     <em>you</em> run, they score 3. Twelve is the ceiling — a hand worth 12 usually decides the match.</p>
@@ -219,7 +235,7 @@ function tutorialEn(variant: GameVariant): string {
     4, and your 7♣ would be an ordinary 7 — only 4♣, 7♥, A♠ and 7♦ are manilhas.</p>
   `)}
 
-  ${section("glossary", "9 · Glossary (Portuguese → English)", glossary(EN_GLOSSARY))}
+  ${section("glossary", "9 · Glossary (Portuguese → English)", glossary(EN_GLOSSARY, "Portuguese to English Truco glossary", ["Portuguese", "English", "Meaning"]))}
 
   <p class="tut-outro">That is everything you need. Pick Paulista or Mineiro on the home
   screen, start against the computer, and shout your first truco — boa sorte!</p>`;
@@ -306,10 +322,14 @@ function tutorialPt(variant: GameVariant): string {
       (“Seis!”), devolvendo a decisão para quem pediu.</li>
     </ul>
     <p>As escadas de valores mudam por variante:</p>
-    ${ladderTable([
-      ["Paulista", "A mão começa valendo <strong>1</strong>", "Truco <strong>3</strong> → Seis <strong>6</strong> → Nove <strong>9</strong> → Doze <strong>12</strong>"],
-      ["Mineiro", "A mão começa valendo <strong>2</strong>", "Truco <strong>4</strong> → Seis <strong>6</strong> → Dez <strong>10</strong> → Doze <strong>12</strong>"],
-    ])}
+    ${ladderTable(
+      [
+        ["Paulista", "A mão começa valendo <strong>1</strong>", "Truco <strong>3</strong> → Seis <strong>6</strong> → Nove <strong>9</strong> → Doze <strong>12</strong>"],
+        ["Mineiro", "A mão começa valendo <strong>2</strong>", "Truco <strong>4</strong> → Seis <strong>6</strong> → Dez <strong>10</strong> → Doze <strong>12</strong>"],
+      ],
+      "Escada de pontos por variante",
+      ["Variante", "Valor inicial", "Escada de aumentos"],
+    )}
     <p>No Paulista, se você pedir truco (3) e eles correrem, você marca o 1 tento que a mão
     valia antes. Se aceitarem, a mão vale 3; se aumentarem para seis (6) e <em>você</em> correr,
     eles marcam 3. Doze é o teto — uma mão valendo 12 geralmente decide a partida.</p>
@@ -361,7 +381,7 @@ function tutorialPt(variant: GameVariant): string {
     e o seu 7♣ seria um 7 comum — só 4♣, 7♥, A♠ e 7♦ são manilhas.</p>
   `)}
 
-  ${section("glossary", "9 · Glossário (português → inglês)", glossary(PT_GLOSSARY))}
+  ${section("glossary", "9 · Glossário (português → inglês)", glossary(PT_GLOSSARY, "Glossário de termos do Truco", ["Português", "Inglês", "Significado"]))}
 
   <p class="tut-outro">É tudo o que você precisa. Escolha Paulista ou Mineiro na tela inicial,
   comece contra o computador e grite seu primeiro truco — boa sorte!</p>`;
@@ -401,7 +421,7 @@ export function renderTutorial(
     <div class="tut-head">
       <div>
         <p class="eyebrow">${en ? "Truco Paulista & Mineiro" : "Truco Paulista e Mineiro"}</p>
-        <h2>${labels.title}</h2>
+        <h1>${labels.title}</h1>
       </div>
       <div class="tut-head-actions">
         <div class="tut-lang-toggle" role="group" aria-label="${en ? "Tutorial language" : "Idioma do tutorial"}">
