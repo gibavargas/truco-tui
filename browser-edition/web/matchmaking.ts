@@ -6,11 +6,14 @@
 // only normalizes its "queue" payload and folds it into the waiting
 // screen's local state.
 
-import type { GameVariant, PublicQueueSnapshot } from "./types";
+import type { GameVariant, PublicQueueCounts, PublicQueueSnapshot } from "./types";
 import { normalizeVariant } from "./variant";
 
 /** How often the waiting screen polls publicQueueStatus (also the heartbeat). */
 export const QUEUE_POLL_MS = 1000;
+
+/** How often the setup screen refreshes live public-queue counts. */
+export const QUEUE_COUNTS_POLL_MS = 4000;
 
 /** Local waiting-screen state; null means "not in the public queue flow". */
 export interface QueueUIState {
@@ -123,4 +126,57 @@ export function formatWaited(totalSeconds: number): string {
   const minutes = Math.floor(seconds / 60);
   const rest = seconds % 60;
   return `${minutes}:${String(rest).padStart(2, "0")}`;
+}
+
+function nonNegInt(raw: unknown): number {
+  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+}
+
+/** Normalizes the aggregate counts returned by /api/publicQueueCounts. */
+export function normalizeQueueCounts(raw: unknown): PublicQueueCounts | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const paulista = isRecord(raw.paulista) ? raw.paulista : {};
+  const mineiro = isRecord(raw.mineiro) ? raw.mineiro : {};
+  return {
+    paulista: {
+      "2": nonNegInt(paulista["2"]),
+      "4": nonNegInt(paulista["4"]),
+    },
+    mineiro: {
+      "2": nonNegInt(mineiro["2"]),
+      "4": nonNegInt(mineiro["4"]),
+    },
+  };
+}
+
+/** Returns the live waiting count for one (variant, table size) queue. */
+export function queueCountFor(
+  counts: PublicQueueCounts | null | undefined,
+  variant: GameVariant,
+  numPlayers: 2 | 4,
+): number {
+  if (!counts) {
+    return 0;
+  }
+  return counts[variant][numPlayers === 4 ? "4" : "2"];
+}
+
+/** Total waiting across 2p + 4p for a given variant. */
+export function variantTotalQueueCount(
+  counts: PublicQueueCounts | null | undefined,
+  variant: GameVariant,
+): number {
+  return queueCountFor(counts, variant, 2) + queueCountFor(counts, variant, 4);
+}
+
+/**
+ * How many more players are needed to complete the next table if you haven't
+ * joined yet (1 means joining right now starts a match immediately).
+ */
+export function missingPlayersToStart(waiting: number, numPlayers: 2 | 4): number {
+  const safeWaiting = Math.max(0, Math.floor(waiting));
+  const remainder = safeWaiting % numPlayers;
+  return numPlayers - remainder;
 }

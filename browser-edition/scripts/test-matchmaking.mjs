@@ -109,4 +109,28 @@ assert.equal(m.formatWaited(95), "1:35");
 assert.equal(m.formatWaited(723), "12:03");
 assert.equal(m.formatWaited(-5), "0:00");
 
+// --- live queue counts -------------------------------------------------------
+assert.equal(m.normalizeQueueCounts(undefined), undefined);
+assert.equal(m.normalizeQueueCounts(null), undefined);
+const counts = m.normalizeQueueCounts({
+  paulista: { "2": 1, "4": 3 },
+  mineiro: { "2": -2, "4": 2.9 },
+});
+assert.deepEqual(counts, {
+  paulista: { "2": 1, "4": 3 },
+  mineiro: { "2": 0, "4": 2 },
+});
+assert.equal(m.queueCountFor(counts, "paulista", 2), 1);
+assert.equal(m.queueCountFor(counts, "paulista", 4), 3);
+assert.equal(m.queueCountFor(counts, "mineiro", 2), 0);
+assert.equal(m.queueCountFor(counts, "mineiro", 4), 2);
+assert.equal(m.queueCountFor(null, "paulista", 2), 0);
+assert.equal(m.variantTotalQueueCount(counts, "paulista"), 4);
+assert.equal(m.variantTotalQueueCount(counts, "mineiro"), 2);
+assert.equal(m.missingPlayersToStart(0, 2), 2);
+assert.equal(m.missingPlayersToStart(1, 2), 1);
+assert.equal(m.missingPlayersToStart(0, 4), 4);
+assert.equal(m.missingPlayersToStart(2, 4), 2);
+assert.equal(m.missingPlayersToStart(3, 4), 1);
+
 console.log("matchmaking tests passed");

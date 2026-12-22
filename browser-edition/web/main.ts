@@ -24,9 +24,14 @@ import {
 } from "./invite";
 import {
   formatWaited,
+  missingPlayersToStart,
   nextQueueUIState,
+  normalizeQueueCounts,
   normalizeQueueSnapshot,
+  QUEUE_COUNTS_POLL_MS,
   QUEUE_POLL_MS,
+  queueCountFor,
+  variantTotalQueueCount,
   type QueueUIState,
 } from "./matchmaking";
 import {
@@ -52,6 +57,7 @@ import type {
   LobbySlotState,
   MatchSnapshot,
   PlayedCard,
+  PublicQueueCounts,
   RuntimeEvent,
   SnapshotBundle,
 } from "./types";
@@ -146,6 +152,8 @@ interface AppState {
   matchStartedSeen: boolean;
   /** Public matchmaking waiting-screen state; null outside that flow. */
   queue: QueueUIState | null;
+  /** Live aggregate waiting counts per variant & format (public queue). */
+  queueCounts: PublicQueueCounts | null;
   onlineTab: "public" | "host" | "join";
   offlinePlayers: 2 | 4;
   onlinePlayers: 2 | 4;
@@ -244,6 +252,7 @@ const state: AppState = {
   privacyLang: window.location.hash === "#privacy" ? "en-US" : window.location.hash === "#privacidade" ? "pt-BR" : readLocale(localStorage.getItem(LOCALE_KEY)),
   matchStartedSeen: false,
   queue: null,
+  queueCounts: null,
   onlineTab: initialInviteFromUrl ? "join" : "host",
   offlinePlayers: 2,
   onlinePlayers: 4,
@@ -383,6 +392,20 @@ root.addEventListener("click", (event) => {
     const nextTab = rawTab === "join" ? "join" : rawTab === "host" ? "host" : "public";
     if (state.onlineTab !== nextTab) {
       state.onlineTab = nextTab;
+      render();
+      if (nextTab === "public" && !state.localWasm) {
+        void refreshPublicQueueCounts();
+      }
+    }
+    return;
+  }
+
+  const switchVariantBtn = target.closest<HTMLElement>("[data-switch-variant]");
+  if (switchVariantBtn) {
+    const nextVariant = normalizeVariant(switchVariantBtn.dataset.switchVariant);
+    if (state.variant !== nextVariant) {
+      state.variant = nextVariant;
+      localStorage.setItem(VARIANT_KEY, state.variant);
       render();
     }
     return;
@@ -599,6 +622,10 @@ document.addEventListener("visibilitychange", () => {
     })();
     return;
   }
+  if (currentView() === "setup" && !state.localWasm) {
+    void refreshPublicQueueCounts();
+    return;
+  }
   if (!isOnlineMode() && currentView() === "game") {
     syncRefreshLoop();
     return;
@@ -685,6 +712,9 @@ async function bootstrap(): Promise<void> {
     }, { onChange: render });
     state.initialized = true;
     state.error = "";
+    if (currentView() === "setup" && !state.localWasm) {
+      void refreshPublicQueueCounts();
+    }
   } catch {
     // A complete local engine is the offline path: do not leave the user at
     // the boot error screen when only the API is unavailable.
@@ -707,6 +737,7 @@ const ONLINE_ONLY_ACTIONS = new Set([
   "startOnlineMatch",
   "joinPublicQueue",
   "publicQueueStatus",
+  "publicQueueCounts",
   "leavePublicQueue",
   "sendHostVote",
   "requestReplacementInvite",
@@ -1072,6 +1103,32 @@ async function pollQueueStatus(signal?: AbortSignal): Promise<void> {
   }
 }
 
+/**
+ * Best-effort refresh of live public-queue counts (2p & 4p across both
+ * variants). Silent on network errors so setup stays clean offline.
+ */
+async function refreshPublicQueueCounts(signal?: AbortSignal): Promise<void> {
+  if (state.localWasm) {
+    return;
+  }
+  try {
+    const result = await sendRequest("publicQueueCounts", undefined, {
+      withSession: false,
+      retryOnSessionMiss: false,
+      signal,
+    });
+    if (result.ok && result.queueCounts) {
+      const prevSig = computeViewSignature();
+      state.queueCounts = result.queueCounts;
+      if (computeViewSignature() !== prevSig) {
+        render();
+      }
+    }
+  } catch {
+    // Live counts are advisory; ignore transient/abort errors silently.
+  }
+}
+
 async function sendRequest(
   action: string,
   body?: Record<string, unknown>,
@@ -1147,6 +1204,7 @@ function normalizeApiResult(raw: unknown): ApiResult {
     snapshot: stringValue(source.snapshot),
     sessionClosed: source.sessionClosed === true,
     queue: normalizeQueueSnapshot(source.queue),
+    queueCounts: normalizeQueueCounts(source.queueCounts),
   };
 }
 
@@ -2003,11 +2061,24 @@ function renderView(): string {
   }
 }
 
+function renderPublicQueueBadge(numPlayers: 2 | 4): string {
+  const count = queueCountFor(state.queueCounts, state.variant, numPlayers);
+  if (count <= 0) {
+    return `<span class="queue-live-badge queue-live-badge-idle">${escapeHtml(t("queue_live_empty"))}</span>`;
+  }
+  const missing = missingPlayersToStart(count, numPlayers);
+  if (missing === 1) {
+    return `<span class="queue-live-badge queue-live-badge-hot"><i class="live-dot" aria-hidden="true"></i>${escapeHtml(t("queue_live_instant", count))}</span>`;
+  }
+  return `<span class="queue-live-badge queue-live-badge-active"><i class="live-dot" aria-hidden="true"></i>${escapeHtml(t("queue_live_missing", count, missing))}</span>`;
+}
+
 function renderPlayerCountToggle(
   scope: "offline" | "online" | "public" | "agent-solo",
   selected: 2 | 4,
   legendText = t("setup_players"),
 ): string {
+  const showLiveCounts = scope === "public" && state.queueCounts !== null;
   return `
     <fieldset class="format-fieldset">
       <legend class="field-label">${escapeHtml(legendText)}</legend>
@@ -2020,6 +2091,7 @@ function renderPlayerCountToggle(
               <span class="format-card-title">${ICON_GAMEPAD}<strong>${escapeHtml(t("setup_players_2_short"))}</strong></span>
             </span>
             <small>${escapeHtml(t("setup_players_2_sub"))}</small>
+            ${showLiveCounts ? renderPublicQueueBadge(2) : ""}
           </span>
         </label>
         <label class="format-option">
@@ -2030,6 +2102,7 @@ function renderPlayerCountToggle(
               <span class="format-card-title">${ICON_USERS}<strong>${escapeHtml(t("setup_players_4_short"))}</strong></span>
             </span>
             <small>${escapeHtml(t("setup_players_4_sub"))}</small>
+            ${showLiveCounts ? renderPublicQueueBadge(4) : ""}
           </span>
         </label>
       </div>
@@ -2193,6 +2266,14 @@ function renderSetup(): string {
   const isJoinTab = state.onlineTab === "join";
   const isPublicTab = state.onlineTab === "public";
   const isHostTab = !isJoinTab && !isPublicTab;
+  const currentVariantQueueTotal = variantTotalQueueCount(state.queueCounts, state.variant);
+  const otherVariant: GameVariant = state.variant === "paulista" ? "mineiro" : "paulista";
+  const otherVariantQueueTotal = variantTotalQueueCount(state.queueCounts, otherVariant);
+  const publicTotalLabel = currentVariantQueueTotal === 0
+    ? t("queue_live_empty")
+    : currentVariantQueueTotal === 1
+      ? t("queue_live_one")
+      : t("queue_live_many", currentVariantQueueTotal);
 
   return `
     <section class="setup-shell">
@@ -2292,7 +2373,7 @@ function renderSetup(): string {
                 ${escapeHtml(t("setup_host_tab"))}
               </button>
               <button type="button" role="tab" aria-selected="${isPublicTab ? "true" : "false"}" class="friends-tab-btn${isPublicTab ? " active is-active" : ""}" data-online-tab="public">
-                ${escapeHtml(t("setup_public_tab"))}
+                <span>${escapeHtml(t("setup_public_tab"))}</span>${currentVariantQueueTotal > 0 ? `<span class="tab-live-count" aria-label="${escapeHtml(publicTotalLabel)}">${currentVariantQueueTotal}</span>` : ""}
               </button>
               <button type="button" role="tab" aria-selected="${isJoinTab ? "true" : "false"}" class="friends-tab-btn${isJoinTab ? " active is-active" : ""}" data-online-tab="join">
                 ${escapeHtml(t("setup_join_tab"))}
@@ -2331,10 +2412,22 @@ function renderSetup(): string {
               </form>
             ` : isPublicTab ? `
               <p class="tab-description">${escapeHtml(t("setup_public_desc"))}</p>
+              ${state.queueCounts ? `
+              <div class="public-live-bar" role="status" aria-live="polite">
+                <span class="public-live-title"><i class="live-dot${currentVariantQueueTotal > 0 ? " is-pulsing" : ""}" aria-hidden="true"></i>${escapeHtml(t("queue_live_label", t(`variant_${state.variant}_name`)))}</span>
+                <strong class="public-live-total">${escapeHtml(publicTotalLabel)}</strong>
+              </div>` : ""}
               <form class="panel-bottom mode-form-clean" data-api-action="joinPublicQueue" data-form-id="joinPublicQueue">
                 <input type="hidden" name="name" value="${escapeHtml(formName || t("name_placeholder"))}" data-sync-player-name="true">
                 <input type="hidden" name="variant" value="${state.variant}">
                 ${renderPlayerCountToggle("public", state.publicPlayers, t("setup_players"))}
+                ${otherVariantQueueTotal > 0 ? `
+                <div class="public-other-variant-hint">
+                  <span>${escapeHtml(otherVariantQueueTotal === 1
+                    ? t("queue_live_other_variant_one", t(`variant_${otherVariant}_name`))
+                    : t("queue_live_other_variant_many", t(`variant_${otherVariant}_name`), otherVariantQueueTotal))}</span>
+                  <button type="button" class="switch-variant-inline-btn" data-switch-variant="${otherVariant}">${escapeHtml(t("queue_live_switch_variant", t(`variant_${otherVariant}_short`)))}</button>
+                </div>` : ""}
                 <button class="play-button secondary-cta-button" type="submit"${busyAttr("joinPublicQueue")}>
                   <span>${buttonLabel("joinPublicQueue", t("setup_public_cta"))}</span>
                   ${ICON_ARROW_RIGHT}
@@ -3805,6 +3898,8 @@ function syncRefreshLoop(): void {
     delay = idleMs > 15000 ? 2000 : 900;
   } else if (view === "game" && needsOfflinePolling()) {
     delay = 420;
+  } else if (view === "setup" && !state.localWasm && state.initialized) {
+    delay = QUEUE_COUNTS_POLL_MS;
   }
   if (delay === 0) {
     return;
@@ -3831,6 +3926,13 @@ function syncRefreshLoop(): void {
         if (pollEpoch !== sessionEpoch || controller.signal.aborted) {
           return;
         }
+      } else if (currentView() === "setup" && !isOnlineMode() && !state.localWasm) {
+        await refreshPublicQueueCounts(controller.signal);
+        if (pollEpoch !== sessionEpoch || controller.signal.aborted) {
+          return;
+        }
+        syncRefreshLoop();
+        return;
       } else if (shouldNudgeCpu()) {
         const result = await sendRequest("autoCpuLoopTick", undefined, { signal: controller.signal });
         if (pollEpoch !== sessionEpoch || controller.signal.aborted) {
@@ -3981,6 +4083,9 @@ function computeViewSignature(): string {
     state.inviteRoleNotice,
     state.queue && !state.privacyOpen
       ? `${state.queue.phase};${state.queue.variant};${state.queue.numPlayers};${state.queue.position};${state.queue.waitingCount};${state.queue.waitedSeconds};${state.queue.timedOut ? 1 : 0};${state.queue.error}`
+      : "",
+    state.queueCounts
+      ? `${state.queueCounts.paulista["2"]},${state.queueCounts.paulista["4"]}|${state.queueCounts.mineiro["2"]},${state.queueCounts.mineiro["4"]}`
       : "",
   ].join("##");
 }

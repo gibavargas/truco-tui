@@ -223,6 +223,16 @@ export interface PublicQueueSnapshot {
   error?: string;
 }
 
+export interface VariantQueueCounts {
+  "2": number;
+  "4": number;
+}
+
+export interface PublicQueueCounts {
+  paulista: VariantQueueCounts;
+  mineiro: VariantQueueCounts;
+}
+
 export interface ApiResult {
   ok: boolean;
   error?: string;
@@ -235,4 +245,5 @@ export interface ApiResult {
   snapshot?: string;
   sessionClosed?: boolean;
   queue?: PublicQueueSnapshot;
+  queueCounts?: PublicQueueCounts;
 }

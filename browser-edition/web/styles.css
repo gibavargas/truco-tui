@@ -6203,7 +6203,9 @@ body:has(.page-shell:not(.page-shell-game)) {
 }
 
 .page-shell:not(.page-shell-game) .format-option-card {
+  height: 100%;
   min-height: 74px;
+  align-content: start;
   padding: 0.8rem 0.9rem;
   border-radius: 12px;
   border: 1.5px solid var(--ed-border-strong);
@@ -6296,7 +6298,130 @@ body:has(.page-shell:not(.page-shell-game)) {
   font-size: 0.92rem;
   font-weight: 600;
   text-align: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
   transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.page-shell-setup .tab-live-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--ed-primary);
+  color: var(--ed-primary-fg);
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.page-shell-setup .public-live-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-top: 0.85rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: 10px;
+  background: var(--ed-bg);
+  border: 1px solid var(--ed-border);
+  font-size: 0.9rem;
+}
+
+.page-shell-setup .public-live-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+  color: var(--ed-muted);
+}
+
+.page-shell-setup .public-live-total {
+  font-weight: 700;
+  color: var(--ed-fg);
+}
+
+.page-shell:not(.page-shell-game) .live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ed-primary);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.page-shell:not(.page-shell-game) .live-dot.is-pulsing {
+  box-shadow: 0 0 0 3px rgba(26, 84, 64, 0.22);
+}
+
+.page-shell:not(.page-shell-game) .queue-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: fit-content;
+  margin-top: 0.45rem;
+  padding: 0.28rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.page-shell:not(.page-shell-game) .queue-live-badge-idle {
+  background: var(--ed-secondary);
+  color: var(--ed-muted);
+}
+
+.page-shell:not(.page-shell-game) .queue-live-badge-active {
+  background: var(--ed-accent);
+  border: 1px solid rgba(26, 84, 64, 0.28);
+  color: var(--ed-primary);
+}
+
+.page-shell:not(.page-shell-game) .queue-live-badge-hot {
+  background: var(--ed-primary);
+  color: var(--ed-primary-fg);
+}
+
+.page-shell:not(.page-shell-game) .queue-live-badge-hot .live-dot {
+  background: #9ef0c3;
+}
+
+.page-shell-setup .public-other-variant-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 0.85rem;
+  border-radius: 10px;
+  background: #fbf4e4;
+  border: 1px solid var(--ed-gold);
+  font-size: 0.9rem;
+  color: var(--ed-fg);
+}
+
+.page-shell-setup .switch-variant-inline-btn {
+  min-height: 44px;
+  padding: 0.4rem 0.85rem;
+  border-radius: 8px;
+  border: 1.5px solid var(--ed-primary);
+  background: var(--ed-card);
+  color: var(--ed-primary);
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.page-shell-setup .switch-variant-inline-btn:hover {
+  background: var(--ed-primary);
+  color: var(--ed-primary-fg);
 }
 
 .page-shell-setup .friends-tab-btn:hover {
