@@ -1,0 +1,15 @@
+truco-tui
+Copyright (C) João Vítor Guidi (gibavargas)
+Licensed under AGPL-3.0-only. See LICENSE.
+
+Third-party components:
+
+- DM Sans and DM Serif Display fonts (browser-edition/public/fonts/)
+  SIL Open Font License 1.1 — see LICENSE-DM-Sans.txt and
+  LICENSE-DM-Serif-Display.txt in that directory.
+- LDNOOBW word lists (internal/chatguard/third_party/ldnoobw/)
+  CC-BY-4.0 — see LICENSE and NOTICE.md in that directory.
+- github.com/TwiN/go-away — MIT License.
+- Go module dependencies (see go.mod) are licensed under their respective
+  terms (MIT, BSD-3-Clause, Apache-2.0 and similar); each module's license
+  text ships with its source in the Go module cache / upstream repository.
