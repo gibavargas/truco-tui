@@ -118,15 +118,51 @@ p {
 }
 
 .page-shell-game {
-  height: 100dvh;
-  max-height: 100dvh;
+  min-height: 100dvh;
   padding:
     max(clamp(0.35rem, 1vw, 0.75rem), env(safe-area-inset-top))
     max(clamp(0.35rem, 1vw, 0.75rem), env(safe-area-inset-right))
     max(clamp(0.35rem, 1vw, 0.75rem), env(safe-area-inset-bottom))
     max(clamp(0.35rem, 1vw, 0.75rem), env(safe-area-inset-left));
-  overflow: hidden;
-  overscroll-behavior: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.app-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 0.9rem;
+}
+
+.app-shell-game > .app-main {
+  gap: 0.45rem;
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0.5rem;
+  z-index: 200;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0.65rem 1.1rem;
+  border-radius: 10px;
+  background: #182f26;
+  color: #fcfaf5;
+  font-weight: 700;
+  text-decoration: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  left: 0.75rem;
+  outline: 3px solid #f7d98b;
+  outline-offset: 2px;
 }
 
 .app-shell {
@@ -547,10 +583,14 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 button:focus-visible,
-summary:focus-visible {
-  outline: none;
+a:focus-visible,
+summary:focus-visible,
+[role="button"]:focus-visible,
+[tabindex]:focus-visible {
+  outline: 3px solid var(--brass-bright);
+  outline-offset: 2px;
   border-color: var(--brass-bright);
-  box-shadow: 0 0 0 3px rgba(229, 184, 92, 0.26);
+  box-shadow: 0 0 0 4px rgba(247, 217, 139, 0.22);
 }
 
 .field-grid {
@@ -1580,11 +1620,18 @@ button:disabled {
 }
 
 .trick-dot {
-  width: 0.56rem;
-  height: 0.56rem;
+  width: 1.05rem;
+  height: 1.05rem;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.18);
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.66rem;
+  font-weight: 900;
+  line-height: 1;
+  color: #e6dfd0;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1.5px solid rgba(243, 236, 221, 0.58);
   transition: transform 220ms var(--ease-spring), background-color 220ms ease;
 }
 
@@ -1594,22 +1641,25 @@ button:disabled {
 
 .trick-dot-us {
   background: var(--ally);
+  color: #062115;
   border-color: #b4f8d7;
   box-shadow: 0 0 8px rgba(79, 209, 149, 0.65);
-  transform: scale(1.14);
+  transform: scale(1.1);
 }
 
 .trick-dot-them {
   background: var(--foe);
+  color: #2b0904;
   border-color: #ffc2b5;
   box-shadow: 0 0 8px rgba(244, 124, 99, 0.65);
-  transform: scale(1.14);
+  transform: scale(1.1);
 }
 
 .trick-dot-draw {
   background: var(--brass);
+  color: #241902;
   border-color: var(--brass-bright);
-  transform: scale(1.1);
+  transform: scale(1.06);
 }
 
 .topbar-right {
@@ -1621,9 +1671,10 @@ button:disabled {
 
 .topbar-drawer-btn,
 .topbar-leave-btn {
-  min-height: 2.1rem;
-  padding: 0.34rem 0.72rem;
-  font-size: 0.78rem;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.4rem 0.78rem;
+  font-size: 0.8rem;
   position: relative;
 }
 
@@ -2465,13 +2516,15 @@ button:disabled {
 }
 
 .face-down-pill-btn {
-  padding: 0.2rem 0.62rem;
+  min-height: 36px;
+  min-width: 44px;
+  padding: 0.32rem 0.74rem;
   border-radius: 999px;
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   font-weight: 800;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(235, 206, 152, 0.28);
-  color: var(--ink-muted);
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(235, 206, 152, 0.38);
+  color: var(--ink);
   transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
@@ -2498,16 +2551,29 @@ button:disabled {
   padding: 0.65rem 1.25rem;
   font-size: 0.94rem;
   border-radius: var(--radius-md);
-  background: linear-gradient(180deg, #ff9966 0%, #d84b2a 100%);
-  color: #fff;
+  background: linear-gradient(180deg, #c73c1c 0%, #99260d 100%);
+  color: #ffffff;
   border-color: rgba(255, 212, 184, 0.65);
-  box-shadow: 0 10px 24px rgba(216, 75, 42, 0.38);
+  box-shadow: 0 10px 24px rgba(153, 38, 13, 0.42);
   white-space: nowrap;
 }
 
 .truco-call-button:hover:not(:disabled) {
-  background: linear-gradient(180deg, #ffab80 0%, #e45635 100%);
-  box-shadow: 0 14px 28px rgba(216, 75, 42, 0.5);
+  background: linear-gradient(180deg, #b83214 0%, #871f09 100%);
+  box-shadow: 0 14px 28px rgba(135, 31, 9, 0.55);
+}
+
+.truco-threshold-warning {
+  margin: 0.45rem 0 0;
+  max-width: 24ch;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #ffd7cd;
+  background: rgba(153, 38, 13, 0.45);
+  border: 1px solid rgba(255, 194, 181, 0.45);
+  border-radius: 8px;
+  padding: 0.35rem 0.55rem;
 }
 
 /* ==========================================================================
@@ -2545,7 +2611,7 @@ button:disabled {
   top: 0.22rem;
   right: 0.28rem;
   font-size: 0.85rem;
-  color: #b87908;
+  color: #8f5b00;
   line-height: 1;
 }
 
@@ -5160,7 +5226,7 @@ body:has(.page-shell:not(.page-shell-game)) {
   --ed-primary-hover: #133e2f;
   --ed-primary-fg: #fcfaf5;
   --ed-border: #d5cdbe;
-  --ed-border-strong: #b4a994;
+  --ed-border-strong: #7c7260;
   --ed-gold: #c69a43;
   --ed-gold-text: #74510f;
   --ed-red: #b52c22;
@@ -5171,7 +5237,7 @@ body:has(.page-shell:not(.page-shell-game)) {
   --ed-ink-shadow: rgba(24, 47, 38, 0.14);
   --ed-wa: #15803d;
   --ed-wa-hover: #116830;
-  --ed-focus: #b37d19;
+  --ed-focus: #8a5d0c;
   --ed-sans: "DM Sans", "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
   --ed-serif: "DM Serif Display", "Iowan Old Style", Georgia, serif;
 
@@ -5220,7 +5286,9 @@ body:has(.page-shell:not(.page-shell-game)) {
 .page-shell:not(.page-shell-game) input:focus-visible,
 .page-shell:not(.page-shell-game) select:focus-visible,
 .page-shell:not(.page-shell-game) textarea:focus-visible,
-.page-shell:not(.page-shell-game) summary:focus-visible {
+.page-shell:not(.page-shell-game) summary:focus-visible,
+.page-shell:not(.page-shell-game) [role="button"]:focus-visible,
+.page-shell:not(.page-shell-game) [tabindex]:focus-visible {
   outline: 3px solid var(--ed-focus);
   outline-offset: 3px;
   box-shadow: none;
@@ -6633,8 +6701,8 @@ body:has(.page-shell:not(.page-shell-game)) {
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
-  padding: 0.35rem 0.5rem;
-  min-height: 40px;
+  padding: 0.45rem 0.5rem;
+  min-height: 44px;
   display: inline-flex;
   align-items: center;
 }
@@ -7223,6 +7291,8 @@ body:has(.page-shell:not(.page-shell-game)) {
   gap: 1.25rem;
 }
 
+.page-shell-tutorial .tut-head h1,
+.page-shell-privacy .tut-head h1,
 .page-shell-tutorial .tut-head h2,
 .page-shell-privacy .tut-head h2 {
   font-family: var(--ed-serif);
@@ -7240,7 +7310,7 @@ body:has(.page-shell:not(.page-shell-game)) {
 
 .page-shell-tutorial .tut-lang-btn,
 .page-shell-privacy .tut-lang-btn {
-  min-height: 38px;
+  min-height: 44px;
   min-width: 48px;
   color: var(--ed-muted);
   font-size: 0.92rem;
@@ -7253,8 +7323,8 @@ body:has(.page-shell:not(.page-shell-game)) {
 }
 
 .page-shell-tutorial .tut-toc-btn {
-  min-height: 40px;
-  padding: 0.4rem 0.9rem;
+  min-height: 44px;
+  padding: 0.45rem 0.95rem;
   border: 1px solid var(--ed-border-strong);
   background: var(--ed-bg);
   color: var(--ed-fg);
@@ -7301,6 +7371,14 @@ body:has(.page-shell:not(.page-shell-game)) {
 .page-shell-tutorial .tut-section strong,
 .page-shell-privacy .tut-section strong {
   color: var(--ed-fg);
+}
+
+.page-shell-tutorial .tut-chip-red strong {
+  color: var(--ed-red);
+}
+
+.page-shell-tutorial .tut-gt {
+  color: var(--ed-muted);
 }
 
 .page-shell-privacy .tut-section a {
@@ -7521,8 +7599,80 @@ body:has(.page-shell:not(.page-shell-game)) {
   }
 }
 
+/* Ensure promoted h1 titles in lobby/queue/boot match editorial heading styling */
+.page-shell-lobby .card-head h1,
+.page-shell-queue .card-head h1 {
+  font-family: var(--ed-serif);
+  font-weight: 400;
+  font-size: clamp(1.65rem, 3.4vw, 2.25rem);
+  line-height: 1.12;
+  color: var(--ed-fg);
+  margin: 0.15rem 0 0;
+}
+
+.boot-headline {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+/* Minimum 44px touch targets for interactive controls */
+.banner-dismiss,
+.partner-chip,
+.call-banner-actions button {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.friends-tabpanel {
+  display: contents;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .score-stake-pending,
+  .status-dot,
+  .lobby-starting-spinner,
+  .live-dot.is-pulsing {
+    animation: none !important;
+  }
+
+  .card-button:hover:not(:disabled) {
+    transform: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 3px solid Highlight !important;
+    outline-offset: 2px !important;
+  }
+
+  .radio-dot {
+    border: 2px solid ButtonText !important;
+  }
+
+  input:checked + .variant-button .radio-dot > span,
+  input:checked + .format-option-card .radio-dot > span {
+    background: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  .trick-dot,
+  .score-bean,
+  .presence-dot,
+  .card-face {
+    border: 1.5px solid CanvasText !important;
   }
 }

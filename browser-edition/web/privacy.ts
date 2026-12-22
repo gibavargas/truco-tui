@@ -23,7 +23,7 @@ function privacyPt(): string {
     <p>O jogo é um projeto pessoal de código aberto mantido por <strong>João
     (gibavargas no GitHub)</strong>. Não há empresa, cobrança nem venda de dados.
     O canal de contato é o repositório do projeto:
-    <a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui/issues</a>.</p>
+    <a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui/issues<span class="sr-only"> (abre em nova aba)</span></a>.</p>
   `)}
 
   ${section("dados", "2 · Dados usados para jogar", `
@@ -98,7 +98,7 @@ function privacyPt(): string {
     dados</strong>, basta fechar a aba/mesa (a sessão expira sozinha) e limpar os dados
     do site no navegador. Para dúvidas, pedidos de acesso ou exclusão, ou qualquer
     questão de privacidade, abra uma issue em
-    <a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui/issues</a>
+    <a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui/issues<span class="sr-only"> (abre em nova aba)</span></a>
     — sem publicar dados pessoais na issue; combinamos um canal privado por lá se
     for necessário.</p>
   `)}
@@ -129,7 +129,7 @@ function privacyEn(): string {
     <p>The game is a personal open-source project maintained by <strong>João
     (gibavargas on GitHub)</strong>. There is no company behind it, no charges and no
     sale of data. The contact channel is the project repository:
-    <a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui/issues</a>.</p>
+    <a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui/issues<span class="sr-only"> (opens in new tab)</span></a>.</p>
   `)}
 
   ${section("data", "2 · Data used to play", `
@@ -204,7 +204,7 @@ function privacyEn(): string {
     data</strong>, just close the tab/table (the session expires on its own) and clear
     the site's data in your browser. For questions, access or deletion requests, or
     any privacy matter, open an issue at
-    <a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui/issues</a>
+    <a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui/issues<span class="sr-only"> (opens in new tab)</span></a>
     — please do not post personal data in the issue; we can arrange a private channel
     from there if needed.</p>
   `)}
@@ -234,7 +234,7 @@ export function renderPrivacy(
     <div class="tut-head">
       <div>
         <p class="eyebrow">${en ? "Truco Paulista & Mineiro" : "Truco Paulista e Mineiro"}</p>
-        <h2>${labels.title}</h2>
+        <h1>${labels.title}</h1>
       </div>
       <div class="tut-head-actions">
         <div class="tut-lang-toggle" role="group" aria-label="${en ? "Privacy policy language" : "Idioma da política de privacidade"}">

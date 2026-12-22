@@ -710,7 +710,7 @@ func overlayFadeColor(framesLeft int) lipgloss.Color {
 }
 
 func trucoFlashPalette(framesLeft, frame int) (lipgloss.Color, lipgloss.Color, lipgloss.Color) {
-	if framesLeft <= 0 {
+	if framesLeft <= 0 || isReducedMotion() || isNoColor() {
 		return lipgloss.Color("52"), lgYellow, lgRed
 	}
 	pulse := frame % 4

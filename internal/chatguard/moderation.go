@@ -405,6 +405,10 @@ func containsAbusiveLanguage(s string) bool {
 		}
 		i = j - 1
 	}
+	// Check multilingual moderator (LDNOOBW 28-language corpus + TwiN/go-away + Unicode/homoglyph normalization).
+	if getMultilingualModerator().containsAbuse(s) {
+		return true
+	}
 	return false
 }
 

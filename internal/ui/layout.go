@@ -336,7 +336,7 @@ func renderBackgroundANSI(bg lipgloss.Color) string {
 }
 
 func enforceLineBackground(line, bgANSI string) string {
-	if line == "" || bgANSI == "" {
+	if line == "" || bgANSI == "" || isNoColor() {
 		return line
 	}
 	out := strings.ReplaceAll(line, "\x1b[0m", "\x1b[0m"+bgANSI)

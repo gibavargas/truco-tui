@@ -148,6 +148,15 @@ var (
 var currentThemeKey string
 var currentPalette uiPalette
 
+func isNoColor() bool {
+	return os.Getenv("NO_COLOR") != "" || os.Getenv("CLICOLOR") == "0"
+}
+
+func isReducedMotion() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("TRUCO_REDUCED_MOTION")))
+	return v == "1" || v == "true" || v == "yes" || strings.TrimSpace(os.Getenv("TRUCO_PLAIN")) == "1"
+}
+
 func ensureThemeStyles() {
 	themeKey := strings.ToLower(strings.TrimSpace(os.Getenv("TRUCO_THEME")))
 	if themeKey == "" {
@@ -557,7 +566,7 @@ func (m UIModel) renderTabs() string {
 	for _, t := range tabs {
 		label := strings.ToUpper(tabLabels[t])
 		if t == m.activeTab {
-			rendered = append(rendered, tabActiveStyle.Render(label))
+			rendered = append(rendered, tabActiveStyle.Render("["+label+"]"))
 		} else {
 			rendered = append(rendered, tabInactiveStyle.Render(label))
 		}

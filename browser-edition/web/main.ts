@@ -204,10 +204,43 @@ const root: HTMLElement = rootElement;
 root.innerHTML = `
   <div id="view-layer" class="page-shell"></div>
   <div id="fx-layer" class="fx-root"></div>
+  <div id="sr-live-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="sr-live-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
 `;
 
 const viewLayer = root.querySelector<HTMLElement>("#view-layer")!;
 const fxLayer = root.querySelector<HTMLElement>("#fx-layer")!;
+const srLivePolite = root.querySelector<HTMLElement>("#sr-live-polite")!;
+const srLiveAssertive = root.querySelector<HTMLElement>("#sr-live-assertive")!;
+let lastSrPolite = "";
+let lastSrAssertive = "";
+let pendingFocusRestoreSelector: string | null = null;
+let lastOverlayFocusKey = "";
+
+function announceSR(message: string, assertive = false): void {
+  const clean = message.trim();
+  if (!clean) {
+    return;
+  }
+  const region = assertive ? srLiveAssertive : srLivePolite;
+  const last = assertive ? lastSrAssertive : lastSrPolite;
+  if (clean === last) {
+    return;
+  }
+  if (assertive) {
+    lastSrAssertive = clean;
+  } else {
+    lastSrPolite = clean;
+  }
+  region.textContent = "";
+  window.requestAnimationFrame(() => {
+    region.textContent = clean;
+  });
+}
+
+function prefersReducedMotion(): boolean {
+  return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+}
 
 let fxSeq = 0;
 let refreshTimer = 0;
@@ -296,6 +329,8 @@ const state: AppState = {
   },
 };
 
+document.documentElement.lang = state.locale === "en-US" ? "en" : "pt-BR";
+
 root.addEventListener("submit", (event) => {
   const form = (event.target as HTMLElement | null)?.closest<HTMLFormElement>("form[data-api-action]");
   if (!form) {
@@ -313,10 +348,12 @@ root.addEventListener("click", (event) => {
 
   const openTutorial = target.closest<HTMLElement>("[data-open-tutorial]");
   if (openTutorial) {
+    pendingFocusRestoreSelector = selectorForFocusable(openTutorial);
     state.tutorialOpen = true;
     state.tutorialLang = state.locale;
     window.history.replaceState({}, "", "#how-to-play");
     render();
+    focusViewHeading();
     window.scrollTo({ top: 0, left: 0 });
     return;
   }
@@ -328,6 +365,7 @@ root.addEventListener("click", (event) => {
       window.history.replaceState({}, "", window.location.pathname + window.location.search);
     }
     render();
+    restorePendingOpenerFocus();
     window.scrollTo({ top: 0, left: 0 });
     return;
   }
@@ -341,10 +379,12 @@ root.addEventListener("click", (event) => {
 
   const openPrivacy = target.closest<HTMLElement>("[data-open-privacy]");
   if (openPrivacy) {
+    pendingFocusRestoreSelector = selectorForFocusable(openPrivacy);
     state.privacyOpen = true;
     state.privacyLang = state.locale;
     window.history.replaceState({}, "", state.locale === "en-US" ? "#privacy" : "#privacidade");
     render();
+    focusViewHeading();
     window.scrollTo({ top: 0, left: 0 });
     return;
   }
@@ -362,6 +402,7 @@ root.addEventListener("click", (event) => {
       );
     }
     render();
+    restorePendingOpenerFocus();
     window.scrollTo({ top: 0, left: 0 });
     return;
   }
@@ -376,7 +417,13 @@ root.addEventListener("click", (event) => {
 
   const tutorialScroll = target.closest<HTMLElement>("[data-tutorial-scroll]");
   if (tutorialScroll?.dataset.tutorialScroll) {
-    document.getElementById(tutorialScroll.dataset.tutorialScroll)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const sectionEl = document.getElementById(tutorialScroll.dataset.tutorialScroll);
+    if (sectionEl) {
+      sectionEl.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+      const heading = sectionEl.querySelector<HTMLElement>("h3, h2, h1") || sectionEl;
+      heading.setAttribute("tabindex", "-1");
+      heading.focus({ preventScroll: true });
+    }
     return;
   }
 
@@ -447,11 +494,18 @@ root.addEventListener("click", (event) => {
 
   const drawerToggle = target.closest<HTMLElement>("[data-toggle-drawer]");
   if (drawerToggle) {
-    state.drawerOpen = !state.drawerOpen;
+    const opening = !state.drawerOpen;
+    if (opening) {
+      pendingFocusRestoreSelector = '[data-toggle-drawer="true"].topbar-drawer-btn';
+    }
+    state.drawerOpen = opening;
     if (state.drawerOpen) {
       state.hasUnreadDrawer = false;
     }
     render();
+    if (!opening) {
+      restorePendingOpenerFocus();
+    }
     return;
   }
 
@@ -459,6 +513,7 @@ root.addEventListener("click", (event) => {
     if (state.drawerOpen) {
       state.drawerOpen = false;
       render();
+      restorePendingOpenerFocus();
     }
     return;
   }
@@ -500,11 +555,44 @@ root.addEventListener("input", (event) => {
 });
 
 root.addEventListener("keydown", (event) => {
+  const target = event.target as HTMLElement | null;
+  if (!target) {
+    return;
+  }
+
+  // WAI-ARIA tablist arrow/Home/End keyboard navigation.
+  const tab = target.closest<HTMLElement>('[role="tab"]');
+  if (tab && (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "Home" || event.key === "End")) {
+    const tablist = tab.closest<HTMLElement>('[role="tablist"]');
+    if (tablist) {
+      const tabs = Array.from(tablist.querySelectorAll<HTMLElement>('[role="tab"]:not([disabled])'));
+      const idx = tabs.indexOf(tab);
+      if (idx >= 0 && tabs.length > 1) {
+        event.preventDefault();
+        let nextIdx = idx;
+        if (event.key === "ArrowRight") {
+          nextIdx = (idx + 1) % tabs.length;
+        } else if (event.key === "ArrowLeft") {
+          nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        } else if (event.key === "Home") {
+          nextIdx = 0;
+        } else if (event.key === "End") {
+          nextIdx = tabs.length - 1;
+        }
+        const nextTab = tabs[nextIdx];
+        if (nextTab) {
+          nextTab.focus();
+          nextTab.click();
+        }
+      }
+      return;
+    }
+  }
+
   if (event.key !== "Enter" && event.key !== " ") {
     return;
   }
-  const target = event.target as HTMLElement | null;
-  const copyTarget = target?.closest<HTMLElement>("[data-copy-text][role='button']");
+  const copyTarget = target.closest<HTMLElement>("[data-copy-text][role='button']");
   if (copyTarget) {
     event.preventDefault();
     void copyInvite(copyTarget);
@@ -552,13 +640,70 @@ root.addEventListener("change", (event) => {
 });
 
 window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && state.drawerOpen) {
-    event.preventDefault();
-    state.drawerOpen = false;
-    render();
-    return;
+  if (event.key === "Tab") {
+    const activeDialog = viewLayer.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]');
+    if (activeDialog) {
+      const focusables = getFocusableElements(activeDialog);
+      if (focusables.length > 0) {
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const current = document.activeElement as HTMLElement | null;
+        if (event.shiftKey) {
+          if (!current || current === first || !activeDialog.contains(current)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!current || current === last || !activeDialog.contains(current)) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+      return;
+    }
   }
-  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || state.busyForm) {
+  if (event.key === "Escape") {
+    if (state.drawerOpen) {
+      event.preventDefault();
+      state.drawerOpen = false;
+      render();
+      restorePendingOpenerFocus();
+      return;
+    }
+    if (state.privacyOpen) {
+      event.preventDefault();
+      state.privacyOpen = false;
+      if (window.location.hash === "#privacidade" || window.location.hash === "#privacy") {
+        window.history.replaceState(
+          {},
+          "",
+          state.tutorialOpen ? "#how-to-play" : window.location.pathname + window.location.search,
+        );
+      }
+      render();
+      restorePendingOpenerFocus();
+      return;
+    }
+    if (state.tutorialOpen) {
+      event.preventDefault();
+      state.tutorialOpen = false;
+      if (window.location.hash === "#how-to-play" || window.location.hash === "#como-jogar") {
+        window.history.replaceState({}, "", window.location.pathname + window.location.search);
+      }
+      render();
+      restorePendingOpenerFocus();
+      return;
+    }
+  }
+  if (
+    event.defaultPrevented ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    state.busyForm ||
+    state.drawerOpen ||
+    state.tutorialOpen ||
+    state.privacyOpen
+  ) {
     return;
   }
   const active = document.activeElement as HTMLElement | null;
@@ -1802,8 +1947,10 @@ function render(): void {
 
     animateScoreChange(viewLayer, "us", prevUsScore);
     animateScoreChange(viewLayer, "them", prevThemScore);
+    syncModalAccessibility();
     restoreFocusState(focusState);
     restoreDetailsState(detailsState);
+    syncLiveAnnouncements();
     state.viewSig = nextViewSig;
     state.lastRenderedView = view;
     scrollEventFeeds();
@@ -1845,33 +1992,182 @@ function scrollEventFeeds(): void {
 interface FocusState {
   selector: string;
   value?: string;
+  isTextValue: boolean;
   selectionStart: number | null;
   selectionEnd: number | null;
 }
 
-function captureFocusState(): FocusState | null {
-  const active = document.activeElement;
-  if (!(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement)) {
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+}
+
+function focusViewHeading(): void {
+  const heading = viewLayer.querySelector<HTMLElement>("h1, h2");
+  if (!heading) {
+    return;
+  }
+  heading.setAttribute("tabindex", "-1");
+  heading.focus({ preventScroll: true });
+}
+
+function restorePendingOpenerFocus(): void {
+  if (!pendingFocusRestoreSelector) {
+    return;
+  }
+  const sel = pendingFocusRestoreSelector;
+  pendingFocusRestoreSelector = null;
+  const opener = viewLayer.querySelector<HTMLElement>(sel);
+  opener?.focus({ preventScroll: true });
+}
+
+function syncModalAccessibility(): void {
+  const dialog = viewLayer.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]');
+  const bgNodes = viewLayer.querySelectorAll<HTMLElement>(".game-topbar, .game-main-column");
+  for (const bg of bgNodes) {
+    if (dialog) {
+      bg.setAttribute("inert", "");
+    } else {
+      bg.removeAttribute("inert");
+    }
+  }
+  const dialogKey = dialog ? (dialog.id || dialog.getAttribute("aria-labelledby") || "dialog") : "";
+  if (dialog && dialogKey !== lastOverlayFocusKey) {
+    lastOverlayFocusKey = dialogKey;
+    const focusables = getFocusableElements(dialog);
+    const preferred = dialog.querySelector<HTMLElement>("[data-dialog-initial-focus]") || focusables[0] || dialog;
+    if (preferred === dialog) {
+      dialog.setAttribute("tabindex", "-1");
+    }
+    preferred.focus({ preventScroll: true });
+  } else if (!dialog) {
+    lastOverlayFocusKey = "";
+  }
+}
+
+function syncLiveAnnouncements(): void {
+  if (state.error) {
+    announceSR(state.error, true);
+  }
+  const match = activeDisplayMatch();
+  if (currentView() === "game" && match) {
+    const urgent = viewLayer.querySelector<HTMLElement>(".call-banner-urgent");
+    if (urgent?.textContent) {
+      announceSR(urgent.textContent.replace(/\s+/g, " "), true);
+    } else {
+      const statusText = viewLayer.querySelector<HTMLElement>(".hand-status")?.textContent?.replace(/\s+/g, " ") || "";
+      if (statusText) {
+        announceSR(statusText, false);
+      }
+    }
+  }
+}
+
+function selectorForFocusable(active: HTMLElement): string | null {
+  if (active.id) {
+    return `#${CSS.escape(active.id)}`;
+  }
+  const focusKey = active.getAttribute("data-focus-key");
+  if (focusKey) {
+    return `[data-focus-key="${CSS.escape(focusKey)}"]`;
+  }
+  if (active instanceof HTMLInputElement && (active.type === "radio" || active.type === "checkbox") && active.name) {
+    const formId = active.closest("form")?.getAttribute("data-form-id");
+    const base = `input[type="${active.type}"][name="${CSS.escape(active.name)}"][value="${CSS.escape(active.value)}"]`;
+    return formId ? `form[data-form-id="${CSS.escape(formId)}"] ${base}` : base;
+  }
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) {
+    const formId = active.closest("form")?.getAttribute("data-form-id");
+    if (formId && active.name) {
+      return `form[data-form-id="${CSS.escape(formId)}"] [name="${CSS.escape(active.name)}"]`;
+    }
+    if (active.name) {
+      return `[name="${CSS.escape(active.name)}"]`;
+    }
+    if (active.dataset.agentName === "true") {
+      return '[data-agent-name="true"]';
+    }
+    if (active.dataset.agentRole === "true") {
+      return '[data-agent-role="true"]';
+    }
     return null;
   }
-  if (!viewLayer.contains(active)) {
-    return null;
+  for (const attr of [
+    "data-online-tab",
+    "data-agent-tab",
+    "data-tutorial-lang",
+    "data-privacy-lang",
+    "data-tutorial-scroll",
+    "data-switch-variant",
+    "data-open-tutorial",
+    "data-close-tutorial",
+    "data-open-privacy",
+    "data-close-privacy",
+    "data-toggle-agent-setup",
+    "data-dismiss-invite",
+    "data-queue-back",
+    "data-boot-retry",
+    "data-dismiss-error",
+  ]) {
+    const val = active.getAttribute(attr);
+    if (val !== null) {
+      return `[${attr}="${CSS.escape(val)}"]`;
+    }
   }
-  const key = active.id || active.name || active.getAttribute("data-focus-key");
-  if (!key) {
-    return null;
+  if (active.hasAttribute("data-toggle-drawer")) {
+    return active.classList.contains("topbar-drawer-btn")
+      ? '.topbar-drawer-btn[data-toggle-drawer="true"]'
+      : '.game-drawer [data-toggle-drawer="true"]';
   }
   const formId = active.closest("form")?.getAttribute("data-form-id");
-  const selector = formId && active.name
-    ? `form[data-form-id="${CSS.escape(formId)}"] [name="${CSS.escape(active.name)}"]`
-    : active.id
-      ? `#${CSS.escape(active.id)}`
-      : `[name="${CSS.escape(active.name || key)}"]`;
+  if (formId && active instanceof HTMLButtonElement) {
+    return `form[data-form-id="${CSS.escape(formId)}"] button[type="${CSS.escape(active.type || "submit")}"]`;
+  }
+  const detailsKey = active.closest("details")?.getAttribute("data-details-key");
+  if (detailsKey && active.tagName === "SUMMARY") {
+    return `details[data-details-key="${CSS.escape(detailsKey)}"] > summary`;
+  }
+  return null;
+}
+
+function captureFocusState(): FocusState | null {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !viewLayer.contains(active)) {
+    return null;
+  }
+  const selector = selectorForFocusable(active);
+  if (!selector) {
+    return null;
+  }
+  const isTextInput =
+    (active instanceof HTMLInputElement &&
+      active.type !== "radio" &&
+      active.type !== "checkbox" &&
+      active.type !== "button" &&
+      active.type !== "submit" &&
+      active.type !== "hidden") ||
+    active instanceof HTMLTextAreaElement;
+  const isSelect = active instanceof HTMLSelectElement;
+  let selectionStart: number | null = null;
+  let selectionEnd: number | null = null;
+  if (isTextInput) {
+    try {
+      selectionStart = active.selectionStart;
+      selectionEnd = active.selectionEnd;
+    } catch {
+      selectionStart = null;
+      selectionEnd = null;
+    }
+  }
   return {
     selector,
-    value: active.value,
-    selectionStart: "selectionStart" in active ? active.selectionStart : null,
-    selectionEnd: "selectionEnd" in active ? active.selectionEnd : null,
+    value: isTextInput || isSelect ? active.value : undefined,
+    isTextValue: isTextInput || isSelect,
+    selectionStart,
+    selectionEnd,
   };
 }
 
@@ -1879,11 +2175,18 @@ function restoreFocusState(stateToRestore: FocusState | null): void {
   if (!stateToRestore) {
     return;
   }
-  const next = viewLayer.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(stateToRestore.selector);
-  if (!next) {
+  // Do not pull focus out of a newly opened modal dialog.
+  const dialog = viewLayer.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]');
+  const next = viewLayer.querySelector<HTMLElement>(stateToRestore.selector);
+  if (!next || (dialog && !dialog.contains(next))) {
     return;
   }
-  if (stateToRestore.value !== undefined && next.value !== stateToRestore.value) {
+  if (
+    stateToRestore.isTextValue &&
+    stateToRestore.value !== undefined &&
+    (next instanceof HTMLInputElement || next instanceof HTMLTextAreaElement || next instanceof HTMLSelectElement) &&
+    next.value !== stateToRestore.value
+  ) {
     next.value = stateToRestore.value;
   }
   next.focus({ preventScroll: true });
@@ -1892,7 +2195,11 @@ function restoreFocusState(stateToRestore: FocusState | null): void {
     stateToRestore.selectionStart !== null &&
     stateToRestore.selectionEnd !== null
   ) {
-    next.setSelectionRange(stateToRestore.selectionStart, stateToRestore.selectionEnd);
+    try {
+      next.setSelectionRange(stateToRestore.selectionStart, stateToRestore.selectionEnd);
+    } catch {
+      // input types that do not support selection ranges
+    }
   }
 }
 
@@ -1935,7 +2242,7 @@ function renderLocaleForm(locale: LocaleCode, busy: boolean, selectId = "locale-
     <form class="locale-card locale-pill" data-api-action="setLocale" data-form-id="setLocale">
       <label class="sr-only" for="${selectId}">${escapeHtml(t("locale_label"))}</label>
       ${ICON_GLOBE}
-      <select id="${selectId}" name="locale" aria-label="${escapeHtml(t("locale_label"))}" ${busy ? "disabled" : ""}>
+      <select id="${selectId}" name="locale" ${busy ? "disabled" : ""}>
         ${localeOptions(locale)}
       </select>
     </form>`;
@@ -1946,7 +2253,7 @@ function renderAppContent(): string {
   const busy = state.busyForm !== "";
   const view = currentView();
   const banner = state.error
-    ? `<section class="runtime-banner" role="alert" aria-live="assertive">
+    ? `<section class="runtime-banner" role="alert">
         <span>${escapeHtml(state.error)}</span>
         <button type="button" class="banner-dismiss" data-dismiss-error="true" aria-label="${escapeHtml(t("banner_close"))}">×</button>
       </section>`
@@ -1967,7 +2274,7 @@ function renderAppContent(): string {
 
   const footer = view === "game" || view === "privacy" ? "" : `
       <footer class="app-footer">
-        <span class="footer-brand">♣ truco<span class="brand-dot">.</span></span>
+        <span class="footer-brand"><span aria-hidden="true">♣</span> truco<span class="brand-dot" aria-hidden="true">.</span></span>
         <span class="footer-tagline">${escapeHtml(t("footer_tagline"))}</span>
         <div class="footer-meta">
           <button type="button" class="app-footer-link" data-open-privacy="true">${escapeHtml(t("privacy_link"))}</button>
@@ -1976,12 +2283,15 @@ function renderAppContent(): string {
         </div>
       </footer>`;
   return `
-    <main class="app-shell app-shell-${view === "starting" ? "lobby" : view}">
+    <div class="app-shell app-shell-${view === "starting" ? "lobby" : view}">
+      <a class="skip-link" href="#main-content">${escapeHtml(t("a11y_skip_to_content"))}</a>
       ${chrome}
-      ${banner}
-      ${renderView()}
+      <main id="main-content" class="app-main" tabindex="-1">
+        ${banner}
+        ${renderView()}
+      </main>
       ${footer}
-    </main>
+    </div>
   `;
 }
 
@@ -2016,7 +2326,7 @@ function renderBootProgress(): string {
     : "";
   return `<section class="surface-card loading-card boot-card" aria-label="${escapeHtml(t("boot_title"))}">
     <div class="boot-head">
-      <strong class="boot-headline" aria-live="polite">${escapeHtml(headline)}</strong>
+      <h1 class="boot-headline" aria-live="polite">${escapeHtml(headline)}</h1>
       <span class="boot-percent">${percent}%</span>
     </div>
     <div class="boot-track">
@@ -2192,7 +2502,7 @@ function renderInviteGate(): string {
               <span class="section-number" aria-hidden="true">01</span>
               <div class="setup-copy">
                 <label for="invite-player-name">${escapeHtml(t("invite_gate_name_label"))}</label>
-                <p>${escapeHtml(hasSavedName ? t("invite_gate_saved_name_hint") : t("setup_profile_hint"))}</p>
+                <p id="invite-name-hint">${escapeHtml(hasSavedName ? t("invite_gate_saved_name_hint") : t("setup_profile_hint"))}</p>
               </div>
             </div>
             <input
@@ -2206,7 +2516,7 @@ function renderInviteGate(): string {
               maxlength="24"
               pattern=".*\\S.*"
               required
-              autofocus
+              aria-describedby="invite-name-hint"
               data-sync-player-name="true"
             >
           </div>
@@ -2221,7 +2531,7 @@ function renderInviteGate(): string {
                   <p>${escapeHtml(t("invite_gate_role_hint"))}</p>
                 </div>
               </div>
-              <div class="format-toggle-grid invite-role-grid" role="radiogroup" aria-label="${escapeHtml(t("invite_gate_role_label"))}">
+              <div class="format-toggle-grid invite-role-grid">
                 <label class="format-option invite-role-option">
                   <input type="radio" name="role" value="partner" data-invite-role="true"${isPartner ? " checked" : ""}>
                   <span class="variant-button invite-role-card invite-role-card-ally">
@@ -2293,19 +2603,19 @@ function renderSetup(): string {
           </div>
         </div>
         <div class="hero-art" role="img" aria-label="${escapeHtml(t("hero_art_aria"))}">
-          <div class="table-oval">
+          <div class="table-oval" aria-hidden="true">
             <div class="table-stitch"></div>
             <span class="table-label">${escapeHtml(t("hero_art_label"))}</span>
           </div>
-          <div class="card-fan">
+          <div class="card-fan" aria-hidden="true">
             ${renderPlayingCardArt("A", "♠", "fan-left")}
             ${renderPlayingCardArt("7", "♥", "fan-middle")}
             ${renderPlayingCardArt("4", "♣", "fan-right")}
           </div>
-          <div class="truco-stamp">TRUCO! ${ICON_SPARKLES}</div>
+          <div class="truco-stamp" aria-hidden="true">TRUCO! ${ICON_SPARKLES}</div>
           <span class="art-spark spark-one" aria-hidden="true">✦</span>
           <span class="art-spark spark-two" aria-hidden="true">✧</span>
-          <div class="art-caption"><span class="caption-line"></span> ${escapeHtml(t("hero_art_caption"))}</div>
+          <div class="art-caption" aria-hidden="true"><span class="caption-line"></span> ${escapeHtml(t("hero_art_caption"))}</div>
         </div>
       </section>
 
@@ -2314,7 +2624,7 @@ function renderSetup(): string {
           <span class="section-number" aria-hidden="true">01</span>
           <div class="setup-copy">
             <label for="player-name-shared">${escapeHtml(t("setup_profile_label"))}</label>
-            <p>${escapeHtml(t("setup_profile_hint"))}</p>
+            <p id="player-name-hint">${escapeHtml(t("setup_profile_hint"))}</p>
           </div>
           <input
             id="player-name-shared"
@@ -2325,6 +2635,7 @@ function renderSetup(): string {
             placeholder="${escapeHtml(t("setup_name_placeholder"))}"
             autocomplete="nickname"
             maxlength="24"
+            aria-describedby="player-name-hint"
             data-sync-player-name="true"
           >
         </div>
@@ -2369,17 +2680,18 @@ function renderSetup(): string {
             <p class="panel-copy">${escapeHtml(t("setup_friends_body"))}</p>
 
             <div class="friends-tabs" role="tablist" aria-label="${escapeHtml(t("setup_online_title"))}">
-              <button type="button" role="tab" aria-selected="${isHostTab ? "true" : "false"}" class="friends-tab-btn${isHostTab ? " active is-active" : ""}" data-online-tab="host">
+              <button type="button" id="online-tab-host" role="tab" aria-selected="${isHostTab ? "true" : "false"}" aria-controls="online-tabpanel" tabindex="${isHostTab ? "0" : "-1"}" class="friends-tab-btn${isHostTab ? " active is-active" : ""}" data-online-tab="host">
                 ${escapeHtml(t("setup_host_tab"))}
               </button>
-              <button type="button" role="tab" aria-selected="${isPublicTab ? "true" : "false"}" class="friends-tab-btn${isPublicTab ? " active is-active" : ""}" data-online-tab="public">
+              <button type="button" id="online-tab-public" role="tab" aria-selected="${isPublicTab ? "true" : "false"}" aria-controls="online-tabpanel" tabindex="${isPublicTab ? "0" : "-1"}" class="friends-tab-btn${isPublicTab ? " active is-active" : ""}" data-online-tab="public">
                 <span>${escapeHtml(t("setup_public_tab"))}</span>${currentVariantQueueTotal > 0 ? `<span class="tab-live-count" aria-label="${escapeHtml(publicTotalLabel)}">${currentVariantQueueTotal}</span>` : ""}
               </button>
-              <button type="button" role="tab" aria-selected="${isJoinTab ? "true" : "false"}" class="friends-tab-btn${isJoinTab ? " active is-active" : ""}" data-online-tab="join">
+              <button type="button" id="online-tab-join" role="tab" aria-selected="${isJoinTab ? "true" : "false"}" aria-controls="online-tabpanel" tabindex="${isJoinTab ? "0" : "-1"}" class="friends-tab-btn${isJoinTab ? " active is-active" : ""}" data-online-tab="join">
                 ${escapeHtml(t("setup_join_tab"))}
               </button>
             </div>
 
+            <div id="online-tabpanel" class="friends-tabpanel" role="tabpanel" aria-labelledby="online-tab-${isHostTab ? "host" : isPublicTab ? "public" : "join"}">
             ${isHostTab ? `
               <p class="tab-description">${escapeHtml(t("setup_host_desc"))}</p>
               <form class="panel-bottom mode-form-clean" data-api-action="startOnlineHost" data-form-id="startOnlineHost">
@@ -2459,6 +2771,7 @@ function renderSetup(): string {
                 <span class="button-note">${ICON_USERS} ${escapeHtml(t("setup_friends_note"))}</span>
               </form>
             `}
+            </div>
           </article>
         </div>
       </section>
@@ -2481,7 +2794,7 @@ function renderSetup(): string {
           <h3>${escapeHtml(t("setup_agent_strip_title"))}</h3>
           <p>${escapeHtml(t("setup_agent_strip_body"))}</p>
         </div>
-        <button type="button" class="agent-strip-btn" data-toggle-agent-setup="true" aria-expanded="${state.agentSetupOpen ? "true" : "false"}">
+        <button type="button" class="agent-strip-btn" data-toggle-agent-setup="true" aria-expanded="${state.agentSetupOpen ? "true" : "false"}" aria-controls="agent-setup-card">
           <span>${escapeHtml(t(state.agentSetupOpen ? "setup_agent_strip_close" : "setup_agent_strip_open"))}</span>
           ${ICON_ARROW_RIGHT}
         </button>
@@ -2535,7 +2848,7 @@ function renderInviteShareBox(inviteKey: string, bannerTitle = "", includeAgentP
       <div class="invite-share-actions">
         <a class="whatsapp-button" href="${escapeHtml(waUrl)}" target="_blank" rel="noopener noreferrer">
           ${WHATSAPP_ICON_SVG}
-          <span>${escapeHtml(t("invite_whatsapp"))}</span>
+          <span>${escapeHtml(t("invite_whatsapp"))}<span class="sr-only"> (${escapeHtml(t("a11y_opens_new_tab"))})</span></span>
         </a>
         <button type="button" class="copy-link-button" data-copy-text="${escapeHtml(shareUrl)}" data-copy-done="${escapeHtml(t("invite_link_copied"))}">
           ${ICON_LINK}
@@ -2546,7 +2859,7 @@ function renderInviteShareBox(inviteKey: string, bannerTitle = "", includeAgentP
         <summary>${escapeHtml(t("lobby_more_options"))}</summary>
         <div class="lobby-more-body">
           <div class="manual-code-row">
-            <code class="invite-code" data-copy-text="${escapeHtml(inviteKey)}" data-copy-done="${escapeHtml(t("copy_done"))}" role="button" tabindex="0" title="${escapeHtml(t("invite_click_copy"))}">${escapeHtml(inviteKey)}</code>
+            <code class="invite-code" data-copy-text="${escapeHtml(inviteKey)}" data-copy-done="${escapeHtml(t("copy_done"))}" role="button" tabindex="0" aria-label="${escapeHtml(t("a11y_copy_value", inviteKey))}" title="${escapeHtml(t("invite_click_copy"))}">${escapeHtml(inviteKey)}</code>
             <button type="button" class="ghost-button" data-copy-text="${escapeHtml(inviteKey)}" data-copy-done="${escapeHtml(t("copy_done"))}">
               ${escapeHtml(t("invite_copy"))}
             </button>
@@ -2621,7 +2934,7 @@ function renderQueue(): string {
         <div class="card-head">
           <div>
             <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span> ${escapeHtml(t("queue_title"))}</p>
-            <h2>${escapeHtml(headline)}</h2>
+            <h1>${escapeHtml(headline)}</h1>
             <p class="supporting-copy">${escapeHtml(body)}</p>
             <div class="invite-meta-pills">
               <span class="meta-pill">${escapeHtml(variantName)}</span>
@@ -2682,7 +2995,7 @@ function renderLobby(): string {
     : (bundle.lobby?.role || "");
   const conflictBanner = !isHost && !starting && state.inviteRoleNotice
     ? `<section class="invite-role-conflict-banner" role="status" aria-live="polite">
-        <span>ℹ️ ${escapeHtml(t(state.inviteRoleNotice === "partner_taken" ? "invite_role_conflict_partner_taken" : "invite_role_conflict_opponent_taken"))}</span>
+        <span><span aria-hidden="true">ℹ️ </span>${escapeHtml(t(state.inviteRoleNotice === "partner_taken" ? "invite_role_conflict_partner_taken" : "invite_role_conflict_opponent_taken"))}</span>
       </section>`
     : "";
 
@@ -2718,7 +3031,7 @@ function renderLobby(): string {
         <div class="card-head">
           <div>
             <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span> ${escapeHtml(isHost ? t("slot_host") : t("connection_online"))}</p>
-            <h2>${escapeHtml(t("lobby_title"))}</h2>
+            <h1>${escapeHtml(t("lobby_title"))}</h1>
             <div class="invite-meta-pills">
               <span class="meta-pill">${escapeHtml(t(`variant_${variant}_name`))}</span>
               <span class="meta-pill">${escapeHtml(t(totalSeats === 4 ? "queue_format_4" : "queue_format_2"))}</span>
@@ -2790,10 +3103,11 @@ function renderLobby(): string {
           </div>
           <pre class="event-feed" role="log" aria-live="polite">${escapeHtml(renderEventFeed())}</pre>
           <form class="chat-form" data-api-action="sendChat" data-form-id="sendChat">
-            <input name="message" type="text" maxlength="256" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
+            <label class="sr-only" for="lobby-chat-input">${escapeHtml(t("a11y_chat_input_label"))}</label>
+            <input id="lobby-chat-input" name="message" type="text" maxlength="256" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
             <button class="secondary-button" type="submit"${busyAttr("sendChat")}>${buttonLabel("sendChat", t("lobby_chat_send"))}</button>
           </form>
-          <button type="button" class="tutorial-rules-link" data-open-tutorial="true">${escapeHtml(t("setup_learn_cta"))} ↗</button>
+          <button type="button" class="tutorial-rules-link" data-open-tutorial="true">${escapeHtml(t("setup_learn_cta"))} <span aria-hidden="true">↗</span></button>
         </article>
       </div>
     </section>
@@ -2897,20 +3211,21 @@ function renderGame(): string {
 
   return `
     <section class="game-layout">
+      <h1 class="sr-only">${escapeHtml(tableTitle)} — ${escapeHtml(t(`variant_${variant}_name`))}</h1>
       <header class="game-topbar surface-card score-card">
         <div class="topbar-left">
           <div class="topbar-brand">
             <span class="topbar-mode-pill">${escapeHtml(tableTitle)} · ${escapeHtml(t(`variant_${variant}_short`))}</span>
-            ${state.agentMode ? `<span class="topbar-agent-pill">🤖 ${escapeHtml(t("agent_mode_badge"))}</span>` : ""}
+            ${state.agentMode ? `<span class="topbar-agent-pill"><span aria-hidden="true">🤖 </span>${escapeHtml(t("agent_mode_badge"))}</span>` : ""}
             ${isMineiro(variant) ? `
               <div class="topbar-trump-pill" title="${escapeHtml(t("game_no_vira"))}">
-                <span class="trump-highlight">★ ${escapeHtml(t("game_fixed_manilhas"))}: <strong>${escapeHtml(t("game_fixed_manilhas_detail"))}</strong></span>
+                <span class="trump-highlight"><span aria-hidden="true">★ </span>${escapeHtml(t("game_fixed_manilhas"))}: <strong>${escapeHtml(t("game_fixed_manilhas_detail"))}</strong></span>
               </div>
             ` : vira && vira.Rank ? `
               <div class="topbar-trump-pill" title="${escapeHtml(t("game_manilha_hint"))}: ${escapeHtml(t("game_manilha_detail"))}">
-                <span>${escapeHtml(t("game_vira"))}: <strong>${escapeHtml(vira.Rank)}${escapeHtml(suitSymbol(vira.Suit))}</strong></span>
-                <span class="trump-divider">·</span>
-                <span class="trump-highlight">★ ${escapeHtml(t("game_manilha"))}: <strong>${escapeHtml(manilhaRank)}</strong></span>
+                <span>${escapeHtml(t("game_vira"))}: <strong aria-hidden="true">${escapeHtml(vira.Rank)}${escapeHtml(suitSymbol(vira.Suit))}</strong><span class="sr-only">${escapeHtml(cardLabel(vira))}</span></span>
+                <span class="trump-divider" aria-hidden="true">·</span>
+                <span class="trump-highlight"><span aria-hidden="true">★ </span>${escapeHtml(t("game_manilha"))}: <strong>${escapeHtml(manilhaRank)}</strong></span>
               </div>
             ` : ""}
           </div>
@@ -2945,8 +3260,8 @@ function renderGame(): string {
         </div>
 
         <div class="topbar-right">
-          <button type="button" class="ghost-button topbar-drawer-btn${state.drawerOpen ? " is-active" : ""}" data-toggle-drawer="true" aria-expanded="${state.drawerOpen ? "true" : "false"}">
-            ${escapeHtml(t("game_drawer_toggle"))}${state.hasUnreadDrawer && !state.drawerOpen ? `<span class="drawer-unread-dot" aria-hidden="true"></span>` : ""}
+          <button type="button" class="ghost-button topbar-drawer-btn${state.drawerOpen ? " is-active" : ""}" data-toggle-drawer="true" aria-expanded="${state.drawerOpen ? "true" : "false"}" aria-controls="game-drawer">
+            ${escapeHtml(t("game_drawer_toggle"))}${state.hasUnreadDrawer && !state.drawerOpen ? `<span class="drawer-unread-dot" aria-hidden="true"></span><span class="sr-only"> — ${escapeHtml(t("a11y_drawer_unread"))}</span>` : ""}
           </button>
           <form data-api-action="closeSession" data-form-id="closeSession">
             <button class="ghost-button danger topbar-leave-btn" type="submit"${busyAttr("closeSession")}>${buttonLabel("closeSession", isOnlineMode() ? t("lobby_leave") : t("game_leave"))}</button>
@@ -3026,9 +3341,9 @@ function renderCallResponseBanner(
   if (match.CurrentHand.MaoDeOnzePending) {
     if (canRespond && match.CurrentHand.MaoDeOnzeTeam === localTeamId) {
       return `
-        <div class="call-banner call-banner-urgent call-banner-mao11" role="region" aria-live="assertive">
+        <div class="call-banner call-banner-urgent call-banner-mao11" role="alert">
           <div class="call-banner-copy">
-            <strong>⚡ ${escapeHtml(t("mao_special_banner_title", threshold, specialHandPlayStake(variant)))}</strong>
+            <strong><span aria-hidden="true">⚡ </span>${escapeHtml(t("mao_special_banner_title", threshold, specialHandPlayStake(variant)))}</strong>
             <span>${escapeHtml(t(`mao_special_banner_sub_${variant}`))}</span>
           </div>
           <div class="call-banner-actions">
@@ -3039,9 +3354,9 @@ function renderCallResponseBanner(
       `;
     }
     return `
-      <div class="call-banner call-banner-waiting call-banner-mao11" role="status" aria-live="polite">
+      <div class="call-banner call-banner-waiting call-banner-mao11" role="status">
         <div class="call-banner-copy">
-          <strong>⏳ ${escapeHtml(t("mao_special_waiting_title", threshold))}</strong>
+          <strong><span aria-hidden="true">⏳ </span>${escapeHtml(t("mao_special_waiting_title", threshold))}</strong>
           <span>${escapeHtml(t("mao_special_waiting_sub"))}</span>
         </div>
       </div>
@@ -3049,9 +3364,9 @@ function renderCallResponseBanner(
   }
   if (match.CurrentHand.IsMaoDeFerro && pendingFor < 0) {
     return `
-      <div class="call-banner call-banner-waiting call-banner-mao-ferro" role="status" aria-live="polite">
+      <div class="call-banner call-banner-waiting call-banner-mao-ferro" role="status">
         <div class="call-banner-copy">
-          <strong>🔥 ${escapeHtml(t("mao_ferro_banner_title", threshold, threshold))}</strong>
+          <strong><span aria-hidden="true">🔥 </span>${escapeHtml(t("mao_ferro_banner_title", threshold, threshold))}</strong>
           <span>${escapeHtml(t(`mao_ferro_banner_sub_${variant}`))}</span>
         </div>
       </div>
@@ -3072,9 +3387,9 @@ function renderCallResponseBanner(
     const nextLevel = nextStake(pendingTo, variant);
     const canEscalate = canRaise && nextLevel > pendingTo;
     return `
-      <div class="call-banner call-banner-urgent call-banner-enter" role="region" aria-live="assertive">
+      <div class="call-banner call-banner-urgent call-banner-enter" role="alert">
         <div class="call-banner-copy">
-          <strong>🔥 ${escapeHtml(t("game_call_banner_title", requesterName, callName.toUpperCase()))}</strong>
+          <strong><span aria-hidden="true">🔥 </span>${escapeHtml(t("game_call_banner_title", requesterName, callName.toUpperCase()))}</strong>
           <span>${escapeHtml(t("game_call_banner_sub", pendingTo, currentStake, currentStake > 1 ? "s" : ""))}</span>
         </div>
         <div class="call-banner-actions">
@@ -3088,9 +3403,9 @@ function renderCallResponseBanner(
 
   const responderName = playerName(match, match.TurnPlayer);
   return `
-    <div class="call-banner call-banner-waiting call-banner-enter" role="status" aria-live="polite">
+    <div class="call-banner call-banner-waiting call-banner-enter" role="status">
       <div class="call-banner-copy">
-        <strong>⏳ ${escapeHtml(t("game_call_waiting_title", callName.toUpperCase()))}</strong>
+        <strong><span aria-hidden="true">⏳ </span>${escapeHtml(t("game_call_waiting_title", callName.toUpperCase()))}</strong>
         <span>${escapeHtml(t("game_call_waiting_sub", responderName, pendingTo))}</span>
       </div>
     </div>
@@ -3138,10 +3453,10 @@ function renderGameSideDrawer(bundle: SnapshotBundle, match: MatchSnapshot): str
     : "";
   return `
     <aside class="game-drawer-backdrop" data-close-drawer-backdrop="true">
-      <article class="surface-card game-drawer" role="dialog" aria-modal="true" aria-label="${escapeHtml(t("game_activity"))}">
+      <article id="game-drawer" class="surface-card game-drawer" role="dialog" aria-modal="true" aria-labelledby="game-drawer-title">
         <div class="card-head">
-          <h3>${escapeHtml(t("game_activity"))}</h3>
-          <button type="button" class="ghost-button" data-toggle-drawer="true" aria-label="${escapeHtml(t("banner_close"))}">×</button>
+          <h2 id="game-drawer-title">${escapeHtml(t("game_activity"))}</h2>
+          <button type="button" class="ghost-button" data-toggle-drawer="true" data-dialog-initial-focus="true" aria-label="${escapeHtml(t("banner_close"))}">×</button>
         </div>
         ${drawerError}
         ${replacementInvite ? renderInviteShareBox(replacementInvite, t("invite_replacement_banner")) : ""}
@@ -3150,7 +3465,7 @@ function renderGameSideDrawer(bundle: SnapshotBundle, match: MatchSnapshot): str
           ${renderMetric(t("game_rules_variant"), t(`variant_${variant}_name`))}
           ${isMineiro(variant)
             ? renderMetric(t("game_fixed_manilhas"), t("game_fixed_manilhas_detail"))
-            : `${renderMetric(t("game_vira"), cardLabel(match.CurrentHand.Vira))}${renderMetric(t("game_manilha"), `${manilhaRank} (♣ > ♥ > ♠ > ♦)`)}`}
+            : `${renderMetric(t("game_vira"), cardLabel(match.CurrentHand.Vira))}${renderMetric(t("game_manilha"), `${manilhaRank} (${t("game_manilha_detail")})`)}`}
           ${renderMetric(t("game_player_to_move"), playerName(match, match.TurnPlayer))}
         </div>
         <p class="drawer-variant-note">${escapeHtml(t(`lobby_variant_note_${variant}`))}</p>
@@ -3168,7 +3483,8 @@ function renderGameSideDrawer(bundle: SnapshotBundle, match: MatchSnapshot): str
         ` : ""}
         ${(isOnlineMode() || hasCPUPartner) ? `
           <form class="chat-form" data-api-action="sendChat" data-form-id="sendChat">
-            <input name="message" type="text" maxlength="256" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
+            <label class="sr-only" for="game-chat-input">${escapeHtml(t("a11y_chat_input_label"))}</label>
+            <input id="game-chat-input" name="message" type="text" maxlength="256" autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}">
             <button class="secondary-button" type="submit"${busyAttr("sendChat")}>${buttonLabel("sendChat", t("lobby_chat_send"))}</button>
           </form>
         ` : ""}
@@ -3238,7 +3554,7 @@ function renderCenterTableArena(match: MatchSnapshot): string {
       ].filter(Boolean).join(" ");
 
       const statusBadge = isWinner
-        ? `<span class="played-card-status played-card-status-win">★ ${escapeHtml(t("trick_winner_card_badge"))}</span>`
+        ? `<span class="played-card-status played-card-status-win"><span aria-hidden="true">★ </span>${escapeHtml(t("trick_winner_card_badge"))}</span>`
         : reveal.tie
           ? `<span class="played-card-status played-card-status-tie">${escapeHtml(t("trick_tied_card_badge"))}</span>`
           : "";
@@ -3246,7 +3562,7 @@ function renderCenterTableArena(match: MatchSnapshot): string {
       return `
         <div class="${classes}">
           <span class="played-card-owner">${escapeHtml(playerName(match, played.PlayerID))}</span>
-          ${played.FaceDown ? `<span class="card-back small" aria-hidden="true"></span>` : renderCard(played.Card, "small", isManilhaCard(played.Card, reveal.variant, reveal.manilha))}
+          ${played.FaceDown ? `<span class="card-back small" role="img" aria-label="${escapeHtml(t("game_covered_card"))}"></span>` : renderCard(played.Card, "small", isManilhaCard(played.Card, reveal.variant, reveal.manilha), false, reveal.variant)}
           ${statusBadge}
         </div>
       `;
@@ -3307,7 +3623,7 @@ function renderCenterTableArena(match: MatchSnapshot): string {
     return `
       <div class="${classes}">
         <span class="played-card-owner">${escapeHtml(playerName(match, played.PlayerID))}</span>
-        ${played.FaceDown ? `<span class="${faceDownClasses}" aria-hidden="true"></span>` : renderCard(played.Card, "small", isManilhaCard(played.Card, matchVariant(match), match.CurrentHand.Manilha))}
+        ${played.FaceDown ? `<span class="${faceDownClasses}" role="img" aria-label="${escapeHtml(t("game_covered_card"))}"></span>` : renderCard(played.Card, "small", isManilhaCard(played.Card, matchVariant(match), match.CurrentHand.Manilha), false, matchVariant(match))}
         ${statusBadge}
       </div>
     `;
@@ -3397,23 +3713,30 @@ function renderMatchRoadTo12(
 function renderTrickDots(match: MatchSnapshot): string {
   const localTeamId = localTeam(match);
   const prevResults = state.uiFx.prevTrickResults;
-  return Array.from({ length: 3 }, (_, index) => {
+  const summaries: string[] = [];
+  const dots = Array.from({ length: 3 }, (_, index) => {
     const result = match.CurrentHand.TrickResults[index];
     const isNewDot = result !== undefined && prevResults[index] === undefined;
     let label = t("game_trick_pending");
+    let glyph = "○";
     let className = "trick-dot";
     if (result === -1) {
       label = t("game_trick_draw");
+      glyph = "=";
       className += " trick-dot-draw";
     } else if (result === 0 || result === 1) {
-      label = result === localTeamId ? t("team_us") : t("team_them");
-      className += result === localTeamId ? " trick-dot-us" : " trick-dot-them";
+      const isUs = result === localTeamId;
+      label = isUs ? t("team_us") : t("team_them");
+      glyph = isUs ? "✓" : "×";
+      className += isUs ? " trick-dot-us" : " trick-dot-them";
     }
     if (isNewDot) {
       className += " trick-dot-new";
     }
-    return `<span class="${className}" title="${escapeHtml(t("game_trick_label", index + 1))} · ${escapeHtml(label)}"></span>`;
+    summaries.push(t("a11y_trick_summary", index + 1, label));
+    return `<span class="${className}" title="${escapeHtml(t("game_trick_label", index + 1))} · ${escapeHtml(label)}" aria-hidden="true">${glyph}</span>`;
   }).join("");
+  return `${dots}<span class="sr-only">${escapeHtml(summaries.join(", "))}</span>`;
 }
 
 function renderCenterViraPedestal(match: MatchSnapshot): string {
@@ -3446,7 +3769,7 @@ function renderCenterViraPedestal(match: MatchSnapshot): string {
         <span class="card-back small vira-deck-back" aria-hidden="true"></span>
         <span class="vira-card-wrap${revealClass}">${renderCard(vira, "small")}</span>
       </div>
-      <span class="manilha-badge" title="${escapeHtml(t("game_manilha_hint"))}: ${escapeHtml(t("game_manilha_detail"))}">★ ${escapeHtml(t("game_manilha"))} ${escapeHtml(manilha)}</span>
+      <span class="manilha-badge" title="${escapeHtml(t("game_manilha_hint"))}: ${escapeHtml(t("game_manilha_detail"))}"><span aria-hidden="true">★ </span>${escapeHtml(t("game_manilha"))} ${escapeHtml(manilha)}</span>
     </div>
   `;
 }
@@ -3463,8 +3786,8 @@ function renderTrickPiles(match: MatchSnapshot): string {
       .map((pile, pileIndex) => {
         const cards = pile.Cards.map((played, cardIndex) => {
           const face = played.FaceDown
-            ? `<span class="card-back tiny" aria-hidden="true"></span>`
-            : renderCard(played.Card, "tiny", isManilhaCard(played.Card, matchVariant(match), match.CurrentHand.Manilha));
+            ? `<span class="card-back tiny" role="img" aria-label="${escapeHtml(t("game_covered_card"))}"></span>`
+            : renderCard(played.Card, "tiny", isManilhaCard(played.Card, matchVariant(match), match.CurrentHand.Manilha), false, matchVariant(match));
           return `<span class="pile-card" style="--pile-card:${cardIndex}">${face}</span>`;
         }).join("");
         return `<div class="trick-pile-packet" style="--pile-index:${pileIndex}" title="${escapeHtml(t("game_trick_label", pile.Round))} · ${escapeHtml(playerName(match, pile.Winner))}">${cards}</div>`;
@@ -3491,23 +3814,26 @@ function renderPlayableCard(
 ): string {
   const key = handCardKey(match, card, index);
   const shouldDealIn = consumeCardAnimationKey(key);
+  const variant = matchVariant(match);
   const isHiddenOwnCard = !card.Rank || match.CurrentHand.IsMaoDeFerro === true;
-  const isManilha = !isHiddenOwnCard && isManilhaCard(card, matchVariant(match), manilhaRank);
+  const isManilha = !isHiddenOwnCard && isManilhaCard(card, variant, manilhaRank);
   const classes = [
     "play-card",
     canPlay ? "play-card-playable" : "play-card-locked",
     shouldDealIn ? "deal-in" : "",
   ].filter(Boolean).join(" ");
   const style = `style="--card-index:${index}; --card-total:${total};"`;
+  const displayLabel = isHiddenOwnCard
+    ? `${t("mao_ferro_hidden_card")} #${index + 1}`
+    : cardLabel(card, isManilha, variant);
   const cardFace = isHiddenOwnCard
     ? `<span class="card-back regular" aria-hidden="true"></span>`
-    : renderCard(card, "regular", isManilha);
-  const displayLabel = isHiddenOwnCard ? `${t("mao_ferro_hidden_card")} #${index + 1}` : cardLabel(card);
+    : renderCard(card, "regular", isManilha, true, variant);
 
   if (!canPlay) {
     return `
       <div class="${classes}" ${style}>
-        <div class="lock-card">${cardFace}</div>
+        <button class="card-button lock-card" type="button" disabled aria-label="${escapeHtml(`${displayLabel} — ${t("game_wait")}`)}">${cardFace}</button>
         <div class="play-card-actions">
           <span class="card-caption">${escapeHtml(displayLabel)}</span>
         </div>
@@ -3543,14 +3869,15 @@ function renderTurnControls(canRaise: boolean, matchFinished: boolean, currentSt
   const label = t("game_ask_raise_btn", raiseLabel(targetStake), targetStake);
   // Paulista only: calling truco on 11 loses the match. In Mineiro the core
   // simply blocks calls in mao de dez/ferro, so no warning is shown.
-  const titleAttr = isAtThreshold && !isMineiro(variant)
-    ? ` title="${escapeHtml(t("truco_at_special_warning", specialHandThreshold(variant)))}"`
-    : "";
+  const showThresholdWarning = isAtThreshold && !isMineiro(variant);
+  const warningText = showThresholdWarning ? t("truco_at_special_warning", specialHandThreshold(variant)) : "";
+  const describedByAttr = showThresholdWarning ? ' aria-describedby="truco-threshold-warning"' : "";
   return `
     <div class="control-group">
       <form data-api-action="truco" data-form-id="truco">
-        <button class="primary-button truco-call-button" data-agent-action="truco" type="submit" aria-keyshortcuts="t"${titleAttr}${busyAttr("truco")}>🔥 <kbd class="keycap">T</kbd> ${buttonLabel("truco", label)}</button>
+        <button class="primary-button truco-call-button" data-agent-action="truco" type="submit" aria-keyshortcuts="t"${describedByAttr}${busyAttr("truco")}><span aria-hidden="true">🔥 </span><kbd class="keycap">T</kbd> ${buttonLabel("truco", label)}</button>
       </form>
+      ${showThresholdWarning ? `<p id="truco-threshold-warning" class="truco-threshold-warning" role="note">${escapeHtml(warningText)}</p>` : ""}
     </div>
   `;
 }
@@ -3561,9 +3888,9 @@ function renderOverlay(match: MatchSnapshot, localTeamId: number): string {
   const themScore = teamScore(match, localTeamId === 0 ? 1 : 0);
   return `
     <div class="overlay-layer overlay-layer-end">
-      <div class="overlay-card overlay-card-${youWon ? "win" : "loss"}" role="dialog" aria-modal="true" aria-live="assertive" aria-labelledby="match-result-title">
+      <div class="overlay-card overlay-card-${youWon ? "win" : "loss"}" role="dialog" aria-modal="true" aria-labelledby="match-result-title">
         <p class="eyebrow">${escapeHtml(t("status_match_end"))}</p>
-        <h3 id="match-result-title">${escapeHtml(youWon ? t("overlay_win") : t("overlay_loss"))}</h3>
+        <h2 id="match-result-title">${escapeHtml(youWon ? t("overlay_win") : t("overlay_loss"))}</h2>
         <p class="overlay-subtitle">${escapeHtml(youWon ? t("overlay_win_sub") : t("overlay_loss_sub"))}</p>
         <div class="overlay-final-score">
           <div class="overlay-score-block overlay-score-us">
@@ -3658,7 +3985,13 @@ function renderFxLayers(): string {
   return layers.join("");
 }
 
-function renderCard(card: Card, size: "tiny" | "small" | "regular" = "regular", manilha = false): string {
+function renderCard(
+  card: Card,
+  size: "tiny" | "small" | "regular" = "regular",
+  manilha = false,
+  decorative = false,
+  variant?: GameVariant,
+): string {
   const red = card.Suit === "Copas" || card.Suit === "Ouros";
   const classes = [
     "card-face",
@@ -3666,8 +3999,11 @@ function renderCard(card: Card, size: "tiny" | "small" | "regular" = "regular", 
     red ? "card-face-red" : "",
     manilha ? "card-face-manilha" : "",
   ].filter(Boolean).join(" ");
+  const roleAttrs = decorative
+    ? ' aria-hidden="true"'
+    : ` role="img" aria-label="${escapeHtml(cardLabel(card, manilha, variant))}"`;
   return `
-    <span class="${classes}" role="img" aria-label="${escapeHtml(cardLabel(card))}">
+    <span class="${classes}"${roleAttrs}>
       <span class="card-corner" aria-hidden="true"><b>${escapeHtml(card.Rank)}</b><i>${escapeHtml(suitSymbol(card.Suit))}</i></span>
       <span class="card-center" aria-hidden="true">${escapeHtml(suitSymbol(card.Suit))}</span>
       <span class="card-corner card-corner-bottom" aria-hidden="true"><b>${escapeHtml(card.Rank)}</b><i>${escapeHtml(suitSymbol(card.Suit))}</i></span>
@@ -4525,11 +4861,13 @@ async function copyInvite(button: HTMLElement): Promise<void> {
   window.setTimeout(() => {
     button.classList.remove("copy-flash");
   }, 1000);
+  const doneText = button.dataset.copyDone || t("copy_done");
+  announceSR(doneText, false);
   if (button.tagName === "BUTTON") {
     const labelTarget = button.querySelector<HTMLElement>("span") || button;
     const label = button.dataset.origLabel || labelTarget.textContent || t("invite_copy");
     button.dataset.origLabel = label;
-    labelTarget.textContent = button.dataset.copyDone || t("copy_done");
+    labelTarget.textContent = doneText;
     window.setTimeout(() => {
       labelTarget.textContent = button.dataset.origLabel || label;
     }, 1200);
@@ -4652,11 +4990,21 @@ function formatRoleLabel(role: string): string {
   }
 }
 
-function cardLabel(card: Card): string {
+function cardLabel(card: Card, manilha = false, variant?: GameVariant): string {
   if (!card || !card.Rank) {
     return t("game_covered_card");
   }
-  return t("card_of", card.Rank, t(`suit_${card.Suit}`));
+  const base = t("card_of", card.Rank, t(`suit_${card.Suit}`));
+  if (!manilha) {
+    return base;
+  }
+  if (variant && isMineiro(variant)) {
+    const fixed = MINEIRO_MANILHAS.find((m) => m.Rank === card.Rank && m.Suit === card.Suit);
+    if (fixed) {
+      return `${base} (${t("a11y_manilha_tag")} — ${fixed.nickname})`;
+    }
+  }
+  return `${base} (${t("a11y_manilha_tag")})`;
 }
 
 function suitSymbol(suit: string): string {
@@ -4901,25 +5249,26 @@ function renderAgentSetupCard(defaultName: string): string {
   });
 
   return `
-    <article class="surface-card form-card agent-form-card">
+    <article id="agent-setup-card" class="surface-card form-card agent-form-card">
       <div class="card-head">
         <div>
           <span class="section-pill section-pill-agent">${escapeHtml(t("setup_mode_agent"))}</span>
-          <h2>🤖 ${escapeHtml(t("setup_agent_title"))}</h2>
+          <h2><span aria-hidden="true">🤖 </span>${escapeHtml(t("setup_agent_title"))}</h2>
           <p>${escapeHtml(t("setup_agent_note"))}</p>
         </div>
         <strong class="form-emphasis">${escapeHtml(t("setup_agent_caption"))}</strong>
       </div>
 
       <div class="online-tabs" role="tablist" aria-label="${escapeHtml(t("setup_agent_title"))}">
-        <button type="button" role="tab" aria-selected="${!isSolo ? "true" : "false"}" class="online-tab-btn${!isSolo ? " is-active" : ""}" data-agent-tab="online">
+        <button type="button" id="agent-tab-online" role="tab" aria-selected="${!isSolo ? "true" : "false"}" aria-controls="agent-tabpanel" tabindex="${!isSolo ? "0" : "-1"}" class="online-tab-btn${!isSolo ? " is-active" : ""}" data-agent-tab="online">
           ${escapeHtml(t("agent_tab_online"))}
         </button>
-        <button type="button" role="tab" aria-selected="${isSolo ? "true" : "false"}" class="online-tab-btn${isSolo ? " is-active" : ""}" data-agent-tab="solo">
+        <button type="button" id="agent-tab-solo" role="tab" aria-selected="${isSolo ? "true" : "false"}" aria-controls="agent-tabpanel" tabindex="${isSolo ? "0" : "-1"}" class="online-tab-btn${isSolo ? " is-active" : ""}" data-agent-tab="solo">
           ${escapeHtml(t("agent_tab_solo"))}
         </button>
       </div>
 
+      <div id="agent-tabpanel" role="tabpanel" aria-labelledby="agent-tab-${isSolo ? "solo" : "online"}">
       <div class="agent-config-grid">
         <label>
           <span>${escapeHtml(t("agent_name_label"))}</span>
@@ -4944,7 +5293,7 @@ function renderAgentSetupCard(defaultName: string): string {
           <input type="hidden" name="relay_url" value="${escapeHtml(state.relayURL)}">
           ${renderPlayerCountToggle("online", state.onlinePlayers)}
           <button class="primary-button setup-cta" type="submit"${busyAttr("startAgentHost")}>
-            🤖 ${buttonLabel("startAgentHost", t("agent_create_host_btn"))}
+            <span aria-hidden="true">🤖 </span>${buttonLabel("startAgentHost", t("agent_create_host_btn"))}
           </button>
         </form>
       ` : `
@@ -4958,13 +5307,14 @@ function renderAgentSetupCard(defaultName: string): string {
               ${escapeHtml(t("agent_copy_prompt"))}
             </button>
           </div>
-          <code class="invite-code" data-agent-share-link="true" data-copy-text="${escapeHtml(soloUrl)}" data-copy-done="${escapeHtml(t("agent_link_copied"))}" role="button" tabindex="0">${escapeHtml(soloUrl)}</code>
+          <code class="invite-code" data-agent-share-link="true" data-copy-text="${escapeHtml(soloUrl)}" data-copy-done="${escapeHtml(t("agent_link_copied"))}" role="button" tabindex="0" aria-label="${escapeHtml(t("a11y_copy_value", t("agent_copy_link")))}">${escapeHtml(soloUrl)}</code>
           <label class="agent-prompt-field">
             <span>${escapeHtml(t("agent_prompt_label"))}</span>
             <textarea class="agent-prompt-textarea" rows="6" readonly data-agent-prompt-preview="true">${escapeHtml(soloPrompt)}</textarea>
           </label>
         </div>
       `}
+      </div>
     </article>
   `;
 }
@@ -4984,7 +5334,7 @@ function renderAgentInvitePanel(inviteKey: string): string {
   });
   return `
     <details class="agent-invite-panel" data-details-key="agent-invite" data-agent-invite-key="${escapeHtml(inviteKey)}"${state.openAgentPanel ? " open" : ""}>
-      <summary class="agent-invite-summary">🤖 ${escapeHtml(t("agent_panel_title"))}</summary>
+      <summary class="agent-invite-summary"><span aria-hidden="true">🤖 </span>${escapeHtml(t("agent_panel_title"))}</summary>
       <div class="agent-invite-body">
         <p class="supporting-copy">${escapeHtml(t("agent_panel_hint"))}</p>
         <div class="agent-config-grid">
@@ -5009,7 +5359,7 @@ function renderAgentInvitePanel(inviteKey: string): string {
             ${escapeHtml(t("agent_copy_prompt"))}
           </button>
         </div>
-        <code class="invite-code" data-agent-share-link="true" data-copy-text="${escapeHtml(agentUrl)}" data-copy-done="${escapeHtml(t("agent_link_copied"))}" role="button" tabindex="0">${escapeHtml(agentUrl)}</code>
+        <code class="invite-code" data-agent-share-link="true" data-copy-text="${escapeHtml(agentUrl)}" data-copy-done="${escapeHtml(t("agent_link_copied"))}" role="button" tabindex="0" aria-label="${escapeHtml(t("a11y_copy_value", t("agent_copy_link")))}">${escapeHtml(agentUrl)}</code>
         <label class="agent-prompt-field">
           <span>${escapeHtml(t("agent_prompt_label"))}</span>
           <textarea class="agent-prompt-textarea" rows="7" readonly data-agent-prompt-preview="true">${escapeHtml(promptText)}</textarea>

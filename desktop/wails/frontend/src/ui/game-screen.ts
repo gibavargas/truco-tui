@@ -566,7 +566,7 @@ function renderGamePanel(
             </div>
           ` : ""}
           ${(isOnlineMode || hasCPUPartner) ? `
-            <form class="chat-form" data-api-action="sendChat" data-form-id="sendChat"><input name="message" type="text" maxlength="256" required autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}"><button class="secondary-button" type="submit"${busyAttr("sendChat")}>${buttonLabel("sendChat", t("lobby_chat"))}</button></form>
+            <form class="chat-form" data-api-action="sendChat" data-form-id="sendChat"><label class="sr-only" for="wails-game-chat-input">${escapeHtml(t("lobby_chat"))}</label><input id="wails-game-chat-input" name="message" type="text" maxlength="256" required autocomplete="off" placeholder="${escapeHtml(t("chat_placeholder"))}"><button class="secondary-button" type="submit"${busyAttr("sendChat")}>${buttonLabel("sendChat", t("lobby_chat"))}</button></form>
           ` : ""}
         </section>
       `;
@@ -691,9 +691,9 @@ function renderOverlay(
   const youWon = match.WinnerTeam === localTeamID;
   return `
     <div class="overlay-layer">
-      <div class="overlay-card">
+      <div class="overlay-card" role="dialog" aria-modal="true" aria-labelledby="wails-match-result-title">
         <p class="eyebrow">${escapeHtml(t("game_status"))}</p>
-        <h3>${escapeHtml(youWon ? t("overlay_win") : t("overlay_loss"))}</h3>
+        <h3 id="wails-match-result-title">${escapeHtml(youWon ? t("overlay_win") : t("overlay_loss"))}</h3>
         <p>${escapeHtml(t("overlay_score", String(match.MatchPoints["0"] || 0), String(match.MatchPoints["1"] || 0)))}</p>
         <form data-api-action="${isOnlineMode ? "closeSession" : "reset"}" data-form-id="${isOnlineMode ? "closeSession" : "reset"}">
           <button class="primary-button" type="submit"${busyAttr(isOnlineMode ? "closeSession" : "reset")}>${buttonLabel(isOnlineMode ? "closeSession" : "reset", isOnlineMode ? t("lobby_leave") : t("game_play_again"))}</button>
