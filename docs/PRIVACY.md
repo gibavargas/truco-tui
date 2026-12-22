@@ -16,6 +16,8 @@ rastreamento**.
 Projeto pessoal de código aberto mantido por **João (gibavargas no GitHub)**.
 Não há empresa, cobrança nem venda de dados. Contato:
 [github.com/gibavargas/truco-tui/issues](https://github.com/gibavargas/truco-tui/issues).
+Código-fonte (AGPL-3.0-only):
+[github.com/gibavargas/truco-tui](https://github.com/gibavargas/truco-tui).
 
 ### 2. Dados usados para jogar
 
@@ -104,6 +106,8 @@ free game with **no sign-up, no ads and no tracking**.
 A personal open-source project maintained by **João (gibavargas on GitHub)**.
 No company, no charges, no sale of data. Contact:
 [github.com/gibavargas/truco-tui/issues](https://github.com/gibavargas/truco-tui/issues).
+Source code (AGPL-3.0-only):
+[github.com/gibavargas/truco-tui](https://github.com/gibavargas/truco-tui).
 
 ### 2. Data used to play
 

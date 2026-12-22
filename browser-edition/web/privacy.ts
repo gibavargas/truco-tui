@@ -11,6 +11,7 @@ function section(id: string, title: string, body: string): string {
 }
 
 const ISSUES_URL = "https://github.com/gibavargas/truco-tui/issues";
+const SOURCE_URL = "https://github.com/gibavargas/truco-tui";
 
 function privacyPt(): string {
   return `
@@ -23,7 +24,9 @@ function privacyPt(): string {
     <p>O jogo é um projeto pessoal de código aberto mantido por <strong>João
     (gibavargas no GitHub)</strong>. Não há empresa, cobrança nem venda de dados.
     O canal de contato é o repositório do projeto:
-    <a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui/issues<span class="sr-only"> (abre em nova aba)</span></a>.</p>
+    <a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui/issues<span class="sr-only"> (abre em nova aba)</span></a>.
+    Código-fonte (AGPL-3.0-only):
+    <a href="${SOURCE_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui<span class="sr-only"> (abre em nova aba)</span></a>.</p>
   `)}
 
   ${section("dados", "2 · Dados usados para jogar", `
@@ -129,7 +132,9 @@ function privacyEn(): string {
     <p>The game is a personal open-source project maintained by <strong>João
     (gibavargas on GitHub)</strong>. There is no company behind it, no charges and no
     sale of data. The contact channel is the project repository:
-    <a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui/issues<span class="sr-only"> (opens in new tab)</span></a>.</p>
+    <a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui/issues<span class="sr-only"> (opens in new tab)</span></a>.
+    Source code (AGPL-3.0-only):
+    <a href="${SOURCE_URL}" target="_blank" rel="noopener noreferrer">github.com/gibavargas/truco-tui<span class="sr-only"> (opens in new tab)</span></a>.</p>
   `)}
 
   ${section("data", "2 · Data used to play", `
