@@ -171,6 +171,12 @@ func DecideCPUActionCpp(g *Game, playerID int) CPUAction {
 	team := g.TeamOfPlayer(playerID)
 	cards := g.HandCards(playerID)
 	if len(cards) == 0 {
+		// Já jogou a última carta e o adversário subiu a aposta: quem decide
+		// é a heurística Go (o motor C++ não recebe mão vazia) — correr no
+		// automático entregava até mão aberta com o zap na 3ª vaza.
+		if snap.CurrentHand.PendingRaiseFor == team {
+			return DecideCPUAction(g, playerID)
+		}
 		return CPUAction{Kind: "refuse"}
 	}
 	if snap.CurrentHand.MaoDeOnzePending || snap.CurrentHand.IsMaoDeFerro {

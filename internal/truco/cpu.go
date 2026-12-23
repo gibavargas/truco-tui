@@ -211,11 +211,12 @@ func stakeCalm(nextStake int) float64 {
 // forte, mata com a menor que ganha, empata quando o empate ajuda, senão a mais
 // fraca", seguindo a regra oficial de empates (1ª empatada → a 2ª decide;
 // 1ª decidida + empate na 2ª ou 3ª → leva quem fez a 1ª; 3 empatadas → ninguém).
-// oppLead != nil quando o adversário já abriu a vaza atual com essa carta;
-// senão cpuLeads diz quem abre. prior traz as vazas já decididas (índice 0 =
-// CPU, 1 = adversário) e madeFirst quem fez a 1ª (0 = CPU, 1 = adversário,
-// -1 = 1ª empatada). Devolve true se a CPU leva a mão.
-func simTail1v1(cpu, opp []Card, oppLead *Card, cpuLeads bool, prior [2]int, madeFirst int, variant Variant, manilha Rank) bool {
+// leadCard != nil quando a vaza atual já foi aberta com essa carta, por
+// leadBy (0 = CPU, 1 = adversário); senão cpuLeads diz quem abre. prior traz
+// as vazas já decididas (índice 0 = CPU, 1 = adversário) e madeFirst quem fez
+// a 1ª (0 = CPU, 1 = adversário, -1 = 1ª empatada). Devolve true se a CPU
+// leva a mão.
+func simTail1v1(cpu, opp []Card, leadCard *Card, leadBy int, cpuLeads bool, prior [2]int, madeFirst int, variant Variant, manilha Rank) float64 {
 	pow := func(c Card) int { return variant.CardPower(c, manilha) }
 	strongFirst := func(cards []Card) []Card {
 		out := append([]Card(nil), cards...)
@@ -230,13 +231,15 @@ func simTail1v1(cpu, opp []Card, oppLead *Card, cpuLeads bool, prior [2]int, mad
 	}
 	hands := [2][]Card{strongFirst(cpu), strongFirst(opp)}
 	leader := 0
-	if oppLead != nil || !cpuLeads {
+	if leadCard != nil {
+		leader = leadBy
+	} else if !cpuLeads {
 		leader = 1
 	}
 	total := prior
 	var pending *Card
-	if oppLead != nil {
-		c := *oppLead
+	if leadCard != nil {
+		c := *leadCard
 		pending = &c
 	}
 	for round := 0; round < 2 && total[0] < 2 && total[1] < 2; round++ {
@@ -277,27 +280,34 @@ func simTail1v1(cpu, opp []Card, oppLead *Card, cpuLeads bool, prior [2]int, mad
 		case pl > pr:
 			total[leader]++
 			if madeFirst == -1 {
-				return leader == 0
+				return boolFloat(leader == 0)
 			}
 		case pr > pl:
 			total[responder]++
 			leader = responder
 			if madeFirst == -1 {
-				return leader == 0
+				return boolFloat(leader == 0)
 			}
 		default:
 			if madeFirst != -1 {
 				// 1ª decidida + empate na 2ª ou na 3ª: leva quem fez a 1ª na hora.
-				return madeFirst == 0
+				return boolFloat(madeFirst == 0)
 			}
 			if round == 1 || len(hands[0]) == 0 || len(hands[1]) == 0 {
-				// Três vazas empatadas: ninguém pontua.
-				return false
+				// Três vazas empatadas: ninguém pontua (0,5 = nem ganha nem perde).
+				return 0.5
 			}
 			// 1ª e 2ª empatadas: quem abriu volta a abrir a 3ª.
 		}
 	}
-	return total[0] > total[1]
+	return boolFloat(total[0] > total[1])
+}
+
+func boolFloat(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // comeBackProb1v1 calcula, com as cartas já visíveis, a chance de a CPU
@@ -306,7 +316,7 @@ func simTail1v1(cpu, opp []Card, oppLead *Card, cpuLeads bool, prior [2]int, mad
 // gastou a menor carta que ganhava, ou abriu com a do meio) — mais fiel que
 // qualquer heurística de "qualidade". Devolve -1 quando não dá para calcular.
 func (dc *decisionContext) comeBackProb1v1() float64 {
-	if dc.snap.NumPlayers != 2 || len(dc.cards) == 0 || len(dc.cards) > 2 {
+	if dc.snap.NumPlayers != 2 || len(dc.cards) > 2 {
 		return -1
 	}
 	unseen := dc.unseenCards()
@@ -336,16 +346,43 @@ func (dc *decisionContext) comeBackProb1v1() float64 {
 		}
 	}
 
-	// adversário já abriu a vaza atual (carta dele na mesa)?
-	var oppLead *Card
-	var table Card
+	// A vaza atual já foi aberta? A carta na mesa pode ser NOSSA (abrimos a
+	// vaza e o adversário subiu a aposta antes de responder) ou dele — tratar
+	// qualquer carta na mesa como abertura do adversário fazia a CPU comparar
+	// a carta que lhe sobrou com a própria carta na mesa e correr de seis
+	// mesmo tendo aberto com o zap. Carta virada entra como abertura de força
+	// zero (qualquer carta mata), de quem a jogou.
+	var leadCard *Card
+	leadBy := -1
+	cpuPlayed, oppPlayed := false, false
 	for _, pc := range dc.snap.CurrentHand.RoundCards {
-		if !pc.FaceDown && pc.Card.Rank != "" {
-			table = pc.Card
+		c := pc.Card
+		if pc.FaceDown || c.Rank == "" {
+			c = Card{} // virada: força zero
 		}
+		if teamForPlayer(dc.snap.Players, pc.PlayerID) == team {
+			cpuPlayed = true
+			leadBy = 0
+		} else {
+			oppPlayed = true
+			leadBy = 1
+		}
+		leadCard = &c
 	}
-	if table != (Card{}) {
-		oppLead = &table
+	// Cartas que o adversário ainda tem na mão: 3 menos as vazas decididas e
+	// a carta que ele já pôs na mesa nesta vaza. Enumerar pares quando ele
+	// só tem uma carta lhe dá a escolha da melhor de duas — outro desconto
+	// indevido na nossa chance.
+	oppRemaining := 3 - len(res)
+	if oppPlayed {
+		oppRemaining--
+	}
+	cpuRemaining := 3 - len(res)
+	if cpuPlayed {
+		cpuRemaining--
+	}
+	if oppRemaining < 0 || oppRemaining > 2 || len(dc.cards) != cpuRemaining {
+		return -1
 	}
 	// quem abre a vaza atual quando ninguém jogou ainda: quem fez a vaza anterior
 	// (ou quem abriu a vaza empatada, via RoundStart).
@@ -362,7 +399,7 @@ func (dc *decisionContext) comeBackProb1v1() float64 {
 	var pairs []pair
 	// Hipóteses de mão do adversário: pares (a, b) dentre as cartas não vistas
 	// que batem com o que a 1ª vaza revelou sobre o jogo dele.
-	if t1 := dc.trick1; len(t1) == 2 && len(res) == 1 && madeFirst != -1 && oppLead == nil {
+	if t1 := dc.trick1; len(t1) == 2 && len(res) == 1 && madeFirst != -1 && leadCard == nil {
 		lead, resp := t1[0], t1[1]
 		ourLead := teamForPlayer(dc.snap.Players, lead.PlayerID) == team
 		for i := 0; i < len(unseen); i++ {
@@ -397,48 +434,34 @@ func (dc *decisionContext) comeBackProb1v1() float64 {
 			}
 		}
 	}
-	win, total := 0, 0
-	if oppLead != nil && len(dc.cards) == 1 {
-		// última vaza: ele já abriu, só falta a nossa carta contra a mesa
-		if pow(dc.cards[0]) > pow(*oppLead) {
-			return 1
-		}
-		if pow(dc.cards[0]) == pow(*oppLead) {
-			if madeFirst == 0 {
-				return 1
-			}
-			if madeFirst == -1 {
-				return 0.5
-			}
-			return 0
-		}
-		return 0
-	}
-	if len(dc.cards) == 1 && oppLead == nil {
-		// última vaza e nós abrimos: a carta dele é qualquer uma das não vistas
+	// Enumera só as cartas que o adversário ainda tem na mão (oppRemaining):
+	// 2 antes de ele jogar na vaza atual, 1 depois que ele abriu, 0 na última
+	// vaza já aberta por ele. A simulação recebe a abertura da mesa com o
+	// dono certo — nossa ou dele.
+	var oppHands [][]Card
+	switch oppRemaining {
+	case 0:
+		oppHands = [][]Card{{}}
+	case 1:
 		for _, u := range unseen {
-			total++
-			if simTail1v1(dc.cards, []Card{u}, nil, true, prior, madeFirst, variant, manilha) {
-				win++
+			oppHands = append(oppHands, []Card{u})
+		}
+	default:
+		if len(pairs) == 0 {
+			for i := 0; i < len(unseen); i++ {
+				for j := i + 1; j < len(unseen); j++ {
+					pairs = append(pairs, pair{unseen[i], unseen[j]})
+				}
 			}
 		}
-		if total == 0 {
-			return -1
-		}
-		return float64(win) / float64(total)
-	}
-	if len(pairs) == 0 {
-		for i := 0; i < len(unseen); i++ {
-			for j := i + 1; j < len(unseen); j++ {
-				pairs = append(pairs, pair{unseen[i], unseen[j]})
-			}
+		for _, pr := range pairs {
+			oppHands = append(oppHands, []Card{pr[0], pr[1]})
 		}
 	}
-	for _, pr := range pairs {
+	win, total := 0.0, 0
+	for _, oh := range oppHands {
 		total++
-		if simTail1v1(dc.cards, []Card{pr[0], pr[1]}, oppLead, cpuLeads, prior, madeFirst, variant, manilha) {
-			win++
-		}
+		win += simTail1v1(dc.cards, oh, leadCard, leadBy, cpuLeads, prior, madeFirst, variant, manilha)
 	}
 	if total == 0 {
 		return -1
@@ -478,11 +501,15 @@ func DecideCPUAction(g *Game, playerID int) CPUAction {
 	snap := g.Snapshot(playerID)
 	team := g.TeamOfPlayer(playerID)
 	cards := g.HandCards(playerID)
-	if len(cards) == 0 {
-		return CPUAction{Kind: "refuse"}
-	}
 	variant := snap.Variant.Normalize()
 	hand := snap.CurrentHand
+	// Sem cartas na mão ainda há decisão quando o adversário sobe a aposta
+	// depois da nossa última carta (abrimos a 3ª vaza com o zap e ele pede
+	// seis): correr no automático entregava a mão ganha. Só recusa direto
+	// quando não há pedido pendente para responder.
+	if len(cards) == 0 && hand.PendingRaiseFor != team {
+		return CPUAction{Kind: "refuse"}
+	}
 	strong, medium := countStrongCards(cards, variant, hand.Manilha)
 	q := evaluateHand(cards, variant, hand.Manilha)
 	ctx := buildTrickContext(snap, g, playerID, team)
@@ -514,7 +541,7 @@ func DecideCPUAction(g *Game, playerID int) CPUAction {
 	}
 
 	// === Mão de Ferro (11x11 paulista / 10x10 mineiro): cartas no escuro ===
-	if hand.IsMaoDeFerro {
+	if hand.IsMaoDeFerro && len(cards) > 0 {
 		return CPUAction{Kind: "play", CardIndex: cpuIntn(len(cards))}
 	}
 
@@ -526,6 +553,9 @@ func DecideCPUAction(g *Game, playerID int) CPUAction {
 			}
 		}
 		return respondToRaise(dc)
+	}
+	if len(cards) == 0 {
+		return CPUAction{Kind: "refuse"}
 	}
 	if g.CanAskTrucoByPlayer(playerID) {
 		if act, ok := considerAskTruco(dc); ok {
