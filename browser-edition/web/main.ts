@@ -14,6 +14,7 @@ import { renderPrivacy } from "./privacy";
 import {
   actualGuestRole,
   buildInviteLinkUrl,
+  classifyJoinError,
   EMPTY_INVITE_META,
   parseInviteMeta,
   resolveInviteRoleConflict,
@@ -1145,7 +1146,7 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
 
   try {
     if (action === "joinOnline" && (!payload.name || String(payload.name).trim() === "")) {
-      throw new Error(t("invite_gate_name_placeholder"));
+      payload.name = t("invite_guest_default_name");
     }
     persistInputs(rawName ? payload : { ...payload, name: "" });
     if (action === "startGame") {
@@ -1224,7 +1225,9 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
     viewChanged = currentView() !== viewBeforeSubmit;
     state.error = "";
   } catch (error) {
-    state.error = errorMessage(error);
+    const rawError = errorMessage(error);
+    const joinErrorKind = action === "joinOnline" ? classifyJoinError(rawError) : "";
+    state.error = joinErrorKind ? t(`invite_error_${joinErrorKind}`) : rawError;
   } finally {
     state.busyForm = "";
     render();
@@ -2562,7 +2565,7 @@ function renderInviteGate(): string {
               class="identity-input invite-name-input"
               name="name"
               type="text"
-              value="${escapeHtml(state.playerName)}"
+              value="${escapeHtml(hasSavedName ? state.playerName : t("invite_guest_default_name"))}"
               placeholder="${escapeHtml(t("setup_name_placeholder"))}"
               autocomplete="nickname"
               maxlength="24"
