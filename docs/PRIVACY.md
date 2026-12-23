@@ -43,7 +43,8 @@ não há contas nem compras no jogo.
 ### 3. O que fica no seu navegador
 
 O site **não usa cookies** nem analytics. Guarda apenas preferências no
-localStorage (idioma, variante preferida, apelido e, se configurado, endereço
+localStorage (idioma, variante preferida, som ligado/desligado, apelido e, se
+configurado, endereço
 de relay) e o código da sessão atual no sessionStorage, que some quando a aba
 fecha. Limpar os dados do site no navegador apaga tudo isso.
 
@@ -131,8 +132,8 @@ are no accounts and no purchases.
 ### 3. What stays in your browser
 
 The site uses **no cookies** and no analytics. It only stores preferences in
-localStorage (language, preferred variant, nickname and, if set, a relay
-address) and the current session code in sessionStorage, which disappears
+localStorage (language, preferred variant, sound on/off, nickname and, if set,
+a relay address) and the current session code in sessionStorage, which disappears
 when the tab closes. Clearing the site's data in your browser erases all of it.
 
 ### 4. How online matches connect

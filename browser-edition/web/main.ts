@@ -9,6 +9,7 @@ import {
   type BootStageId,
 } from "./boot-progress";
 import { renderTutorial } from "./tutorial";
+import { parseSoundPref, soundPrefValue, TableSounds } from "./sound";
 import { renderPrivacy } from "./privacy";
 import {
   actualGuestRole,
@@ -47,6 +48,7 @@ import {
   specialHandPlayStake,
   specialHandRefuseStake,
   specialHandThreshold,
+  stakeLadder,
   type ViewName,
 } from "./variant";
 import type {
@@ -144,6 +146,8 @@ interface AppState {
   inviteRoleNotice: InviteRoleConflict;
   /** User's preferred variant for solo play and tables they host (persisted). */
   variant: GameVariant;
+  /** Table sounds on/off (persisted; on by default, silent until a gesture). */
+  soundOn: boolean;
   tutorialOpen: boolean;
   tutorialLang: LocaleCode;
   privacyOpen: boolean;
@@ -186,6 +190,7 @@ const LOCALE_KEY = "truco-browser-locale";
 const PLAYER_KEY = "truco-browser-player-name";
 const RELAY_KEY = "truco-browser-relay-url";
 const VARIANT_KEY = "truco-browser-variant";
+const SOUND_KEY = "truco-browser-sound";
 const EVENT_LIMIT = 50;
 const PERF_HUD_ENABLED = new URLSearchParams(window.location.search).get("perf") === "1";
 
@@ -279,6 +284,7 @@ const state: AppState = {
   inviteRole: initialInviteMetaFromUrl.numPlayers === 2 ? "opponent" : "partner",
   inviteRoleNotice: "",
   variant: initialAgentParams.variant || normalizeVariant(localStorage.getItem(VARIANT_KEY)),
+  soundOn: parseSoundPref(localStorage.getItem(SOUND_KEY)),
   tutorialOpen: window.location.hash === "#how-to-play" || window.location.hash === "#como-jogar",
   tutorialLang: readLocale(localStorage.getItem(LOCALE_KEY)),
   privacyOpen: window.location.hash === "#privacidade" || window.location.hash === "#privacy",
@@ -330,6 +336,18 @@ const state: AppState = {
 };
 
 document.documentElement.lang = state.locale === "en-US" ? "en" : "pt-BR";
+
+const tableSounds = new TableSounds(state.soundOn);
+// Autoplay policy: the AudioContext may only start from a user gesture.
+// Unlock on the first pointer/key interaction anywhere; sounds that would
+// have played before that are dropped, never queued (see sound.ts).
+// click/touchend are required for iOS/Safari: WebKit does not count
+// pointerdown/touchstart as an audio user gesture, so without them the
+// context would stay suspended and the table would be silent on iPhone.
+root.addEventListener("pointerdown", () => tableSounds.unlock(), { passive: true });
+root.addEventListener("click", () => tableSounds.unlock(), { passive: true });
+root.addEventListener("touchend", () => tableSounds.unlock(), { passive: true });
+root.addEventListener("keydown", () => tableSounds.unlock());
 
 root.addEventListener("submit", (event) => {
   const form = (event.target as HTMLElement | null)?.closest<HTMLFormElement>("form[data-api-action]");
@@ -489,6 +507,18 @@ root.addEventListener("click", (event) => {
     state.inviteRoleNotice = "";
     clearInviteFromUrl();
     render();
+    return;
+  }
+
+  const soundToggle = target.closest<HTMLElement>("[data-toggle-sound]");
+  if (soundToggle) {
+    state.soundOn = !state.soundOn;
+    localStorage.setItem(SOUND_KEY, soundPrefValue(state.soundOn));
+    tableSounds.setEnabled(state.soundOn);
+    render();
+    if (state.soundOn) {
+      tableSounds.play({ kind: "preview" });
+    }
     return;
   }
 
@@ -1645,6 +1675,7 @@ function boolValue(source: unknown, key: string, fallback: boolean): boolean {
 
 function updateStateFromResult(result: ApiResult): void {
   const previousMatch = state.bundle?.match;
+  const previousLobbyOccupied = occupiedLobbySeats(state.bundle?.lobby?.slots);
   const seenSequences = new Set(state.events.map((event) => event.sequence));
   const freshEventKinds = (result.events || [])
     .filter((event) => !seenSequences.has(event.sequence))
@@ -1678,6 +1709,14 @@ function updateStateFromResult(result: ApiResult): void {
   }
 
   trackMatchChange(state.bundle?.match);
+  // Someone sat down at the table: a soft two-note hello in the lobby.
+  if (
+    previousLobbyOccupied > 0
+    && occupiedLobbySeats(state.bundle?.lobby?.slots) > previousLobbyOccupied
+    && !state.bundle?.match
+  ) {
+    tableSounds.play({ kind: "join" });
+  }
   updateVisualFx(previousMatch, state.bundle?.match, result.events || []);
 }
 
@@ -1706,6 +1745,10 @@ function mergeEvents(incoming: RuntimeEvent[]): void {
   state.events = [...state.events, ...fresh]
     .sort((a, b) => a.sequence - b.sequence)
     .slice(-EVENT_LIMIT);
+}
+
+function occupiedLobbySeats(slots: string[] | undefined): number {
+  return (slots || []).filter((slot) => slot.trim() !== "").length;
 }
 
 function matchSignature(match: MatchSnapshot | undefined): string {
@@ -2218,6 +2261,14 @@ const ICON_SPARKLES = `<svg class="ui-icon" viewBox="0 0 24 24" width="16" heigh
 const ICON_LINK = `<svg class="ui-icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`;
 const ICON_SWORDS = `<svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/><line x1="19" x2="21" y1="21" y2="19"/><polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5"/><line x1="5" x2="9" y1="14" y2="18"/><line x1="7" x2="4" y1="17" y2="20"/><line x1="3" x2="5" y1="19" y2="21"/></svg>`;
 
+const ICON_VOLUME_ON = `<svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9.4 9.4 0 0 1 0 13"/></svg>`;
+const ICON_VOLUME_OFF = `<svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/></svg>`;
+
+function renderSoundToggle(extraClass = ""): string {
+  const label = state.soundOn ? t("sound_on") : t("sound_off");
+  return `<button type="button" class="sound-toggle-btn${extraClass ? ` ${extraClass}` : ""}" data-toggle-sound="true" aria-pressed="${state.soundOn ? "true" : "false"}" aria-label="${escapeHtml(t("sound_toggle_label"))}: ${escapeHtml(label)}" title="${escapeHtml(label)}">${state.soundOn ? ICON_VOLUME_ON : ICON_VOLUME_OFF}<span class="sound-toggle-text">${escapeHtml(label)}</span></button>`;
+}
+
 function renderPlayingCardArt(rank: string, suit: string, extraClass: string): string {
   const isRed = suit === "♥" || suit === "♦";
   return `
@@ -2268,6 +2319,7 @@ function renderAppContent(): string {
               ${ICON_ARROW_UP_RIGHT}
             </button>
             <span class="nav-divider" aria-hidden="true"></span>
+            ${renderSoundToggle()}
             ${renderLocaleForm(locale, busy, "locale-select")}
           </nav>
         </header>`;
@@ -3260,6 +3312,7 @@ function renderGame(): string {
         </div>
 
         <div class="topbar-right">
+          ${renderSoundToggle("topbar-sound-btn")}
           <button type="button" class="ghost-button topbar-drawer-btn${state.drawerOpen ? " is-active" : ""}" data-toggle-drawer="true" aria-expanded="${state.drawerOpen ? "true" : "false"}" aria-controls="game-drawer">
             ${escapeHtml(t("game_drawer_toggle"))}${state.hasUnreadDrawer && !state.drawerOpen ? `<span class="drawer-unread-dot" aria-hidden="true"></span><span class="sr-only"> — ${escapeHtml(t("a11y_drawer_unread"))}</span>` : ""}
           </button>
@@ -4403,6 +4456,7 @@ function computeViewSignature(): string {
     state.hasUnreadDrawer ? 1 : 0,
     state.onlineTab,
     state.variant,
+    state.soundOn ? 1 : 0,
     state.tutorialOpen ? 1 : 0,
     state.tutorialLang,
     state.privacyOpen ? 1 : 0,
@@ -4500,6 +4554,7 @@ function updateVisualFx(
       1400,
     );
     triggerPulse(320);
+    tableSounds.play({ kind: "special", ferro: false }, 200);
   }
 
   const maoFerroKey = nextMatch.CurrentHand.IsMaoDeFerro ? handIdentity(nextMatch) : "";
@@ -4509,6 +4564,7 @@ function updateVisualFx(
     state.uiFx.callTransition = { id: fxSeq, kind: "mao_ferro", until: now + 380 };
     showAnnouncement(t("banner_mao_ferro_title"), t("banner_mao_ferro_sub", threshold, threshold), "mao-ferro", 1500);
     triggerShake(300);
+    tableSounds.play({ kind: "special", ferro: true }, 200);
   }
 
   if (nextMatch.PendingRaiseFor >= 0) {
@@ -4525,6 +4581,16 @@ function updateVisualFx(
       state.uiFx.stakeAnim = { id: fxSeq, kind: "raise", until: now + 380 };
       state.uiFx.callTransition = { id: fxSeq, kind: "truco", until: now + 380 };
       state.uiFx.lastRaiseSignal = signal;
+      const requesterTeam = nextMatch.CurrentHand.RaiseRequester >= 0
+        ? nextMatch.Players.find((player) => player.ID === nextMatch.CurrentHand.RaiseRequester)?.Team
+        : undefined;
+      tableSounds.play({
+        kind: "raise",
+        level: Math.max(1, stakeLadder(variant).indexOf(pendingTo)),
+        byUs: requesterTeam !== undefined
+          ? requesterTeam === localTeam(nextMatch)
+          : nextMatch.PendingRaiseFor !== localTeam(nextMatch),
+      });
     }
   }
 
@@ -4533,8 +4599,44 @@ function updateVisualFx(
     return;
   }
 
+  // Card slaps: every card that landed since the previous snapshot. On a
+  // trick resolution the final card only survives in LastTrickCards.
+  const trickResolvedForSound = nextMatch.LastTrickSeq > previousMatch.LastTrickSeq
+    && nextMatch.LastTrickCards.length > 0;
+  const landedCards = trickResolvedForSound && previousRound.length < nextMatch.NumPlayers
+    ? [nextMatch.LastTrickCards[nextMatch.LastTrickCards.length - 1]]
+    : handIdentity(previousMatch) === handIdentity(nextMatch) && nextRound.length > previousRound.length
+      ? nextRound.slice(previousRound.length)
+      : [];
+  landedCards.forEach((played, index) => {
+    const manilha = !played.FaceDown
+      && isManilhaCard(played.Card, variant, previousMatch.CurrentHand.Manilha);
+    tableSounds.play({
+      kind: "card",
+      own: played.PlayerID === nextMatch.CurrentPlayerIdx,
+      manilha,
+      zap: manilha && played.Card.Suit === "Paus",
+    }, index * 90);
+  });
+
+  // A fresh hand was dealt (not the first snapshot, not match end): the
+  // shuffle riffle lands after any hand-end sting from the same update.
+  const handScoredForSound = teamScore(nextMatch, localTeam(nextMatch)) > teamScore(previousMatch, localTeam(nextMatch))
+    || teamScore(nextMatch, localTeam(nextMatch) === 0 ? 1 : 0) > teamScore(previousMatch, localTeam(nextMatch) === 0 ? 1 : 0);
+  if (
+    handIdentity(previousMatch) !== handIdentity(nextMatch)
+    && !nextMatch.MatchFinished
+    && nextMatch.CurrentHand.Round === 1
+    && nextRound.length === 0
+  ) {
+    tableSounds.play({ kind: "deal" }, handScoredForSound ? 950 : 0);
+  }
+
   if (previousMatch.TurnPlayer !== nextMatch.CurrentPlayerIdx && nextMatch.TurnPlayer === nextMatch.CurrentPlayerIdx && !nextMatch.MatchFinished) {
     state.uiFx.turnHandoffUntil = now + 340;
+    if (nextMatch.PendingRaiseFor < 0) {
+      tableSounds.play({ kind: "turn" }, 240);
+    }
   }
 
   const localTeamId = localTeam(nextMatch);
@@ -4560,6 +4662,7 @@ function updateVisualFx(
       1250,
     );
     triggerPulse(320);
+    tableSounds.play({ kind: "accept", byUs: previousMatch.PendingRaiseFor === localTeamId });
   }
 
   if (trickResolved) {
@@ -4598,6 +4701,19 @@ function updateVisualFx(
         : t("trick_win", playerName(nextMatch, nextMatch.LastTrickWinner), nextMatch.LastTrickRound);
       showAnnouncement(trickTitle, "", nextMatch.LastTrickTie ? "tie" : "trick", 1200);
     }
+    if (handScored) {
+      tableSounds.play(
+        nextMatch.MatchFinished
+          ? { kind: "match", result: usDelta > 0 ? "us" : "them" }
+          : { kind: "hand", result: usDelta > 0 ? "us" : "them" },
+        320,
+      );
+    } else {
+      tableSounds.play({
+        kind: "trick",
+        result: nextMatch.LastTrickTie ? "tie" : nextMatch.LastTrickTeam === localTeamId ? "us" : "them",
+      }, 320);
+    }
     state.uiFx.prevTrickResults = [...nextMatch.CurrentHand.TrickResults];
     return;
   }
@@ -4612,6 +4728,16 @@ function updateVisualFx(
     const sub = foldedCall
       ? [t("banner_fold_sub", winnerDelta), newHandSub].filter(Boolean).join(" · ")
       : newHandSub;
+    if (foldedCall) {
+      // Somebody ran from the raise (or from mão de onze/dez).
+      tableSounds.play({ kind: "fold", byUs: themDelta > 0 });
+    }
+    tableSounds.play(
+      nextMatch.MatchFinished
+        ? { kind: "match", result: usDelta > 0 ? "us" : "them" }
+        : { kind: "hand", result: usDelta > 0 ? "us" : "them" },
+      foldedCall ? 300 : 0,
+    );
     if (usDelta > 0) {
       triggerScoreAnim("us", teamScore(previousMatch, localTeamId), teamScore(nextMatch, localTeamId), usDelta);
       showAnnouncement(t("banner_hand_us", usDelta), sub, "hand-us", 2200);
@@ -4623,6 +4749,7 @@ function updateVisualFx(
   } else if (!previousMatch.MatchFinished && nextMatch.MatchFinished) {
     triggerConfetti(2600, 2);
     triggerShake(300);
+    tableSounds.play({ kind: "match", result: nextMatch.WinnerTeam === localTeamId ? "us" : "them" });
   }
 
   state.uiFx.prevTrickResults = [...nextMatch.CurrentHand.TrickResults];
