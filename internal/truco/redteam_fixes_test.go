@@ -281,14 +281,14 @@ func TestJunkHandDoesNotPayToSeeIn2v2(t *testing.T) {
 }
 
 // Regressões dos casos de borda da regra oficial de empates na IA (Go e C++):
-// 1) 3ª vaza em 1 × 1 tendo feito a 1ª: empatar fecha a mão a nosso favor —
-//    a única carta que empata tem que ser jogada ABERTA (nunca virada).
-// 2) 2ª vaza após 1ª empatada, mesmo atrás no placar: empatar mantém a mão viva
-//    (3ª decide) em vez de entregar a mão na hora — joga a carta que empata ABERTA.
-// 3) 2ª vaza após perder a 1ª: empatar entrega a mão do mesmo jeito — descarta
-//    VIRADA quando não pode vencer, mesmo se a carta mais fraca empataria a mesa.
-// 4) 3ª vaza após duas empatadas: empatar cancela a mão (0 pts) em vez de dar
-//    os pontos ao adversário — joga a única carta que empata ABERTA.
+//  1. 3ª vaza em 1 × 1 tendo feito a 1ª: empatar fecha a mão a nosso favor —
+//     a única carta que empata tem que ser jogada ABERTA (nunca virada).
+//  2. 2ª vaza após 1ª empatada, mesmo atrás no placar: empatar mantém a mão viva
+//     (3ª decide) em vez de entregar a mão na hora — joga a carta que empata ABERTA.
+//  3. 2ª vaza após perder a 1ª: empatar entrega a mão do mesmo jeito — descarta
+//     VIRADA quando não pode vencer, mesmo se a carta mais fraca empataria a mesa.
+//  4. 3ª vaza após duas empatadas: empatar cancela a mão (0 pts) em vez de dar
+//     os pontos ao adversário — joga a única carta que empata ABERTA.
 func TestCPUTieRuleEdgeCasesGoAndCpp(t *testing.T) {
 	engines := map[string]func(*Game, int) CPUAction{
 		"go":  DecideCPUAction,
@@ -395,21 +395,138 @@ func TestSimTail1v1OfficialTieRules(t *testing.T) {
 	leadK := Card{Rank: RK, Suit: Hearts}
 	cpu := []Card{{Rank: RK, Suit: Spades}, {Rank: R4, Suit: Clubs}}
 	opp := []Card{{Rank: R3, Suit: Diamonds}}
-	if !simTail1v1(cpu, opp, &leadK, false, [2]int{1, 0}, 0, VariantPaulista, R7) {
+	if simTail1v1(cpu, opp, &leadK, 1, false, [2]int{1, 0}, 0, VariantPaulista, R7) != 1 {
 		t.Errorf("simTail1v1: 1ª nossa + 2ª empatada com K deveria fechar a mão a nosso favor na hora")
 	}
 	// Adversário fez a 1ª (madeFirst=1), CPU abre 2ª com K♠ (segurando Q♣),
 	// adversário tem K♥ e 4♦: adversário empata a 2ª com K♥ e leva a mão na hora!
 	cpu2 := []Card{{Rank: RK, Suit: Spades}, {Rank: RQ, Suit: Clubs}}
 	opp2 := []Card{{Rank: RK, Suit: Hearts}, {Rank: R4, Suit: Diamonds}}
-	if simTail1v1(cpu2, opp2, nil, true, [2]int{0, 1}, 1, VariantPaulista, R7) {
+	if simTail1v1(cpu2, opp2, nil, -1, true, [2]int{0, 1}, 1, VariantPaulista, R7) != 0 {
 		t.Errorf("simTail1v1: 1ª deles + 2ª empatada com K deveria fechar a mão a favor deles na hora")
 	}
 	// 1ª empatada (madeFirst=-1), CPU abre 2ª com 3♣ e vence K♥ (adversário ainda
 	// teria 2♦, mas a mão acaba na 2ª): CPU ganha na hora!
 	cpu3 := []Card{{Rank: R3, Suit: Clubs}, {Rank: R4, Suit: Spades}}
 	opp3 := []Card{{Rank: RK, Suit: Hearts}, {Rank: R2, Suit: Diamonds}}
-	if !simTail1v1(cpu3, opp3, nil, true, [2]int{0, 0}, -1, VariantPaulista, R7) {
+	if simTail1v1(cpu3, opp3, nil, -1, true, [2]int{0, 0}, -1, VariantPaulista, R7) != 1 {
 		t.Errorf("simTail1v1: 1ª empatada + 2ª nossa deveria fechar a mão a nosso favor na hora")
+	}
+}
+
+// Regressão (23/12/2026): a CPU corria de seis "independente da mão" quando
+// era ela quem tinha aberto a vaza atual. comeBackProb1v1 tratava qualquer
+// carta na mesa como abertura do adversário: com o zap na mesa e lixo na mão,
+// comparava o lixo com o próprio zap, estimava p(vencer)=0 e corria ~100%.
+// Na 3ª vaza era pior: sem cartas na mão, DecideCPUAction recusava direto.
+func TestCPUPaysSixAfterLeadingTrick(t *testing.T) {
+	zap := Card{Rank: R4, Suit: Clubs}
+	junk := Card{Rank: R5, Suit: Hearts}
+	mk := func(variant Variant, stake, round int, results []int, table []PlayedCard, hand []Card) *Game {
+		g, err := newSeededGameAtDealer([]string{"P0", "CPU"}, []bool{false, true}, variant, 3, 5, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.mu.Lock()
+		if variant.IsMineiro() {
+			g.hand.Manilha = ""
+			g.hand.Vira = Card{}
+		} else {
+			g.hand.Manilha = R4
+			g.hand.Vira = Card{Rank: R3, Suit: Clubs}
+		}
+		g.hand.Round = round
+		g.hand.Stake = stake
+		g.hand.PendingRaiseFor = 1
+		g.hand.TrucoByTeam = 0
+		g.hand.TrickResults = append([]int(nil), results...)
+		g.hand.RoundCards = append([]PlayedCard(nil), table...)
+		g.hand.Turn = 1
+		g.players[1].Hand = append([]Card(nil), hand...)
+		g.players[0].Hand = []Card{{Rank: R7, Suit: Spades}, {Rank: RK, Suit: Diamonds}}
+		log := []PlayedCard{
+			{PlayerID: 0, Card: Card{Rank: RJ, Suit: Hearts}},
+			{PlayerID: 1, Card: Card{Rank: RQ, Suit: Hearts}},
+		}
+		if round == 3 {
+			log = append(log,
+				PlayedCard{PlayerID: 0, Card: Card{Rank: RK, Suit: Hearts}},
+				PlayedCard{PlayerID: 1, Card: Card{Rank: RQ, Suit: Spades}})
+		}
+		g.handPlayLog = append(log, table...)
+		g.minds = map[int]*cpuMind{1: {aggression: 0.5, bluff: 0.45, nerve: 0.55, trust: 0.55}}
+		g.mu.Unlock()
+		return g
+	}
+	comeBack := func(g *Game, variant Variant) float64 {
+		snap := g.Snapshot(1)
+		cards := g.HandCards(1)
+		strong, medium := countStrongCards(cards, variant, g.hand.Manilha)
+		q := evaluateHand(cards, variant, g.hand.Manilha)
+		ctx := buildTrickContext(snap, g, 1, 1)
+		dc := g.decisionContextFor(1, snap, cards, ctx, strong, medium, q)
+		return dc.comeBackProb1v1()
+	}
+	payRate := func(g *Game) float64 {
+		prev := cpuRand
+		cpuRand = rand.New(rand.NewSource(42))
+		defer func() { cpuRand = prev }()
+		pay := 0
+		const tries = 500
+		for i := 0; i < tries; i++ {
+			if k := DecideCPUAction(g, 1).Kind; k == "accept" || k == "raise" {
+				pay++
+			}
+		}
+		return float64(pay) / tries
+	}
+
+	for _, v := range []struct {
+		name  string
+		v     Variant
+		stake int
+	}{{"paulista", VariantPaulista, 3}, {"mineiro", VariantMineiro, 4}} {
+		// Ela fez a 1ª, abriu a 2ª com o zap (resto lixo) e o adversário subiu
+		// pra seis: a mão está ganha, tem que pagar.
+		g := mk(v.v, v.stake, 2, []int{1}, []PlayedCard{{PlayerID: 1, Card: zap}}, []Card{junk})
+		if p := comeBack(g, v.v); p < 0.99 {
+			t.Errorf("[%s] zap na mesa na 2ª (fez a 1ª): p(vencer) deveria ser ~1, ficou %.3f", v.name, p)
+		}
+		if r := payRate(g); r < 0.9 {
+			t.Errorf("[%s] zap na mesa na 2ª: deveria pagar os seis, pagou %.0f%%", v.name, 100*r)
+		}
+		// 3ª vaza 1x1, ela abriu com o zap e não tem mais cartas: idem.
+		g = mk(v.v, v.stake, 3, []int{1, 0}, []PlayedCard{{PlayerID: 1, Card: zap}}, nil)
+		if p := comeBack(g, v.v); p < 0.99 {
+			t.Errorf("[%s] zap na mesa na 3ª: p(vencer) deveria ser ~1, ficou %.3f", v.name, p)
+		}
+		if r := payRate(g); r < 0.9 {
+			t.Errorf("[%s] zap na mesa na 3ª sem cartas: deveria pagar os seis, pagou %.0f%%", v.name, 100*r)
+		}
+		// Monotonicidade: quanto mais forte a carta que ela abriu, maior a
+		// chance estimada (antes, qualquer abertura dela valia ~0).
+		leads := []Card{zap, {Rank: R3, Suit: Hearts}, {Rank: RA, Suit: Hearts}, junk}
+		prevP := 2.0
+		for _, lead := range leads {
+			rest := junk
+			if lead == junk {
+				rest = Card{Rank: R6, Suit: Spades}
+			}
+			g = mk(v.v, v.stake, 2, []int{1}, []PlayedCard{{PlayerID: 1, Card: lead}}, []Card{rest})
+			p := comeBack(g, v.v)
+			if p > prevP {
+				t.Errorf("[%s] p(vencer) deveria cair com abertura mais fraca: %v deu %.3f após %.3f", v.name, lead, p, prevP)
+			}
+			prevP = p
+		}
+		// Adversário abriu a 2ª com 3 e ela tem A+lixo tendo feito a 1ª: ele
+		// só tem UMA carta na mão — enumerar pares (a melhor de duas pra ele)
+		// derrubava p(vencer) de ~0,71 para ~0,49 no paulista.
+		g = mk(v.v, v.stake, 2, []int{1},
+			[]PlayedCard{{PlayerID: 0, Card: Card{Rank: R3, Suit: Spades}}},
+			[]Card{{Rank: RA, Suit: Hearts}, junk})
+		if p := comeBack(g, v.v); p < 0.6 {
+			t.Errorf("[%s] opp abriu 3 na 2ª, A+lixo e fez a 1ª: p(vencer) deveria ser >= 0,6, ficou %.3f", v.name, p)
+		}
 	}
 }
