@@ -341,7 +341,12 @@ const tableSounds = new TableSounds(state.soundOn);
 // Autoplay policy: the AudioContext may only start from a user gesture.
 // Unlock on the first pointer/key interaction anywhere; sounds that would
 // have played before that are dropped, never queued (see sound.ts).
+// click/touchend are required for iOS/Safari: WebKit does not count
+// pointerdown/touchstart as an audio user gesture, so without them the
+// context would stay suspended and the table would be silent on iPhone.
 root.addEventListener("pointerdown", () => tableSounds.unlock(), { passive: true });
+root.addEventListener("click", () => tableSounds.unlock(), { passive: true });
+root.addEventListener("touchend", () => tableSounds.unlock(), { passive: true });
 root.addEventListener("keydown", () => tableSounds.unlock());
 
 root.addEventListener("submit", (event) => {
