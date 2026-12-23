@@ -1669,6 +1669,57 @@ button:disabled {
   gap: 0.45rem;
 }
 
+.sound-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.5rem 0.8rem;
+  border-radius: 8px;
+  border: 1px solid var(--ed-border, rgba(255, 255, 255, 0.14));
+  background: var(--ed-card, rgba(255, 255, 255, 0.04));
+  color: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.sound-toggle-btn:hover {
+  border-color: var(--ed-primary, rgba(235, 206, 152, 0.4));
+}
+
+.sound-toggle-btn:focus-visible {
+  outline: 2px solid var(--ed-primary, #f3c86a);
+  outline-offset: 2px;
+}
+
+.sound-toggle-btn[aria-pressed="false"] {
+  opacity: 0.72;
+}
+
+/* In the game topbar the toggle sits on the dark score card. */
+.topbar-sound-btn {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink-muted);
+  padding: 0.4rem 0.78rem;
+  font-size: 0.8rem;
+}
+
+.topbar-sound-btn:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(235, 206, 152, 0.32);
+}
+
+@media (max-width: 720px) {
+  .topbar-sound-btn .sound-toggle-text {
+    display: none;
+  }
+}
+
 .topbar-drawer-btn,
 .topbar-leave-btn {
   min-height: 44px;

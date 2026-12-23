@@ -55,7 +55,7 @@ function privacyPt(): string {
   ${section("navegador", "3 · O que fica no seu navegador", `
     <p>O site <strong>não usa cookies</strong> nem ferramentas de analytics. Ele guarda
     apenas preferências no armazenamento local do seu navegador (localStorage):
-    idioma, variante preferida (Paulista/Mineiro), seu apelido e, se você configurar,
+    idioma, variante preferida (Paulista/Mineiro), som ligado/desligado, seu apelido e, se você configurar,
     o endereço de um relay. O código da sessão atual fica no sessionStorage e some
     quando a aba fecha. Você pode apagar tudo isso limpando os dados do site no
     navegador — o jogo continua funcionando, só esquece as preferências.</p>
@@ -163,7 +163,7 @@ function privacyEn(): string {
   ${section("browser", "3 · What stays in your browser", `
     <p>The site uses <strong>no cookies</strong> and no analytics tools. It only stores
     preferences in your browser's local storage (localStorage): language, preferred
-    variant (Paulista/Mineiro), your nickname and, if you set one, a relay address.
+    variant (Paulista/Mineiro), sound on/off, your nickname and, if you set one, a relay address.
     The current session code lives in sessionStorage and disappears when the tab
     closes. You can erase all of it by clearing the site's data in your browser —
     the game keeps working, it just forgets your preferences.</p>
