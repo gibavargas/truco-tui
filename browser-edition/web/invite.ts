@@ -144,3 +144,26 @@ export function resolveInviteRoleConflict(
   }
   return "";
 }
+
+export type JoinErrorKind = "" | "session_full" | "session_expired" | "invalid_invite";
+
+/**
+ * Maps raw join failures (relay codes wrapped by the Go client, e.g.
+ * "relay http status 429 (session_full)") to a guest-friendly category.
+ * Returns "" for anything unrecognized so callers keep the original message.
+ */
+export function classifyJoinError(raw: string): JoinErrorKind {
+  const msg = (raw || "").toLowerCase();
+  if (msg.includes("session_full")) return "session_full";
+  if (msg.includes("session_expired")) return "session_expired";
+  if (
+    msg.includes("auth_failed") ||
+    msg.includes("invalid_invite") ||
+    msg.includes("invalid invite") ||
+    msg.includes("invalid ticket") ||
+    msg.includes("ticket_invalid")
+  ) {
+    return "invalid_invite";
+  }
+  return "";
+}

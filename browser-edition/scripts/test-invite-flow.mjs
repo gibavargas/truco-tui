@@ -115,4 +115,13 @@ assert.deepEqual(inv.parseInviteMeta("?convite=KEY123&jogadores=4", "#anfitriao=
   numPlayers: 2,
 });
 
+// --- classifyJoinError -------------------------------------------------------
+assert.equal(inv.classifyJoinError("relay http status 429 (session_full)"), "session_full");
+assert.equal(inv.classifyJoinError("relay http status 410 (session_expired)"), "session_expired");
+assert.equal(inv.classifyJoinError("session_expired"), "session_expired");
+assert.equal(inv.classifyJoinError("relay http status 401 (auth_failed)"), "invalid_invite");
+assert.equal(inv.classifyJoinError("invalid invite code"), "invalid_invite");
+assert.equal(inv.classifyJoinError("network unreachable"), "");
+assert.equal(inv.classifyJoinError(""), "");
+
 console.log("invite flow tests passed");

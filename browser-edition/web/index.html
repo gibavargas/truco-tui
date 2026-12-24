@@ -19,6 +19,11 @@
     <meta property="og:url" content="https://truco.jvguidi.com.br/">
     <meta property="og:locale" content="pt_BR">
     <meta property="og:site_name" content="Truco Paulista e Mineiro">
+    <meta property="og:image" content="https://truco.jvguidi.com.br/og-image.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Mesa de truco com cartas — Truco Paulista e Mineiro, bora jogar uma?">
+    <meta name="twitter:image" content="https://truco.jvguidi.com.br/og-image.png">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Truco Paulista e Mineiro — Bora jogar uma?">
     <meta name="twitter:description" content="Truco Paulista ou Mineiro no navegador. Grátis, sem cadastro, direto no link.">
@@ -98,6 +103,19 @@
         var text = en
           ? { stage: "Downloading the game…", of: "of", downloaded: "downloaded", slow: "This is taking a while — check your connection.", failed: "Could not download the game. Check your connection.", retry: "Try again" }
           : { stage: "Baixando o jogo…", of: "de", downloaded: "baixados", slow: "Está demorando — confira sua conexão.", failed: "Não consegui baixar o jogo. Confira sua conexão.", retry: "Tentar de novo" };
+        // Invite link (?convite=...#anfitriao=Nome): greet the guest by the
+        // host's name while the bundle downloads, so a slow connection still
+        // confirms they landed in the right place.
+        try {
+          var inviteParams = new URLSearchParams(window.location.search);
+          var fragParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+          var hostName = (fragParams.get("anfitriao") || inviteParams.get("anfitriao") || "").replace(/\s+/g, " ").trim().slice(0, 24);
+          if (inviteParams.get("convite")) {
+            text.stage = hostName
+              ? (en ? "Joining " + hostName + "'s table…" : "Entrando na mesa do " + hostName + "…")
+              : (en ? "Joining the table…" : "Entrando na mesa…");
+          }
+        } catch (e) { /* keep generic stage text */ }
         var stageEl = document.getElementById("boot-stage");
         var fillEl = document.getElementById("boot-fill");
         var detailEl = document.getElementById("boot-detail");
