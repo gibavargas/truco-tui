@@ -188,7 +188,10 @@
       html[data-net-tier="very-slow"] .boot-fill{transition:none}
       .boot-shell{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:1.25rem;box-sizing:border-box}
       .boot-card{width:min(28rem,100%);background:#fcfaf5;border:1px solid #d5cdbe;border-radius:16px;padding:1.75rem;box-sizing:border-box;box-shadow:0 12px 30px rgba(24,47,38,.08)}
-      .boot-title{font-family:"DM Serif Display",Georgia,serif;font-size:2rem;font-weight:400;margin:0 0 .35rem;color:#182f26}
+      .boot-title-row{display:flex;align-items:center;justify-content:space-between;gap:.65rem;margin:0 0 .35rem}
+      .boot-title{font-family:"DM Serif Display",Georgia,serif;font-size:2rem;font-weight:400;margin:0;color:#182f26}
+      .boot-net-pill{display:inline-flex;align-items:center;gap:.32rem;padding:.2rem .55rem;border-radius:999px;background:#f4ead6;color:#74510f;border:1px solid #d9c394;font-size:.76rem;font-weight:700;letter-spacing:.01em;white-space:nowrap}
+      .boot-net-pill[hidden]{display:none}
       .boot-stage{color:#455950;font-size:1rem;margin:0 0 1.1rem}
       .boot-track{height:.75rem;border-radius:999px;background:#e8e2d5;overflow:hidden}
       .boot-fill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#1a5440,#2d7a5e);transition:width .35s ease}
@@ -220,7 +223,10 @@
            (PerformanceResourceTiming), never on a timer. -->
       <main class="boot-shell" id="boot-skeleton">
         <section class="boot-card" aria-label="Truco">
-          <h1 class="boot-title"><span aria-hidden="true">♣</span> truco<span aria-hidden="true" style="color:#c69a43">.</span></h1>
+          <div class="boot-title-row">
+            <h1 class="boot-title"><span aria-hidden="true">♣</span> truco<span aria-hidden="true" style="color:#c69a43">.</span></h1>
+            <span class="boot-net-pill" id="boot-net-pill" role="status" hidden></span>
+          </div>
           <p class="boot-stage" id="boot-stage" aria-live="polite">Baixando o jogo…</p>
           <div class="boot-track">
             <div class="boot-fill" id="boot-fill" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Baixando o jogo…"></div>
@@ -375,8 +381,8 @@
         document.documentElement.lang = en ? "en" : "pt-BR";
         var initialNetTier = document.documentElement.dataset.netTier || "fast";
         var text = en
-          ? { stage: "Downloading the game…", of: "of", downloaded: "downloaded", slow: "This is taking a while — check your connection.", failed: "Could not download the game. Check your connection.", retry: "Try again" }
-          : { stage: "Baixando o jogo…", of: "de", downloaded: "baixados", slow: "Está demorando — confira sua conexão.", failed: "Não consegui baixar o jogo. Confira sua conexão.", retry: "Tentar de novo" };
+          ? { stage: "Downloading the game…", of: "of", downloaded: "downloaded", slow: "This is taking a while — check your connection.", failed: "Could not download the game. Check your connection.", retry: "Try again", mode2g: "2G mode", mode2gTitle: "2G mode active: slow connection detected, the game adapted automatically." }
+          : { stage: "Baixando o jogo…", of: "de", downloaded: "baixados", slow: "Está demorando — confira sua conexão.", failed: "Não consegui baixar o jogo. Confira sua conexão.", retry: "Tentar de novo", mode2g: "Modo 2G", mode2gTitle: "Modo 2G ativo: conexão lenta detectada, o jogo se adaptou automaticamente." };
         // Invite link (?convite=...#anfitriao=Nome): greet the guest by the
         // host's name while the bundle downloads, so a slow connection still
         // confirms they landed in the right place.
@@ -395,7 +401,14 @@
         var detailEl = document.getElementById("boot-detail");
         var percentEl = document.getElementById("boot-percent");
         var actionEl = document.getElementById("boot-action");
+        var netPillEl = document.getElementById("boot-net-pill");
         if (!stageEl || !fillEl) return;
+        if (netPillEl && initialNetTier === "very-slow") {
+          netPillEl.textContent = text.mode2g;
+          netPillEl.title = text.mode2gTitle;
+          netPillEl.setAttribute("aria-label", text.mode2gTitle);
+          netPillEl.hidden = false;
+        }
         stageEl.textContent = text.stage;
         fillEl.setAttribute("aria-label", text.stage);
 

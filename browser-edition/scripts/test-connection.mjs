@@ -173,4 +173,51 @@ const conn = await import(pathToFileURL(outfile).href);
   assert.equal(conn.shouldFallbackSoloToWasm({ httpStatus: 422, errorCode: "start_game_failed" }), false);
 }
 
+// 9. Lightweight 2G badge & recovery-to-standard notice UX state machine.
+{
+  const ux = conn.createNetModeUXState("fast");
+  assert.equal(ux.show2GBadge, false);
+  assert.equal(conn.activeNetModeNotice(ux, 1000), "none");
+
+  // Brief dip into "slow" (3G) and back to "fast" never flashes 2G badge or restored toast.
+  assert.deepEqual(conn.syncNetModeUX(ux, "slow", 1000), { changed: false, entered2G: false, restoredStandard: false });
+  assert.deepEqual(conn.syncNetModeUX(ux, "fast", 2000), { changed: false, entered2G: false, restoredStandard: false });
+  assert.equal(conn.activeNetModeNotice(ux, 2000), "none");
+
+  // Entering very-slow activates the persistent "Modo 2G" badge.
+  const enter = conn.syncNetModeUX(ux, "very-slow", 3000);
+  assert.equal(enter.changed, true);
+  assert.equal(enter.entered2G, true);
+  assert.equal(enter.restoredStandard, false);
+  assert.equal(ux.show2GBadge, true);
+
+  // Stepping up very-slow -> slow hides the 2G badge but remembers 2G was active.
+  const mid = conn.syncNetModeUX(ux, "slow", 4000);
+  assert.equal(mid.changed, true);
+  assert.equal(mid.restoredStandard, false);
+  assert.equal(ux.show2GBadge, false);
+  assert.equal(conn.activeNetModeNotice(ux, 4000), "none");
+
+  // Reaching fast (standard mode) emits the brief recovery notice.
+  const restored = conn.syncNetModeUX(ux, "fast", 5000);
+  assert.equal(restored.changed, true);
+  assert.equal(restored.restoredStandard, true);
+  assert.equal(conn.activeNetModeNotice(ux, 5000), "restored_standard");
+  assert.equal(conn.activeNetModeNotice(ux, 5000 + conn.NET_MODE_RESTORED_NOTICE_MS - 1), "restored_standard");
+
+  // Notice expires cleanly after NET_MODE_RESTORED_NOTICE_MS.
+  assert.equal(conn.activeNetModeNotice(ux, 5000 + conn.NET_MODE_RESTORED_NOTICE_MS), "none");
+  assert.equal(conn.expireNetModeNotice(ux, 5000 + conn.NET_MODE_RESTORED_NOTICE_MS), true);
+  assert.equal(conn.expireNetModeNotice(ux, 5000 + conn.NET_MODE_RESTORED_NOTICE_MS + 100), false);
+
+  // If connection degrades back to 2G while notice is active, notice clears immediately.
+  conn.syncNetModeUX(ux, "very-slow", 12_000);
+  conn.syncNetModeUX(ux, "fast", 13_000);
+  assert.equal(conn.activeNetModeNotice(ux, 13_500), "restored_standard");
+  const backTo2G = conn.syncNetModeUX(ux, "very-slow", 14_000);
+  assert.equal(backTo2G.entered2G, true);
+  assert.equal(ux.show2GBadge, true);
+  assert.equal(conn.activeNetModeNotice(ux, 14_000), "none");
+}
+
 console.log("connection tests passed");

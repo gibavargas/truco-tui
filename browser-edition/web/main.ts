@@ -10,9 +10,13 @@ import {
   type BootStageId,
 } from "./boot-progress";
 import {
+  activeNetModeNotice,
   applyPassiveHint,
   bootTimeoutForTier,
   createConnectionMonitor,
+  createNetModeUXState,
+  expireNetModeNotice,
+  NET_MODE_RESTORED_NOTICE_MS,
   PING_TIMEOUT_MS,
   pollDelaysForTier,
   pollRetryBackoffMs,
@@ -25,7 +29,9 @@ import {
   shouldAvoidWasmSolo,
   shouldDegradeVisuals,
   shouldFallbackSoloToWasm,
+  syncNetModeUX,
   type ConnectionMonitor,
+  type NetModeUXState,
 } from "./connection";
 import { renderTutorial } from "./tutorial";
 import { parseSoundPref, soundPrefValue, TableSounds } from "./sound";
@@ -270,6 +276,8 @@ function prefersReducedMotion(): boolean {
 const connectionMonitor: ConnectionMonitor = createConnectionMonitor(
   readNavigatorConnectionHint(navigator as Parameters<typeof readNavigatorConnectionHint>[0]),
 );
+const netModeUX: NetModeUXState = createNetModeUXState(connectionMonitor.tier);
+let netNoticeTimer = 0;
 let lastPingProbeAt = 0;
 let pingProbeInFlight = false;
 let connectionListenersAttached = false;
@@ -281,6 +289,25 @@ function applyConnectionTierToDocument(): void {
     delete document.documentElement.dataset.netTier;
   } else {
     document.documentElement.dataset.netTier = tier;
+  }
+
+  const transition = syncNetModeUX(netModeUX, tier, Date.now());
+  if (transition.entered2G) {
+    window.clearTimeout(netNoticeTimer);
+    netNoticeTimer = 0;
+    announceSR(t("net_mode_2g_title"));
+  } else if (transition.restoredStandard) {
+    announceSR(t("net_mode_restored_notice"));
+    window.clearTimeout(netNoticeTimer);
+    netNoticeTimer = window.setTimeout(() => {
+      netNoticeTimer = 0;
+      if (expireNetModeNotice(netModeUX, Date.now())) {
+        render();
+      }
+    }, NET_MODE_RESTORED_NOTICE_MS + 50);
+  }
+  if (transition.changed && state.lastRenderedView !== "") {
+    render();
   }
 }
 
@@ -2552,6 +2579,22 @@ function renderSiteBrand(href = "#jogar"): string {
     </a>`;
 }
 
+function renderNetModePill(surface: "light" | "game" = "light"): string {
+  if (!netModeUX.show2GBadge) {
+    return "";
+  }
+  const label = t("net_mode_2g_badge");
+  const title = t("net_mode_2g_title");
+  return `<span class="net-mode-pill net-mode-pill-${surface}" role="status" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}"><span class="net-mode-dot" aria-hidden="true"></span><span>${escapeHtml(label)}</span></span>`;
+}
+
+function renderNetModeNotice(): string {
+  if (activeNetModeNotice(netModeUX, Date.now()) !== "restored_standard") {
+    return "";
+  }
+  return `<div class="net-mode-toast" role="status" aria-live="polite"><span class="net-mode-toast-dot" aria-hidden="true"></span><span>${escapeHtml(t("net_mode_restored_notice"))}</span></div>`;
+}
+
 function renderLocaleForm(locale: LocaleCode, busy: boolean, selectId = "locale-select"): string {
   return `
     <form class="locale-card locale-pill" data-api-action="setLocale" data-form-id="setLocale">
@@ -2575,7 +2618,10 @@ function renderAppContent(): string {
     : "";
   const chrome = view === "game" || view === "tutorial" || view === "privacy" || view === "invite" ? "" : `
         <header class="site-header hero-card">
-          ${renderSiteBrand(view === "setup" ? "#jogar" : "#")}
+          <div class="site-brand-group">
+            ${renderSiteBrand(view === "setup" ? "#jogar" : "#")}
+            ${renderNetModePill("light")}
+          </div>
           <nav class="site-nav" aria-label="${escapeHtml(t("setup_title"))}">
             <button type="button" class="nav-rules-btn" data-open-tutorial="true">
               ${ICON_BOOK}
@@ -2587,6 +2633,11 @@ function renderAppContent(): string {
             ${renderLocaleForm(locale, busy, "locale-select")}
           </nav>
         </header>`;
+
+  const overlay2GStrip = (view === "tutorial" || view === "privacy") && netModeUX.show2GBadge
+    ? `<div class="net-mode-overlay-strip">${renderNetModePill("light")}</div>`
+    : "";
+  const netNotice = renderNetModeNotice();
 
   const footer = view === "game" || view === "privacy" ? "" : `
       <footer class="app-footer">
@@ -2601,8 +2652,10 @@ function renderAppContent(): string {
   return `
     <div class="app-shell app-shell-${view === "starting" ? "lobby" : view}">
       <a class="skip-link" href="#main-content">${escapeHtml(t("a11y_skip_to_content"))}</a>
+      ${netNotice}
       ${chrome}
       <main id="main-content" class="app-main" tabindex="-1">
+        ${overlay2GStrip}
         ${banner}
         ${renderView()}
       </main>
@@ -2643,7 +2696,10 @@ function renderBootProgress(): string {
   return `<section class="surface-card loading-card boot-card" aria-label="${escapeHtml(t("boot_title"))}">
     <div class="boot-head">
       <h1 class="boot-headline" aria-live="polite">${escapeHtml(headline)}</h1>
-      <span class="boot-percent">${percent}%</span>
+      <div class="boot-head-meta">
+        ${renderNetModePill("light")}
+        <span class="boot-percent">${percent}%</span>
+      </div>
     </div>
     <div class="boot-track">
       <div class="boot-fill${failed ? " boot-fill-failed" : ""}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-label="${escapeHtml(headline)}" style="width: ${percent}%"></div>
@@ -2791,7 +2847,10 @@ function renderInviteGate(): string {
   return `
     <section class="invite-gate-shell" aria-label="${escapeHtml(t("invite_gate_title"))}">
       <div class="invite-gate-topbar">
-        ${renderSiteBrand("#")}
+        <div class="site-brand-group">
+          ${renderSiteBrand("#")}
+          ${renderNetModePill("light")}
+        </div>
         ${renderLocaleForm(state.locale, busy, "invite-locale-select")}
       </div>
 
@@ -3532,6 +3591,7 @@ function renderGame(): string {
         <div class="topbar-left">
           <div class="topbar-brand">
             <span class="topbar-mode-pill">${escapeHtml(tableTitle)} · ${escapeHtml(t(`variant_${variant}_short`))}</span>
+            ${renderNetModePill("game")}
             ${state.agentMode ? `<span class="topbar-agent-pill"><span aria-hidden="true">🤖 </span>${escapeHtml(t("agent_mode_badge"))}</span>` : ""}
             ${isMineiro(variant) ? `
               <div class="topbar-trump-pill" title="${escapeHtml(t("game_no_vira"))}">
@@ -4749,6 +4809,8 @@ function computeViewSignature(): string {
     state.queueCounts
       ? `${state.queueCounts.paulista["2"]},${state.queueCounts.paulista["4"]}|${state.queueCounts.mineiro["2"]},${state.queueCounts.mineiro["4"]}`
       : "",
+    netModeUX.show2GBadge ? 1 : 0,
+    activeNetModeNotice(netModeUX, now) !== "none" ? netModeUX.noticeSeq : 0,
   ].join("##");
 }
 

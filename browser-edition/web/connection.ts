@@ -64,6 +64,18 @@ export const SETUP_REPROBE_MS = 45_000;
 export const PING_TIMEOUT_MS = 10_000;
 /** Max retry backoff while waiting in the public queue (well below the 30s server queueHeartbeatTTL). */
 export const QUEUE_HEARTBEAT_BACKOFF_CAP_MS = 6_000;
+/** Duration of the ephemeral toast shown when connection improves from 2G back to standard mode. */
+export const NET_MODE_RESTORED_NOTICE_MS = 5_000;
+
+export type NetModeNoticeKind = "none" | "restored_standard";
+
+export interface NetModeUXState {
+  show2GBadge: boolean;
+  entered2GMode: boolean;
+  noticeKind: NetModeNoticeKind;
+  noticeUntil: number;
+  noticeSeq: number;
+}
 
 const EWMA_ALPHA = 0.35;
 
@@ -397,4 +409,66 @@ export function readNavigatorConnectionHint(nav?: NavigatorLike | null): Connect
     rtt: typeof conn.rtt === "number" ? conn.rtt : undefined,
     downlink: typeof conn.downlink === "number" ? conn.downlink : undefined,
   };
+}
+
+export function is2GMode(tier: ConnectionTier): boolean {
+  return tier === "very-slow";
+}
+
+export function createNetModeUXState(initialTier: ConnectionTier): NetModeUXState {
+  const active2G = is2GMode(initialTier);
+  return {
+    show2GBadge: active2G,
+    entered2GMode: active2G,
+    noticeKind: "none",
+    noticeUntil: 0,
+    noticeSeq: 0,
+  };
+}
+
+/**
+ * Updates lightweight UI/UX indicators for 2G mode and recovery to standard
+ * mode. Never exposes user controls: purely observational status.
+ */
+export function syncNetModeUX(
+  ux: NetModeUXState,
+  tier: ConnectionTier,
+  nowMs: number,
+): { changed: boolean; entered2G: boolean; restoredStandard: boolean } {
+  if (is2GMode(tier)) {
+    const was2G = ux.show2GBadge;
+    const hadNotice = ux.noticeKind !== "none";
+    ux.show2GBadge = true;
+    ux.entered2GMode = true;
+    ux.noticeKind = "none";
+    ux.noticeUntil = 0;
+    return { changed: !was2G || hadNotice, entered2G: !was2G, restoredStandard: false };
+  }
+
+  const was2G = ux.show2GBadge;
+  ux.show2GBadge = false;
+  if (tier === "fast" && ux.entered2GMode) {
+    ux.entered2GMode = false;
+    ux.noticeKind = "restored_standard";
+    ux.noticeUntil = nowMs + NET_MODE_RESTORED_NOTICE_MS;
+    ux.noticeSeq += 1;
+    return { changed: true, entered2G: false, restoredStandard: true };
+  }
+  return { changed: was2G, entered2G: false, restoredStandard: false };
+}
+
+export function activeNetModeNotice(ux: NetModeUXState, nowMs: number): NetModeNoticeKind {
+  if (ux.noticeKind !== "none" && ux.noticeUntil > nowMs) {
+    return ux.noticeKind;
+  }
+  return "none";
+}
+
+export function expireNetModeNotice(ux: NetModeUXState, nowMs: number): boolean {
+  if (ux.noticeKind !== "none" && ux.noticeUntil <= nowMs) {
+    ux.noticeKind = "none";
+    ux.noticeUntil = 0;
+    return true;
+  }
+  return false;
 }

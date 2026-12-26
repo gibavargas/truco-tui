@@ -84,7 +84,7 @@ O detector (`browser-edition/web/connection.ts`) combina três sinais complement
 **Reavaliação contínua sem interromper a partida:**
 - **Rebaixamento rápido:** 1 amostra em faixa `very-slow` (ou 2 amostras em `slow`) rebaixa imediatamente para proteger a experiência.
 - **Promoção conservadora:** exige **3 amostras consecutivas** numa faixa superior para subir (`very-slow → slow → fast`), evitando oscilação (*flapping*) em redes móveis instáveis.
-- Transições de faixa **nunca recarregam a página nem encerram a partida**: apenas ajustam `document.documentElement.dataset.netTier`, os intervalos do loop de polling e a decisão de WASM em **próximas** partidas solo.
+- Transições de faixa **nunca recarregam a página nem encerram a partida**: apenas ajustam `document.documentElement.dataset.netTier`, os intervalos do loop de polling, a decisão de WASM em **próximas** partidas solo e um indicador discreto somente-leitura (`Modo 2G`) nas superfícies de UI (substituído por um aviso breve de 5 s quando a conexão melhora de volta ao modo padrão, sem nenhum botão ou escolha).
 
 ---
 
