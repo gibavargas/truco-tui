@@ -1,4 +1,5 @@
 import { translate } from "./i18n";
+import { renderEndOfMatchOverlay } from "./end-overlay";
 import {
   bootPercent,
   createBootProgress,
@@ -3939,42 +3940,17 @@ function renderTurnControls(canRaise: boolean, matchFinished: boolean, currentSt
 }
 
 function renderOverlay(match: MatchSnapshot, localTeamId: number): string {
-  const youWon = match.WinnerTeam === localTeamId;
-  const usScore = teamScore(match, localTeamId);
-  const themScore = teamScore(match, localTeamId === 0 ? 1 : 0);
-  return `
-    <div class="overlay-layer overlay-layer-end">
-      <div class="overlay-card overlay-card-${youWon ? "win" : "loss"}" role="dialog" aria-modal="true" aria-labelledby="match-result-title">
-        <p class="eyebrow">${escapeHtml(t("status_match_end"))}</p>
-        <h2 id="match-result-title">${escapeHtml(youWon ? t("overlay_win") : t("overlay_loss"))}</h2>
-        <p class="overlay-subtitle">${escapeHtml(youWon ? t("overlay_win_sub") : t("overlay_loss_sub"))}</p>
-        <div class="overlay-final-score">
-          <div class="overlay-score-block overlay-score-us">
-            <span>${escapeHtml(t("team_us"))}</span>
-            <strong>${usScore}</strong>
-          </div>
-          <span class="overlay-score-divider" aria-hidden="true">×</span>
-          <div class="overlay-score-block">
-            <span>${escapeHtml(t("team_them"))}</span>
-            <strong>${themScore}</strong>
-          </div>
-        </div>
-        <div class="overlay-actions">
-          ${!isOnlineMode() ? `
-            <form data-api-action="startGame" data-form-id="rematchGame">
-              <input type="hidden" name="name" value="${escapeHtml(state.playerName || t("name_placeholder"))}">
-              <input type="hidden" name="numPlayers" value="${match.NumPlayers}">
-              <input type="hidden" name="variant" value="${matchVariant(match)}">
-              <button class="primary-button" type="submit"${busyAttr("rematchGame")}>${buttonLabel("rematchGame", t("game_new_match_btn"))}</button>
-            </form>
-          ` : ""}
-          <form data-api-action="reset" data-form-id="reset">
-            <button class="${isOnlineMode() ? "primary-button" : "ghost-button"}" type="submit"${busyAttr("reset")}>${buttonLabel("reset", t("game_play_again"))}</button>
-          </form>
-        </div>
-      </div>
-    </div>
-  `;
+  return renderEndOfMatchOverlay({
+    locale: state.locale,
+    youWon: match.WinnerTeam === localTeamId,
+    usScore: teamScore(match, localTeamId),
+    themScore: teamScore(match, localTeamId === 0 ? 1 : 0),
+    online: isOnlineMode(),
+    playerName: state.playerName,
+    numPlayers: match.NumPlayers,
+    variant: matchVariant(match),
+    busyForm: state.busyForm,
+  });
 }
 
 function renderFxLayers(): string {
@@ -5624,6 +5600,7 @@ function installAgentWindowBridge(): void {
     refuse: () => runAgentAction("refuse"),
     sendChat: (message: string) => runAgentAction("sendChat", { message }),
     newHand: () => runAgentAction("newHand"),
+    reset: () => runAgentAction("reset"),
     joinPublicQueue: (payload?: Record<string, unknown>) =>
       runAgentAction("joinPublicQueue", { name: state.playerName || state.agentName, variant: state.variant, numPlayers: state.publicPlayers, ...payload }),
     publicQueueStatus: () => runAgentAction("publicQueueStatus"),
