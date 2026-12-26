@@ -149,9 +149,24 @@
     <link rel="icon" href="/favicon.ico" sizes="any">
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <!-- Self-hosted fonts (OFL, licenses in /fonts/): no third-party font
-         requests, per the privacy policy's connection list. -->
-    <link rel="preload" href="/fonts/dm-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="preload" href="/fonts/dm-serif-display-latin.woff2" as="font" type="font/woff2" crossorigin>
+         requests, per the privacy policy's connection list. Loaded lazily via
+         @font-face font-display:swap (no blocking preload) and skipped on slow
+         connections where html[data-net-tier="slow"|"very-slow"] falls back to
+         the system font stack. -->
+    <script>
+      (function () {
+        try {
+          var nc = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+          if (!nc) return;
+          var et = String(nc.effectiveType || "").toLowerCase();
+          if (et === "slow-2g" || et === "2g") {
+            document.documentElement.dataset.netTier = "very-slow";
+          } else if (et === "3g" || nc.saveData) {
+            document.documentElement.dataset.netTier = "slow";
+          }
+        } catch (e) {}
+      })();
+    </script>
     <!-- Critical CSS for the boot skeleton only: it must paint before the
          bundle arrives, so it cannot live in app.css. Keep it tiny. -->
     <style>
@@ -168,6 +183,9 @@
       @font-face{font-family:'DM Serif Display';font-style:normal;font-weight:400;font-display:swap;src:url(/fonts/dm-serif-display-latin-ext.woff2) format('woff2');unicode-range:U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF}
       @font-face{font-family:'DM Serif Display';font-style:normal;font-weight:400;font-display:swap;src:url(/fonts/dm-serif-display-latin.woff2) format('woff2');unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD}
       html,body{margin:0;min-height:100dvh;background:#f8f4ec;color:#182f26;font-family:"DM Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+      html[data-net-tier="slow"],html[data-net-tier="slow"] body,html[data-net-tier="very-slow"],html[data-net-tier="very-slow"] body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+      html[data-net-tier="slow"] .boot-title,html[data-net-tier="very-slow"] .boot-title,html[data-net-tier="slow"] .seo h2,html[data-net-tier="very-slow"] .seo h2{font-family:Georgia,"Times New Roman",serif}
+      html[data-net-tier="very-slow"] .boot-fill{transition:none}
       .boot-shell{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:1.25rem;box-sizing:border-box}
       .boot-card{width:min(28rem,100%);background:#fcfaf5;border:1px solid #d5cdbe;border-radius:16px;padding:1.75rem;box-sizing:border-box;box-shadow:0 12px 30px rgba(24,47,38,.08)}
       .boot-title{font-family:"DM Serif Display",Georgia,serif;font-size:2rem;font-weight:400;margin:0 0 .35rem;color:#182f26}
@@ -192,7 +210,7 @@
     </style>
     <meta name="truco-wasm-url" content="/assets/truco.wasm">
     <link rel="stylesheet" href="/assets/app.css">
-    <script src="/assets/wasm_exec.js"></script>
+    <script defer src="/assets/wasm_exec.js"></script>
     <script type="module" src="/assets/app.js"></script>
   </head>
   <body>
@@ -355,6 +373,7 @@
         var en = false;
         try { en = localStorage.getItem("truco-browser-locale") === "en-US"; } catch (e) {}
         document.documentElement.lang = en ? "en" : "pt-BR";
+        var initialNetTier = document.documentElement.dataset.netTier || "fast";
         var text = en
           ? { stage: "Downloading the game…", of: "of", downloaded: "downloaded", slow: "This is taking a while — check your connection.", failed: "Could not download the game. Check your connection.", retry: "Try again" }
           : { stage: "Baixando o jogo…", of: "de", downloaded: "baixados", slow: "Está demorando — confira sua conexão.", failed: "Não consegui baixar o jogo. Confira sua conexão.", retry: "Tentar de novo" };
@@ -441,8 +460,10 @@
           }
         }, true);
         // Not progress, just honesty: if the bundle still has not booted
-        // after 25s, say so and offer a retry instead of spinning silently.
-        window.setTimeout(function () { showRetry(text.slow); }, 25000);
+        // after the tier-appropriate window, say so and offer a retry instead
+        // of spinning silently.
+        var slowWarnMs = initialNetTier === "very-slow" ? 45000 : initialNetTier === "slow" ? 35000 : 25000;
+        window.setTimeout(function () { showRetry(text.slow); }, slowWarnMs);
         render();
       })();
     </script>

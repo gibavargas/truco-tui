@@ -7727,3 +7727,41 @@ body:has(.page-shell:not(.page-shell-game)) {
     border: 1.5px solid CanvasText !important;
   }
 }
+
+/* Automatic graceful degradation for slow/2G connections (no user toggle). */
+html[data-net-tier="slow"],
+html[data-net-tier="very-slow"] {
+  --font-display: Georgia, "Times New Roman", serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+html[data-net-tier="slow"] .page-shell:not(.page-shell-game),
+html[data-net-tier="very-slow"] .page-shell:not(.page-shell-game) {
+  --ed-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --ed-serif: Georgia, "Times New Roman", serif;
+}
+
+html[data-net-tier="very-slow"] {
+  scroll-behavior: auto;
+}
+
+html[data-net-tier="very-slow"] *,
+html[data-net-tier="very-slow"] *::before,
+html[data-net-tier="very-slow"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-net-tier="very-slow"] .score-stake-pending,
+html[data-net-tier="very-slow"] .status-dot,
+html[data-net-tier="very-slow"] .lobby-starting-spinner,
+html[data-net-tier="very-slow"] .live-dot.is-pulsing {
+  animation: none !important;
+}
+
+html[data-net-tier="very-slow"] .card-button:hover:not(:disabled) {
+  transform: none !important;
+}

@@ -1063,3 +1063,157 @@ func TestStaticHandlerCacheHeadersAndWasmContentType(t *testing.T) {
 		}
 	}
 }
+
+func TestPingEndpointGetHeadAndNoGzip(t *testing.T) {
+	srv := newAPIServer()
+	mux := http.NewServeMux()
+	mux.Handle("/api/", srv)
+	handler := withGzip(mux)
+
+	// GET /api/ping returns 200 JSON, no-store, and skips gzip so RTT measurements are clean.
+	req := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/ping status = %d, want 200", w.Code)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("GET /api/ping Cache-Control = %q, want no-store", got)
+	}
+	if got := w.Header().Get("Content-Encoding"); got != "" {
+		t.Errorf("GET /api/ping Content-Encoding = %q, want empty (uncompressed)", got)
+	}
+	var payload map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode /api/ping response: %v", err)
+	}
+	if payload["ok"] != true {
+		t.Fatalf("GET /api/ping ok = %v, want true", payload["ok"])
+	}
+
+	// HEAD /api/ping returns 204 with no-store.
+	headReq := httptest.NewRequest(http.MethodHead, "/api/ping", nil)
+	headW := httptest.NewRecorder()
+	handler.ServeHTTP(headW, headReq)
+	if headW.Code != http.StatusNoContent {
+		t.Fatalf("HEAD /api/ping status = %d, want 204", headW.Code)
+	}
+	if got := headW.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("HEAD /api/ping Cache-Control = %q, want no-store", got)
+	}
+}
+
+func TestSlimResponseOmitsDuplicatedSnapshot(t *testing.T) {
+	srv := newAPIServer()
+	sid := createAndStart(t, srv)
+
+	// Legacy caller without X-Slim-Response still receives snapshot string.
+	full := postAction(t, srv, "snapshot", sid, nil)
+	if _, ok := full["snapshot"].(string); !ok {
+		t.Fatalf("expected legacy snapshot string when X-Slim-Response is absent")
+	}
+
+	// Slim caller omits duplicated snapshot string while keeping bundle.match and rev.
+	req := httptest.NewRequest(http.MethodPost, "/api/snapshot", nil)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Session-ID", sid)
+	req.Header.Set("X-Slim-Response", "1")
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("slim snapshot status = %d, want 200", w.Code)
+	}
+	var slim map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &slim); err != nil {
+		t.Fatalf("decode slim snapshot: %v", err)
+	}
+	if _, exists := slim["snapshot"]; exists {
+		t.Fatalf("expected X-Slim-Response: 1 to omit duplicated snapshot field")
+	}
+	if rev, _ := slim["rev"].(string); rev == "" {
+		t.Fatalf("expected non-empty rev in slim snapshot")
+	}
+	bundle := parseBundle(t, slim)
+	if bundle["match"] == nil {
+		t.Fatalf("expected bundle.match to remain present in slim snapshot")
+	}
+}
+
+func TestConditionalStateRevUnchangedAndInvalidation(t *testing.T) {
+	srv := newAPIServer()
+	sid := createSession(t, srv)
+
+	// Initial pollEvents returns full state + rev and drains startup events.
+	first := postAction(t, srv, "pollEvents", sid, nil)
+	rev, _ := first["rev"].(string)
+	if rev == "" {
+		t.Fatalf("expected non-empty rev from pollEvents")
+	}
+
+	// Second pollEvents with matching X-Last-State-Rev and no pending events short-circuits.
+	req := httptest.NewRequest(http.MethodPost, "/api/pollEvents", nil)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Session-ID", sid)
+	req.Header.Set("X-Slim-Response", "1")
+	req.Header.Set("X-Last-State-Rev", rev)
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("conditional pollEvents status = %d, want 200", w.Code)
+	}
+	var unchanged map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &unchanged); err != nil {
+		t.Fatalf("decode unchanged pollEvents: %v", err)
+	}
+	if unchanged["ok"] != true || unchanged["unchanged"] != true {
+		t.Fatalf("expected ok=true, unchanged=true, got %v", unchanged)
+	}
+	if unchanged["rev"] != rev {
+		t.Fatalf("unchanged rev = %v, want %q", unchanged["rev"], rev)
+	}
+	if _, hasBundle := unchanged["bundle"]; hasBundle {
+		t.Fatalf("expected unchanged response to omit bundle payload")
+	}
+
+	// Mutate session state (startGame) and verify stale X-Last-State-Rev returns full updated state.
+	_ = postAction(t, srv, "startGame", sid, map[string]interface{}{"numPlayers": 2, "name": "Tester"})
+	reqAfter := httptest.NewRequest(http.MethodPost, "/api/pollEvents", nil)
+	reqAfter.Header.Set("Content-Type", "application/json")
+	reqAfter.Header.Set("X-Session-ID", sid)
+	reqAfter.Header.Set("X-Slim-Response", "1")
+	reqAfter.Header.Set("X-Last-State-Rev", rev)
+	wAfter := httptest.NewRecorder()
+	srv.ServeHTTP(wAfter, reqAfter)
+	var after map[string]interface{}
+	if err := json.Unmarshal(wAfter.Body.Bytes(), &after); err != nil {
+		t.Fatalf("decode mutated pollEvents: %v", err)
+	}
+	if after["unchanged"] == true {
+		t.Fatalf("expected full response after state change, got unchanged=true")
+	}
+	newRev, _ := after["rev"].(string)
+	if newRev == "" || newRev == rev {
+		t.Fatalf("expected new rev different from %q, got %q", rev, newRev)
+	}
+	if after["bundle"] == nil {
+		t.Fatalf("expected bundle in response after state mutation")
+	}
+
+	// Immediately after pollEvents drains startGame events, the very next poll
+	// with newRev must short-circuit (event_backlog must not invalidate rev).
+	reqIdle := httptest.NewRequest(http.MethodPost, "/api/pollEvents", nil)
+	reqIdle.Header.Set("Content-Type", "application/json")
+	reqIdle.Header.Set("X-Session-ID", sid)
+	reqIdle.Header.Set("X-Slim-Response", "1")
+	reqIdle.Header.Set("X-Last-State-Rev", newRev)
+	wIdle := httptest.NewRecorder()
+	srv.ServeHTTP(wIdle, reqIdle)
+	var idle map[string]interface{}
+	if err := json.Unmarshal(wIdle.Body.Bytes(), &idle); err != nil {
+		t.Fatalf("decode idle pollEvents after drain: %v", err)
+	}
+	if idle["ok"] != true || idle["unchanged"] != true {
+		t.Fatalf("expected immediate unchanged=true after event drain, got %v", idle)
+	}
+}

@@ -16,8 +16,10 @@ await mkdir(path.join(outdir, "assets"), { recursive: true });
 
 // The solo engine is the same Go rules/CPU package used by the server. Build
 // it for js/wasm so solo matches remain playable when the API is unreachable.
+// -trimpath keeps the hashed filename deterministic across build directories;
+// -ldflags="-s -w" strips debug symbols to trim download bytes.
 const wasmPath = path.join(outdir, "assets", "truco.wasm");
-execFileSync("go", ["build", "-o", wasmPath, "./cmd/truco-wasm"], {
+execFileSync("go", ["build", "-trimpath", "-ldflags=-s -w", "-o", wasmPath, "./cmd/truco-wasm"], {
   cwd: rootDir,
   env: { ...process.env, GOOS: "js", GOARCH: "wasm", CGO_ENABLED: "0" },
   stdio: "inherit",

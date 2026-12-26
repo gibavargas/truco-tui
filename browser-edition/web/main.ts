@@ -9,6 +9,19 @@ import {
   type BootProgress,
   type BootStageId,
 } from "./boot-progress";
+import {
+  applyPassiveHint,
+  bootTimeoutForTier,
+  createConnectionMonitor,
+  pollDelaysForTier,
+  pollRetryBackoffMs,
+  readNavigatorConnectionHint,
+  recordRttSample,
+  recordTransferSample,
+  shouldAvoidWasmSolo,
+  shouldDegradeVisuals,
+  type ConnectionMonitor,
+} from "./connection";
 import { renderTutorial } from "./tutorial";
 import { parseSoundPref, soundPrefValue, TableSounds } from "./sound";
 import { renderPrivacy } from "./privacy";
@@ -31,7 +44,6 @@ import {
   nextQueueUIState,
   normalizeQueueCounts,
   normalizeQueueSnapshot,
-  QUEUE_COUNTS_POLL_MS,
   QUEUE_POLL_MS,
   queueCountFor,
   variantTotalQueueCount,
@@ -182,6 +194,7 @@ interface AppState {
   lastRenderedView: DisplayView | "";
   lastMatchSig: string;
   lastMatchChangeAt: number;
+  lastStateRev: string;
   drawerOpen: boolean;
   hasUnreadDrawer: boolean;
   uiFx: UIFxState;
@@ -247,6 +260,141 @@ function announceSR(message: string, assertive = false): void {
 
 function prefersReducedMotion(): boolean {
   return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+}
+
+const connectionMonitor: ConnectionMonitor = createConnectionMonitor(
+  readNavigatorConnectionHint(navigator as Parameters<typeof readNavigatorConnectionHint>[0]),
+);
+let lastPingProbeAt = 0;
+let pingProbeInFlight = false;
+let connectionListenersAttached = false;
+let consecutivePollFailures = 0;
+
+function applyConnectionTierToDocument(): void {
+  const tier = connectionMonitor.tier;
+  if (tier === "fast") {
+    delete document.documentElement.dataset.netTier;
+  } else {
+    document.documentElement.dataset.netTier = tier;
+  }
+}
+
+function shouldReduceEffects(): boolean {
+  return prefersReducedMotion() || shouldDegradeVisuals(connectionMonitor.tier);
+}
+
+function noteMeasuredRtt(rttMs: number): void {
+  if (recordRttSample(connectionMonitor, rttMs)) {
+    applyConnectionTierToDocument();
+    if (state.initialized) {
+      syncRefreshLoop();
+    }
+  }
+}
+
+function sampleInitialResourceTimings(): void {
+  try {
+    const entries = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+    let changed = false;
+    for (const entry of entries) {
+      if (!/\/assets\/app(\.[a-f0-9]+)?\.(js|css)($|\?)/.test(entry.name || "")) {
+        continue;
+      }
+      // transferSize === 0 indicates cache hit or opaque response: do not
+      // treat cached reads as fast network bandwidth.
+      if (!entry.transferSize || entry.transferSize < 1024) {
+        continue;
+      }
+      const bytes = entry.encodedBodySize > 0 ? entry.encodedBodySize : entry.transferSize;
+      const downloadMs = entry.responseEnd - entry.responseStart;
+      if (downloadMs >= 20) {
+        changed = recordTransferSample(connectionMonitor, bytes, downloadMs) || changed;
+      }
+      const ttfbMs = entry.responseStart - entry.requestStart;
+      if (ttfbMs > 0) {
+        changed = recordRttSample(connectionMonitor, ttfbMs) || changed;
+      }
+    }
+    if (changed) {
+      applyConnectionTierToDocument();
+    }
+  } catch {
+    // PerformanceResourceTiming unavailable in older environments.
+  }
+}
+
+async function probeConnectionPing(force = false): Promise<void> {
+  if (state.localWasm || pingProbeInFlight) {
+    return;
+  }
+  const now = Date.now();
+  if (!force && now - lastPingProbeAt < 45_000) {
+    return;
+  }
+  pingProbeInFlight = true;
+  lastPingProbeAt = now;
+  const started = performance.now();
+  try {
+    const response = await fetch("/api/ping", {
+      method: "GET",
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+    if (response.ok) {
+      noteMeasuredRtt(performance.now() - started);
+    }
+  } catch {
+    // Probe is advisory; gameplay requests handle offline fallback.
+  } finally {
+    pingProbeInFlight = false;
+  }
+}
+
+function attachConnectionListeners(): void {
+  if (connectionListenersAttached) {
+    return;
+  }
+  connectionListenersAttached = true;
+
+  const nav = navigator as Navigator & {
+    connection?: EventTarget;
+    mozConnection?: EventTarget;
+    webkitConnection?: EventTarget;
+  };
+  const conn = nav.connection || nav.mozConnection || nav.webkitConnection;
+  if (conn && typeof conn.addEventListener === "function") {
+    conn.addEventListener("change", () => {
+      const hint = readNavigatorConnectionHint(nav as Parameters<typeof readNavigatorConnectionHint>[0]);
+      if (applyPassiveHint(connectionMonitor, hint)) {
+        applyConnectionTierToDocument();
+        if (state.initialized) {
+          syncRefreshLoop();
+        }
+      }
+      void probeConnectionPing(true);
+    });
+  }
+
+  window.addEventListener("online", () => {
+    consecutivePollFailures = 0;
+    void probeConnectionPing(true);
+    if (!state.initialized || document.hidden || !state.bundle) {
+      return;
+    }
+    if (state.queue?.phase === "waiting") {
+      void pollQueueStatus().then(() => {
+        state.error = "";
+        render();
+      }).catch(() => {});
+      return;
+    }
+    if (!state.localWasm) {
+      void syncSnapshot({ withEvents: true }).then(() => {
+        state.error = "";
+        render();
+      }).catch(() => {});
+    }
+  });
 }
 
 let fxSeq = 0;
@@ -316,6 +464,7 @@ const state: AppState = {
   lastRenderedView: "",
   lastMatchSig: "",
   lastMatchChangeAt: 0,
+  lastStateRev: "",
   drawerOpen: false,
   hasUnreadDrawer: false,
   uiFx: {
@@ -439,7 +588,7 @@ root.addEventListener("click", (event) => {
   if (tutorialScroll?.dataset.tutorialScroll) {
     const sectionEl = document.getElementById(tutorialScroll.dataset.tutorialScroll);
     if (sectionEl) {
-      sectionEl.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+      sectionEl.scrollIntoView({ behavior: shouldReduceEffects() ? "auto" : "smooth", block: "start" });
       const heading = sectionEl.querySelector<HTMLElement>("h3, h2, h1") || sectionEl;
       heading.setAttribute("tabindex", "-1");
       heading.focus({ preventScroll: true });
@@ -785,6 +934,7 @@ document.addEventListener("visibilitychange", () => {
   if (!state.bundle) {
     return;
   }
+  void probeConnectionPing();
   if (state.queue?.phase === "waiting") {
     // Back from a hidden tab: the queue entry may have expired while no
     // heartbeat polls ran — check right away instead of waiting a tick.
@@ -827,16 +977,20 @@ async function bootstrap(): Promise<void> {
     return;
   }
   bootstrapping = true;
+  sampleInitialResourceTimings();
+  applyConnectionTierToDocument();
+  attachConnectionListeners();
   installAgentWindowBridge();
   // The bundle is running, so the download stage is genuinely complete.
   state.boot = createBootProgress({ hasSession: Boolean(state.sessionId) });
   markBootStageDone(state.boot, "download");
   state.error = "";
   render();
+  const stageTimeoutMs = (): number => bootTimeoutForTier(connectionMonitor.tier);
   try {
     if (!state.sessionId) {
-      await runBootStage(state.boot, "connect", createBrowserSession, { onChange: render });
-      await runBootStage(state.boot, "session", setSessionLocale, { onChange: render });
+      await runBootStage(state.boot, "connect", createBrowserSession, { timeoutMs: stageTimeoutMs(), onChange: render });
+      await runBootStage(state.boot, "session", setSessionLocale, { timeoutMs: stageTimeoutMs(), onChange: render });
     }
     await runBootStage(state.boot, "table", async () => {
       if (state.agentAutoJoinPending && state.pendingInvite) {
@@ -886,9 +1040,12 @@ async function bootstrap(): Promise<void> {
           }
         }
       }
-    }, { onChange: render });
+    }, { timeoutMs: stageTimeoutMs(), onChange: render });
     state.initialized = true;
     state.error = "";
+    if (!state.localWasm && connectionMonitor.rttSamples === 0) {
+      void probeConnectionPing();
+    }
     if (currentView() === "setup" && !state.localWasm) {
       void refreshPublicQueueCounts();
     }
@@ -1005,6 +1162,8 @@ async function enableLocalWasm(): Promise<void> {
   }
   state.localWasm = true;
   state.sessionId = "local-wasm";
+  state.lastStateRev = "";
+  consecutivePollFailures = 0;
   sessionStorage.removeItem(SESSION_KEY);
   state.bundle = localeResult.bundle || initResult.bundle || null;
   state.events = [];
@@ -1044,6 +1203,8 @@ async function leaveLocalWasm(): Promise<void> {
   }
   state.localWasm = false;
   state.sessionId = "";
+  state.lastStateRev = "";
+  consecutivePollFailures = 0;
   sessionStorage.removeItem(SESSION_KEY);
   state.bundle = null;
   resetClientMatchState(true);
@@ -1150,7 +1311,8 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
       payload.name = t("invite_guest_default_name");
     }
     persistInputs(rawName ? payload : { ...payload, name: "" });
-    if (action === "startGame") {
+    const preferServerSolo = shouldAvoidWasmSolo(connectionMonitor.tier, Boolean(window.trucoWasmDispatch)) && !state.localWasm;
+    if (action === "startGame" && !preferServerSolo) {
       await enableLocalWasm();
     } else if (isOnlineOnlyAction(action)) {
       await ensureOnlineSession();
@@ -1261,6 +1423,12 @@ async function syncSnapshot(options: { withEvents: boolean; signal?: AbortSignal
   if (!result.ok) {
     throw new Error(result.error || "snapshot failed");
   }
+  if (result.rev) {
+    state.lastStateRev = result.rev;
+  }
+  if (result.unchanged) {
+    return;
+  }
   updateStateFromResult(result);
 }
 
@@ -1315,16 +1483,24 @@ async function sendRequest(
 ): Promise<ApiResult> {
   const withSession = options?.withSession ?? true;
   const retryOnSessionMiss = options?.retryOnSessionMiss ?? true;
-  if ((state.localWasm || action === "startGame") && !isOnlineOnlyAction(action)) {
+  const avoidWasmSolo = shouldAvoidWasmSolo(connectionMonitor.tier, Boolean(window.trucoWasmDispatch));
+  if ((state.localWasm || (action === "startGame" && !avoidWasmSolo)) && !isOnlineOnlyAction(action)) {
     return localWasmRequest(action, body);
   }
-  const headers: HeadersInit = { "Content-Type": "application/json" };
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-Slim-Response": "1",
+  };
   if (withSession && state.sessionId) {
     headers["X-Session-ID"] = state.sessionId;
+  }
+  if ((action === "pollEvents" || action === "snapshot") && state.bundle && state.lastStateRev) {
+    headers["X-Last-State-Rev"] = state.lastStateRev;
   }
 
   let response: Response;
   apiCallCount++;
+  const reqStartedAt = performance.now();
   try {
     response = await fetch(`/api/${action}`, {
       method: "POST",
@@ -1339,6 +1515,7 @@ async function sendRequest(
     }
     throw new Error(t("error_fetch"));
   }
+  noteMeasuredRtt(performance.now() - reqStartedAt);
 
   const rawText = await response.text();
   let parsed: unknown = {};
@@ -1376,6 +1553,8 @@ function normalizeApiResult(raw: unknown): ApiResult {
     error: stringValue(source.error),
     error_code: stringValue(source.error_code),
     sessionId: stringValue(source.sessionId),
+    rev: stringValue(source.rev),
+    unchanged: source.unchanged === true,
     bundle: source.bundle ? normalizeBundle(source.bundle) : undefined,
     mode: stringValue(source.mode),
     session: source.session ? normalizeSessionView(source.session) : undefined,
@@ -1678,6 +1857,9 @@ function boolValue(source: unknown, key: string, fallback: boolean): boolean {
 }
 
 function updateStateFromResult(result: ApiResult): void {
+  if (result.rev) {
+    state.lastStateRev = result.rev;
+  }
   const previousMatch = state.bundle?.match;
   const previousLobbyOccupied = occupiedLobbySeats(state.bundle?.lobby?.slots);
   const seenSequences = new Set(state.events.map((event) => event.sequence));
@@ -1825,6 +2007,8 @@ function resetClientMatchState(fullReset: boolean): void {
 function clearSession(): void {
   sessionEpoch += 1;
   state.sessionId = "";
+  state.lastStateRev = "";
+  consecutivePollFailures = 0;
   sessionStorage.removeItem(SESSION_KEY);
   state.bundle = null;
   resetClientMatchState(true);
@@ -4256,21 +4440,25 @@ function syncRefreshLoop(): void {
   }
 
   const view = currentView();
+  const delays = pollDelaysForTier(connectionMonitor.tier);
   let delay = 0;
   if (state.queue?.phase === "waiting") {
     // Waiting-screen poll: doubles as the queue heartbeat (the server
     // expires entries whose polls stop) and the waiting clock tick.
-    delay = QUEUE_POLL_MS;
+    delay = delays.queueMs || QUEUE_POLL_MS;
   } else if (isOnlineMode()) {
     const idleMs = Date.now() - state.lastMatchChangeAt;
-    delay = idleMs > 15000 ? 2000 : 900;
+    delay = idleMs > 15000 ? delays.onlineIdleMs : delays.onlineActiveMs;
   } else if (view === "game" && needsOfflinePolling()) {
-    delay = 420;
+    delay = delays.offlineCpuMs;
   } else if (view === "setup" && !state.localWasm && state.initialized) {
-    delay = QUEUE_COUNTS_POLL_MS;
+    delay = delays.queueCountsMs;
   }
   if (delay === 0) {
     return;
+  }
+  if (consecutivePollFailures > 0) {
+    delay = Math.max(delay, pollRetryBackoffMs(connectionMonitor.tier, consecutivePollFailures));
   }
 
   refreshTimer = window.setTimeout(async () => {
@@ -4315,6 +4503,7 @@ function syncRefreshLoop(): void {
           return;
         }
       }
+      consecutivePollFailures = 0;
       state.error = "";
       if (computeViewSignature() !== prevViewSig || computeFxSignature() !== prevFxSig) {
         render();
@@ -4326,8 +4515,12 @@ function syncRefreshLoop(): void {
       if ((error instanceof DOMException && error.name === "AbortError") || controller.signal.aborted || pollEpoch !== sessionEpoch) {
         return;
       }
+      consecutivePollFailures += 1;
       state.error = errorMessage(error);
       render();
+      // Keep polling with bounded exponential backoff so transient carrier NAT
+      // or cellular drops recover automatically without requiring user action.
+      syncRefreshLoop();
     } finally {
       if (pollAbortController === controller) {
         pollAbortController = null;
@@ -4481,9 +4674,10 @@ function updatePerfTelemetry(): void {
   root.dataset.perfHeapTotalMb = totalMB;
   root.dataset.perfApiCalls = String(apiCallCount);
   root.dataset.perfViewport = vp;
+  root.dataset.perfNetTier = connectionMonitor.tier;
 
   if (perfHudEl) {
-    perfHudEl.textContent = `RAM(JS): ${usedMB}/${totalMB} MB | DOM: ${domCount} | API: ${apiCallCount} | ${vp}`;
+    perfHudEl.textContent = `RAM(JS): ${usedMB}/${totalMB} MB | DOM: ${domCount} | API: ${apiCallCount} | Net: ${connectionMonitor.tier} | ${vp}`;
   }
 }
 
@@ -4803,6 +4997,9 @@ function isIntenseEvent(event: RuntimeEvent): boolean {
 }
 
 function triggerShake(durationMs: number): void {
+  if (shouldReduceEffects()) {
+    return;
+  }
   window.clearTimeout(shakeTimeout);
   viewLayer.classList.add("fx-shake");
   shakeTimeout = window.setTimeout(() => {
@@ -4811,6 +5008,9 @@ function triggerShake(durationMs: number): void {
 }
 
 function triggerPulse(durationMs: number): void {
+  if (shouldReduceEffects()) {
+    return;
+  }
   window.clearTimeout(pulseTimeout);
   viewLayer.classList.add("fx-pulse");
   pulseTimeout = window.setTimeout(() => {
@@ -4831,6 +5031,9 @@ function triggerScoreAnim(side: "us" | "them", from: number, to: number, delta: 
 }
 
 function triggerConfetti(durationMs: number, strength: number): void {
+  if (shouldReduceEffects()) {
+    return;
+  }
   fxSeq++;
   state.uiFx.confetti = {
     id: fxSeq,

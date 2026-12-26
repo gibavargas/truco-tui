@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -178,6 +179,11 @@ func newAPIServer() *apiServer {
 	return srv
 }
 
+type requestOptions struct {
+	slim         bool
+	lastStateRev string
+}
+
 func (srv *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Security headers
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -186,16 +192,29 @@ func (srv *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-XSS-Protection", "1; mode=block")
 	w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, errResult("method_not_allowed", "only POST is allowed"))
-		return
-	}
-
 	action := strings.TrimPrefix(r.URL.Path, "/api/")
 	action = strings.TrimSuffix(action, "/")
 	if action == "" {
 		action = r.URL.Query().Get("action")
 	}
+
+	// Lightweight active RTT probe used by the browser client on all browsers
+	// (including Safari/iOS where navigator.connection is unavailable).
+	if action == "ping" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, errResult("method_not_allowed", "only POST is allowed"))
+		return
+	}
+
 	if action == "" {
 		writeJSON(w, http.StatusBadRequest, errResult("missing_action", "missing action"))
 		return
@@ -225,11 +244,15 @@ func (srv *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body = map[string]interface{}{}
 	}
 
-	status, result := srv.dispatch(action, sessionID, clientIP(r), body)
+	opts := requestOptions{
+		slim:         strings.TrimSpace(r.Header.Get("X-Slim-Response")) == "1",
+		lastStateRev: strings.TrimSpace(r.Header.Get("X-Last-State-Rev")),
+	}
+	status, result := srv.dispatch(action, sessionID, clientIP(r), body, opts)
 	writeJSON(w, status, result)
 }
 
-func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]interface{}) (int, map[string]interface{}) {
+func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]interface{}, opts requestOptions) (int, map[string]interface{}) {
 	if action == "createSession" {
 		id := srv.store.create()
 		if id == "" {
@@ -253,7 +276,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "set_locale_failed", err)
 		}
-		return http.StatusOK, runtimeResult(bs.rt, true)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
 
 	case "joinPublicQueue":
 		return srv.joinPublicQueue(sessionID, ip, body)
@@ -282,22 +305,22 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "start_game_failed", err)
 		}
-		return http.StatusOK, runtimeResult(bs.rt, false)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, false, opts, false)
 
 	case "snapshot":
-		return http.StatusOK, runtimeResult(bs.rt, false)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, false, opts, true)
 
 	case "autoCpuLoopTick":
 		if err := dispatchIntent(bs.rt, appcore.IntentTick, appcore.TickPayload{MaxSteps: 12}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "tick_failed", err)
 		}
-		return http.StatusOK, runtimeResult(bs.rt, false)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, false, opts, false)
 
 	case "newHand":
 		if err := dispatchIntent(bs.rt, appcore.IntentNewHand, nil); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "new_hand_failed", err)
 		}
-		return http.StatusOK, runtimeResult(bs.rt, false)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, false, opts, false)
 
 	case "play":
 		idx := intVal(body, "cardIndex", -1)
@@ -311,7 +334,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "game_action_failed", err)
 		}
-		return http.StatusOK, runtimeResult(bs.rt, false)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, false, opts, false)
 
 	case "truco", "accept", "refuse":
 		if err := dispatchIntent(bs.rt, appcore.IntentGameAction, appcore.GameActionPayload{
@@ -319,14 +342,14 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "game_action_failed", err)
 		}
-		return http.StatusOK, runtimeResult(bs.rt, false)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, false, opts, false)
 
 	case "reset":
 		srv.queue.forget(sessionID)
 		if err := dispatchIntent(bs.rt, appcore.IntentCloseSession, nil); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "close_session_failed", err)
 		}
-		return http.StatusOK, runtimeResult(bs.rt, true)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
 
 	case "leaveSession", "closeSession":
 		srv.queue.forget(sessionID)
@@ -352,7 +375,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "create_host_session_failed", err)
 		}
-		return http.StatusOK, runtimeResult(bs.rt, true)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
 
 	case "joinOnline":
 		srv.queue.forget(sessionID)
@@ -363,13 +386,13 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "join_session_failed", err)
 		}
-		return http.StatusOK, runtimeResult(bs.rt, true)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
 
 	case "startOnlineMatch":
 		if err := dispatchIntent(bs.rt, appcore.IntentStartHostedMatch, nil); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "start_hosted_match_failed", err)
 		}
-		return http.StatusOK, runtimeResult(bs.rt, true)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
 
 	case "sendChat":
 		msg := strings.TrimSpace(strVal(body, "message", ""))
@@ -379,7 +402,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		if err := dispatchIntent(bs.rt, appcore.IntentSendChat, appcore.SendChatPayload{Text: msg}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "send_chat_failed", err)
 		}
-		return http.StatusOK, runtimeResult(bs.rt, true)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
 
 	case "sendHostVote":
 		slot, ok := requireIntVal(body, "slot")
@@ -391,7 +414,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "vote_host_failed", err)
 		}
-		return http.StatusOK, runtimeResult(bs.rt, true)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
 
 	case "requestReplacementInvite":
 		slot, ok := requireIntVal(body, "slot")
@@ -403,10 +426,10 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "request_replacement_invite_failed", err)
 		}
-		return http.StatusOK, runtimeResult(bs.rt, true)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
 
 	case "pullOnlineEvents", "pollEvents":
-		return http.StatusOK, runtimeResult(bs.rt, true)
+		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, true)
 
 	default:
 		return http.StatusBadRequest, errResult("unknown_action", "unknown action: "+action)
@@ -475,20 +498,57 @@ func dispatchIntent(rt *appcore.Runtime, kind string, payload interface{}) error
 }
 
 func runtimeResult(rt *appcore.Runtime, includeEvents bool) map[string]interface{} {
+	return runtimeResultWithOptions(rt, includeEvents, requestOptions{}, false)
+}
+
+func computeStateRev(normalizedBundle map[string]interface{}, mode, variant string, session map[string]interface{}) string {
+	b, err := json.Marshal(map[string]interface{}{
+		"bundle":  normalizedBundle,
+		"mode":    mode,
+		"variant": variant,
+		"session": session,
+	})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+func runtimeResultWithOptions(rt *appcore.Runtime, includeEvents bool, opts requestOptions, allowUnchanged bool) map[string]interface{} {
+	var events []interface{}
+	if includeEvents {
+		events = drainEvents(rt)
+	}
+
 	bundle := rt.SnapshotBundle()
 	normalizedBundle := normalizeBundleJSON(bundle)
+	session := sessionFromBundle(bundle)
+	rev := computeStateRev(normalizedBundle, bundle.Mode, bundle.Variant, session)
+
+	if allowUnchanged && opts.lastStateRev != "" && rev != "" && opts.lastStateRev == rev && len(events) == 0 {
+		return map[string]interface{}{
+			"ok":        true,
+			"unchanged": true,
+			"rev":       rev,
+		}
+	}
+
 	out := map[string]interface{}{
 		"ok":      true,
+		"rev":     rev,
 		"bundle":  normalizedBundle,
 		"mode":    bundle.Mode,
 		"variant": bundle.Variant,
-		"session": sessionFromBundle(bundle),
+		"session": session,
 	}
-	if matchSnapshot, ok := normalizedBundle["match"]; ok && matchSnapshot != nil {
-		out["snapshot"] = mustJSON(matchSnapshot)
+	if !opts.slim {
+		if matchSnapshot, ok := normalizedBundle["match"]; ok && matchSnapshot != nil {
+			out["snapshot"] = mustJSON(matchSnapshot)
+		}
 	}
 	if includeEvents {
-		out["events"] = drainEvents(rt)
+		out["events"] = events
 	}
 	return out
 }
@@ -788,10 +848,10 @@ func main() {
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           withGzip(mux),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      15 * time.Second,
-		IdleTimeout:       30 * time.Second,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       20 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	shutdownDone := make(chan struct{})
 	go func() {
@@ -940,6 +1000,9 @@ func (g *gzipResponseWriter) Write(b []byte) (int, error) {
 
 func shouldGzipRequest(r *http.Request) bool {
 	if r.Method == http.MethodHead {
+		return false
+	}
+	if r.URL.Path == "/api/ping" {
 		return false
 	}
 	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {

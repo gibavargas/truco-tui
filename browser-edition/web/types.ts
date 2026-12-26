@@ -238,6 +238,8 @@ export interface ApiResult {
   error?: string;
   error_code?: string;
   sessionId?: string;
+  rev?: string;
+  unchanged?: boolean;
   bundle?: SnapshotBundle;
   mode?: string;
   session?: SessionView;
