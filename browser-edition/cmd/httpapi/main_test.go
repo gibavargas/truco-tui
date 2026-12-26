@@ -1102,6 +1102,18 @@ func TestPingEndpointGetHeadAndNoGzip(t *testing.T) {
 	if got := headW.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("HEAD /api/ping Cache-Control = %q, want no-store", got)
 	}
+
+	// Trailing-slash /api/ping/ also skips gzip and returns 200 no-store.
+	slashReq := httptest.NewRequest(http.MethodGet, "/api/ping/", nil)
+	slashReq.Header.Set("Accept-Encoding", "gzip")
+	slashW := httptest.NewRecorder()
+	handler.ServeHTTP(slashW, slashReq)
+	if slashW.Code != http.StatusOK {
+		t.Fatalf("GET /api/ping/ status = %d, want 200", slashW.Code)
+	}
+	if got := slashW.Header().Get("Content-Encoding"); got != "" {
+		t.Errorf("GET /api/ping/ Content-Encoding = %q, want empty", got)
+	}
 }
 
 func TestSlimResponseOmitsDuplicatedSnapshot(t *testing.T) {

@@ -13,13 +13,18 @@ import {
   applyPassiveHint,
   bootTimeoutForTier,
   createConnectionMonitor,
+  PING_TIMEOUT_MS,
   pollDelaysForTier,
   pollRetryBackoffMs,
+  queueRetryBackoffMs,
   readNavigatorConnectionHint,
   recordRttSample,
   recordTransferSample,
+  requestTimeoutForTier,
+  SETUP_REPROBE_MS,
   shouldAvoidWasmSolo,
   shouldDegradeVisuals,
+  shouldFallbackSoloToWasm,
   type ConnectionMonitor,
 } from "./connection";
 import { renderTutorial } from "./tutorial";
@@ -310,10 +315,6 @@ function sampleInitialResourceTimings(): void {
       if (downloadMs >= 20) {
         changed = recordTransferSample(connectionMonitor, bytes, downloadMs) || changed;
       }
-      const ttfbMs = entry.responseStart - entry.requestStart;
-      if (ttfbMs > 0) {
-        changed = recordRttSample(connectionMonitor, ttfbMs) || changed;
-      }
     }
     if (changed) {
       applyConnectionTierToDocument();
@@ -328,24 +329,29 @@ async function probeConnectionPing(force = false): Promise<void> {
     return;
   }
   const now = Date.now();
-  if (!force && now - lastPingProbeAt < 45_000) {
+  if (!force && now - lastPingProbeAt < SETUP_REPROBE_MS) {
     return;
   }
   pingProbeInFlight = true;
   lastPingProbeAt = now;
   const started = performance.now();
+  const controller = new AbortController();
+  const timeoutHandle = window.setTimeout(() => controller.abort(), PING_TIMEOUT_MS);
   try {
     const response = await fetch("/api/ping", {
       method: "GET",
       cache: "no-store",
       credentials: "same-origin",
+      signal: controller.signal,
     });
     if (response.ok) {
+      await response.text();
       noteMeasuredRtt(performance.now() - started);
     }
   } catch {
     // Probe is advisory; gameplay requests handle offline fallback.
   } finally {
+    window.clearTimeout(timeoutHandle);
     pingProbeInFlight = false;
   }
 }
@@ -1012,7 +1018,7 @@ async function bootstrap(): Promise<void> {
         await syncSnapshot({ withEvents: true });
       } else if (state.agentAutoStartMode === "offline") {
         state.agentAutoStartMode = "";
-        const startRes = await sendRequest("startGame", {
+        const startRes = await startSoloWithFallback({
           name: (state.playerName || state.agentName || "LLM-Agent").trim(),
           numPlayers: state.agentSoloPlayers,
           variant: state.variant,
@@ -1272,6 +1278,42 @@ async function applyLocale(locale: LocaleCode): Promise<void> {
   render();
 }
 
+async function startSoloWithFallback(
+  payload: Record<string, unknown>,
+  expectedEpoch?: number,
+): Promise<ApiResult> {
+  const preferServerSolo =
+    shouldAvoidWasmSolo(connectionMonitor.tier, Boolean(window.trucoWasmDispatch)) && !state.localWasm;
+  if (!preferServerSolo) {
+    await enableLocalWasm();
+    return localWasmRequest("startGame", payload);
+  }
+  try {
+    await ensureSession();
+    const serverResult = await sendRequest("startGame", payload, { forceServer: true });
+    if (
+      serverResult.ok ||
+      !shouldFallbackSoloToWasm({
+        httpStatus: serverResult.httpStatus,
+        errorCode: serverResult.error_code,
+      })
+    ) {
+      return serverResult;
+    }
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error;
+    }
+    // Network/timeout/API failure on slow link: fall back transparently to
+    // local WASM so solo remains playable when the API is unreachable.
+  }
+  if (expectedEpoch !== undefined && sessionEpoch !== expectedEpoch) {
+    return { ok: false, error: "" };
+  }
+  await enableLocalWasm();
+  return localWasmRequest("startGame", payload);
+}
+
 async function submitForm(form: HTMLFormElement): Promise<void> {
   const action = form.dataset.apiAction;
   if (!action || state.busyForm) {
@@ -1311,15 +1353,17 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
       payload.name = t("invite_guest_default_name");
     }
     persistInputs(rawName ? payload : { ...payload, name: "" });
-    const preferServerSolo = shouldAvoidWasmSolo(connectionMonitor.tier, Boolean(window.trucoWasmDispatch)) && !state.localWasm;
-    if (action === "startGame" && !preferServerSolo) {
-      await enableLocalWasm();
-    } else if (isOnlineOnlyAction(action)) {
-      await ensureOnlineSession();
-    } else if (!(action === "closeSession" && state.localWasm)) {
-      await ensureSession();
+    let result: ApiResult;
+    if (action === "startGame") {
+      result = await startSoloWithFallback(payload, epochBeforeSubmit);
+    } else {
+      if (isOnlineOnlyAction(action)) {
+        await ensureOnlineSession();
+      } else if (!(action === "closeSession" && state.localWasm)) {
+        await ensureSession();
+      }
+      result = await sendRequest(action, payload);
     }
-    const result = await sendRequest(action, payload);
     if (sessionEpoch !== epochBeforeSubmit && action !== "closeSession") {
       return;
     }
@@ -1479,11 +1523,13 @@ async function refreshPublicQueueCounts(signal?: AbortSignal): Promise<void> {
 async function sendRequest(
   action: string,
   body?: Record<string, unknown>,
-  options?: { withSession?: boolean; retryOnSessionMiss?: boolean; signal?: AbortSignal },
+  options?: { withSession?: boolean; retryOnSessionMiss?: boolean; signal?: AbortSignal; forceServer?: boolean },
 ): Promise<ApiResult> {
   const withSession = options?.withSession ?? true;
   const retryOnSessionMiss = options?.retryOnSessionMiss ?? true;
-  const avoidWasmSolo = shouldAvoidWasmSolo(connectionMonitor.tier, Boolean(window.trucoWasmDispatch));
+  const avoidWasmSolo =
+    Boolean(options?.forceServer) ||
+    shouldAvoidWasmSolo(connectionMonitor.tier, Boolean(window.trucoWasmDispatch));
   if ((state.localWasm || (action === "startGame" && !avoidWasmSolo)) && !isOnlineOnlyAction(action)) {
     return localWasmRequest(action, body);
   }
@@ -1499,25 +1545,49 @@ async function sendRequest(
   }
 
   let response: Response;
+  let rawText: string;
   apiCallCount++;
   const reqStartedAt = performance.now();
+  const reqTimeoutMs = requestTimeoutForTier(connectionMonitor.tier);
+  const reqController = new AbortController();
+  let timedOut = false;
+  const externalSignal = options?.signal;
+  const onExternalAbort = (): void => reqController.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      reqController.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  const timeoutHandle = window.setTimeout(() => {
+    timedOut = true;
+    reqController.abort();
+  }, reqTimeoutMs);
   try {
     response = await fetch(`/api/${action}`, {
       method: "POST",
       headers,
       body: body ? JSON.stringify(body) : undefined,
       credentials: "same-origin",
-      signal: options?.signal,
+      signal: reqController.signal,
     });
+    rawText = await response.text();
   } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
+    if (timedOut) {
+      noteMeasuredRtt(reqTimeoutMs);
+      throw new Error(t("error_fetch"));
+    }
+    if (externalSignal?.aborted || (error instanceof DOMException && error.name === "AbortError")) {
       throw error;
     }
     throw new Error(t("error_fetch"));
+  } finally {
+    window.clearTimeout(timeoutHandle);
+    externalSignal?.removeEventListener("abort", onExternalAbort);
   }
   noteMeasuredRtt(performance.now() - reqStartedAt);
 
-  const rawText = await response.text();
   let parsed: unknown = {};
   try {
     parsed = rawText ? JSON.parse(rawText) : {};
@@ -1529,6 +1599,7 @@ async function sendRequest(
   }
 
   const result = normalizeApiResult(parsed);
+  result.httpStatus = response.status;
   if (response.ok) {
     return result;
   }
@@ -1540,7 +1611,12 @@ async function sendRequest(
   ) {
     clearSession();
     await ensureSession(true);
-    return sendRequest(action, body, { withSession, retryOnSessionMiss: false, signal: options?.signal });
+    return sendRequest(action, body, {
+      withSession,
+      retryOnSessionMiss: false,
+      signal: options?.signal,
+      forceServer: options?.forceServer,
+    });
   }
 
   return result;
@@ -4442,6 +4518,7 @@ function syncRefreshLoop(): void {
   const view = currentView();
   const delays = pollDelaysForTier(connectionMonitor.tier);
   let delay = 0;
+  let setupReprobeOnly = false;
   if (state.queue?.phase === "waiting") {
     // Waiting-screen poll: doubles as the queue heartbeat (the server
     // expires entries whose polls stop) and the waiting clock tick.
@@ -4452,13 +4529,26 @@ function syncRefreshLoop(): void {
   } else if (view === "game" && needsOfflinePolling()) {
     delay = delays.offlineCpuMs;
   } else if (view === "setup" && !state.localWasm && state.initialized) {
-    delay = delays.queueCountsMs;
+    if (delays.queueCountsMs > 0) {
+      delay = delays.queueCountsMs;
+    } else {
+      // In very-slow, pause queue-count polling but still run a tiny 11B
+      // /api/ping probe periodically so silent network recovery (e.g. on
+      // Safari/iOS without navigator.connection change events) resumes counts.
+      delay = SETUP_REPROBE_MS;
+      setupReprobeOnly = true;
+    }
   }
   if (delay === 0) {
     return;
   }
   if (consecutivePollFailures > 0) {
-    delay = Math.max(delay, pollRetryBackoffMs(connectionMonitor.tier, consecutivePollFailures));
+    if (state.queue?.phase === "waiting") {
+      // Strictly cap queue retry backoff well below the 30s server heartbeat TTL.
+      delay = queueRetryBackoffMs(connectionMonitor.tier, consecutivePollFailures);
+    } else if (!setupReprobeOnly) {
+      delay = Math.max(delay, pollRetryBackoffMs(connectionMonitor.tier, consecutivePollFailures));
+    }
   }
 
   refreshTimer = window.setTimeout(async () => {
@@ -4482,6 +4572,16 @@ function syncRefreshLoop(): void {
         if (pollEpoch !== sessionEpoch || controller.signal.aborted) {
           return;
         }
+      } else if (setupReprobeOnly && currentView() === "setup" && !isOnlineMode() && !state.localWasm) {
+        await probeConnectionPing(true);
+        if (pollEpoch !== sessionEpoch || controller.signal.aborted) {
+          return;
+        }
+        if (pollDelaysForTier(connectionMonitor.tier).queueCountsMs > 0) {
+          await refreshPublicQueueCounts(controller.signal);
+        }
+        syncRefreshLoop();
+        return;
       } else if (currentView() === "setup" && !isOnlineMode() && !state.localWasm) {
         await refreshPublicQueueCounts(controller.signal);
         if (pollEpoch !== sessionEpoch || controller.signal.aborted) {

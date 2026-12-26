@@ -70,8 +70,8 @@ O detector (`browser-edition/web/connection.ts`) combina três sinais complement
    - Calcula taxa real `bytes / duração` (`encodedBodySize || transferSize` sobre `responseEnd - responseStart`) quando `duration > 0` e não veio de cache (`transferSize > 0`).
    - Zero bytes extras gastos em probe sintético no boot.
 3. **Medição ativa e contínua de RTT:**
-   - **Passiva em toda chamada `/api/*`**: `sendRequest()` mede `performance.now()` de cada requisição real e atualiza uma média móvel exponencial (EWMA, $\alpha = 0,35$).
-   - **Probe leve `GET /api/ping`**: retorna `200 OK` com `{"ok":true}` (11 bytes, `Cache-Control: no-store`, sem gzip para não distorcer latência). Executado apenas quando não há amostra recente (boot a partir de cache, retorno de aba oculta ou evento `online` do navegador) — nunca concorre com jogadas.
+   - **Passiva em toda chamada `/api/*`**: `sendRequest()` mede `performance.now()` de cada requisição real até o corpo completo chegar (capturando também o tempo de transferência em links lentos) e atualiza uma média móvel exponencial (EWMA, $\alpha = 0,35$).
+   - **Probe leve `GET /api/ping`**: retorna `200 OK` com `{"ok":true}` (11 bytes, `Cache-Control: no-store`, sem gzip para não distorcer latência), com timeout próprio de 10 s. Executado quando não há amostra recente (boot a partir de cache, retorno de aba oculta, evento `online` ou a cada 45 s ocioso na tela inicial em `very-slow` para detectar melhora silenciosa inclusive no Safari/iOS).
 
 ### 2.3 Classificação em três faixas e histerese
 
@@ -159,8 +159,10 @@ Margem de segurança de > 3x abaixo do teto de 100 KB (~5 s em GPRS de 40 kbps).
 3. **Polling e timeouts adaptativos:**
    - Intervalos escalam automaticamente por faixa (`fast` / `slow` / `very-slow`): em `very-slow`, polling online sobe de 900 ms → 4.000 ms (7.500 ms ocioso), CPU solo de 420 ms → 1.500 ms, fila pública de 1.000 ms → 5.000 ms (bem abaixo do TTL de 30 s da fila documentado em `PRIVACY.md`), e contagem de fila na tela inicial é pausada no fundo.
    - Timeouts do servidor HTTP ampliados (`ReadTimeout: 20s`, `WriteTimeout: 30s`, `IdleTimeout: 60s`) e timeout de estágio de boot no cliente escalado (`15s / 30s / 45s`).
-4. **Recuperação automática após quedas transitórias (NAT de operadora):**
-   - Erros de rede no loop de polling usam *backoff* exponencial limitado (em vez de interromper o polling até reload manual), e o evento `window.online` dispara re-probe imediato + ressincronização da mesa.
+4. **Recuperação automática após quedas transitórias (NAT de operadora) e fallback no solo:**
+   - Cada requisição `/api/*` tem timeout por faixa (`15s / 25s / 35s`) para impedir que sockets meio-abertos (*blackhole* de NAT 2G) travem a mesa ou botões.
+   - Erros de rede no loop de polling usam *backoff* exponencial limitado (em vez de interromper o polling até reload manual), com teto estrito de **6 s** na fila pública (garantindo 4–5 tentativas dentro do TTL de 30 s da fila) e ressincronização imediata no evento `window.online`.
+   - Se o solo roteado no servidor em `slow`/`very-slow` falhar por rede/timeout/5xx/`session_limit_reached`, o cliente cai automaticamente no motor WASM local sem exigir ação do usuário.
 
 ### 5.2 Evolução planejada (Fases 2 e 3)
 
@@ -177,8 +179,8 @@ Margem de segurança de > 3x abaixo do teto de 100 KB (~5 s em GPRS de 40 kbps).
 
 | Asset | Comportamento em `fast` | Comportamento em `slow` | Comportamento em `very-slow` |
 |---|---|---|---|
-| Fontes `.woff2` (DM Sans / DM Serif) | Carregamento assíncrono (`font-display: swap`, sem `<link rel="preload">` bloqueante) | Stack tipográfico do sistema (browser não baixa `.woff2`) | Stack tipográfico do sistema |
-| `truco.wasm` (3,5 MB) | Carregado sob demanda no 1º solo (ou offline) | **Ignorado** no solo online-reachable (usa API Go) | **Ignorado** no solo online-reachable (usa API Go) |
+| Fontes `.woff2` (DM Sans / DM Serif) | Carregamento assíncrono (`font-display: swap`, sem `<link rel="preload">` bloqueante — trade-off: breve FOUT na 1ª visita em rede rápida, já coberto pelo `swap`) | Stack tipográfico do sistema (browser não baixa `.woff2`) | Stack tipográfico do sistema |
+| `truco.wasm` (3,5 MB) | Carregado sob demanda no 1º solo (ou offline) | **Ignorado** no solo online-reachable (usa API Go; fallback automático p/ WASM se API falhar) | **Ignorado** no solo online-reachable (usa API Go; fallback automático p/ WASM se API falhar) |
 | `wasm_exec.js` (5 KB) | `defer` (não bloqueia parse do HTML) | `defer` (não executado para solo) | `defer` (não executado para solo) |
 | Animações, confete, shake, blur | Ativos (respeitando `prefers-reduced-motion`) | Ativos | **Desativados automaticamente** (`data-net-tier="very-slow"`) |
 | Sons da mesa (`sound.ts`) | Síntese WebAudio (0 B de rede) | Síntese WebAudio (0 B de rede) | Síntese WebAudio (0 B de rede) |

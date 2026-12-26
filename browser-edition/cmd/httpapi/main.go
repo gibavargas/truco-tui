@@ -1002,7 +1002,7 @@ func shouldGzipRequest(r *http.Request) bool {
 	if r.Method == http.MethodHead {
 		return false
 	}
-	if r.URL.Path == "/api/ping" {
+	if strings.TrimSuffix(r.URL.Path, "/") == "/api/ping" {
 		return false
 	}
 	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {

@@ -58,6 +58,13 @@ export const UPGRADE_CONFIRM_SAMPLES = 3;
 /** Consecutive slow samples required before downgrading from fast -> slow. */
 export const SLOW_DOWNGRADE_SAMPLES = 2;
 
+/** Interval to probe /api/ping while idle on setup in very-slow so silent network recovery is detected. */
+export const SETUP_REPROBE_MS = 45_000;
+/** Timeout for the lightweight /api/ping probe so a blackholed socket never wedges probing. */
+export const PING_TIMEOUT_MS = 10_000;
+/** Max retry backoff while waiting in the public queue (well below the 30s server queueHeartbeatTTL). */
+export const QUEUE_HEARTBEAT_BACKOFF_CAP_MS = 6_000;
+
 const EWMA_ALPHA = 0.35;
 
 export function tierSeverity(tier: ConnectionTier): number {
@@ -221,11 +228,14 @@ export function recordRttSample(monitor: ConnectionMonitor, rttMs: number): bool
   } else {
     monitor.ewmaRttMs = EWMA_ALPHA * rttMs + (1 - EWMA_ALPHA) * monitor.ewmaRttMs;
   }
-  // Use the raw sample to detect sudden GPRS spikes quickly, and the EWMA to
-  // confirm sustained recovery before upgrading.
+  // Take the worse of the raw sample and the EWMA so:
+  // - sudden GPRS spikes downgrade quickly,
+  // - a still-slow raw sample can never count as a recovery sample even while
+  //   the EWMA is warming up, and
+  // - upgrades require both raw and smoothed RTT to be in a faster tier.
   const spikeTier = classifyConnectionSample({ rttMs });
   const ewmaTier = classifyConnectionSample({ rttMs: monitor.ewmaRttMs });
-  const effective = tierSeverity(spikeTier) > tierSeverity(monitor.tier) ? spikeTier : ewmaTier;
+  const effective = worseTier(spikeTier, ewmaTier);
   return reconcileTier(monitor, effective, false);
 }
 
@@ -289,6 +299,19 @@ export function bootTimeoutForTier(tier: ConnectionTier): number {
   }
 }
 
+/** Per-request fetch timeout so carrier NAT blackholes cannot freeze gameplay or busy buttons. */
+export function requestTimeoutForTier(tier: ConnectionTier): number {
+  switch (tier) {
+    case "very-slow":
+      return 35_000;
+    case "slow":
+      return 25_000;
+    case "fast":
+    default:
+      return 15_000;
+  }
+}
+
 /**
  * Avoids downloading the ~3.5 MB truco.wasm on slow connections when the HTTP
  * API is available to run solo matches server-side. If WASM is already loaded
@@ -296,6 +319,26 @@ export function bootTimeoutForTier(tier: ConnectionTier): number {
  */
 export function shouldAvoidWasmSolo(tier: ConnectionTier, wasmAlreadyLoaded: boolean): boolean {
   return !wasmAlreadyLoaded && tier !== "fast";
+}
+
+/**
+ * Decides whether a failed server-side startGame on a slow connection should
+ * automatically fall back to the local WASM engine. Network/timeout failures,
+ * 5xx responses, and session capacity limits fall back; client validation
+ * errors (e.g. 400 invalid_variant) stay surfaced directly.
+ */
+export function shouldFallbackSoloToWasm(options: {
+  networkFailure?: boolean;
+  httpStatus?: number;
+  errorCode?: string;
+}): boolean {
+  if (options.networkFailure) {
+    return true;
+  }
+  if (typeof options.httpStatus === "number" && options.httpStatus >= 500) {
+    return true;
+  }
+  return options.errorCode === "session_limit_reached";
 }
 
 /** Disables decorative confetti, shake, blur, and heavy transitions on 2G/GPRS. */
@@ -308,12 +351,23 @@ export function shouldDeferFonts(tier: ConnectionTier): boolean {
   return tier !== "fast";
 }
 
-/** Bounded exponential backoff for transient poll failures (carrier NAT drops). */
+/** Bounded exponential backoff for transient match/setup poll failures (carrier NAT drops). */
 export function pollRetryBackoffMs(tier: ConnectionTier, consecutiveFailures: number): number {
   const n = Math.max(1, Math.floor(consecutiveFailures));
   const base = tier === "very-slow" ? 4000 : tier === "slow" ? 2500 : 1500;
   const cap = tier === "very-slow" ? 30_000 : tier === "slow" ? 20_000 : 12_000;
   return Math.min(cap, base * Math.pow(2, Math.min(n - 1, 4)));
+}
+
+/**
+ * Bounded retry backoff while waiting in the public matchmaking queue.
+ * Strictly capped well below the 30s server queueHeartbeatTTL so transient
+ * drops never cause the client to self-expire from the queue.
+ */
+export function queueRetryBackoffMs(tier: ConnectionTier, consecutiveFailures: number): number {
+  const n = Math.max(1, Math.floor(consecutiveFailures));
+  const base = tier === "very-slow" ? 3500 : tier === "slow" ? 2500 : 1500;
+  return Math.min(QUEUE_HEARTBEAT_BACKOFF_CAP_MS, base + (n - 1) * 1500);
 }
 
 interface NavigatorConnectionLike {

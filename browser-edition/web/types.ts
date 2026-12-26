@@ -237,6 +237,7 @@ export interface ApiResult {
   ok: boolean;
   error?: string;
   error_code?: string;
+  httpStatus?: number;
   sessionId?: string;
   rev?: string;
   unchanged?: boolean;

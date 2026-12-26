@@ -126,7 +126,51 @@ const conn = await import(pathToFileURL(outfile).href);
   const b2 = conn.pollRetryBackoffMs("very-slow", 2);
   const b10 = conn.pollRetryBackoffMs("very-slow", 10);
   assert.ok(b2 > b1);
-  assert.equal(b10, 30_000, "backoff must be capped");
+  assert.equal(b10, 30_000, "non-queue backoff must be capped at 30s");
+
+  // Queue heartbeat backoff MUST stay well below the 30s server queueHeartbeatTTL.
+  for (const tier of ["fast", "slow", "very-slow"]) {
+    const q1 = conn.queueRetryBackoffMs(tier, 1);
+    const q10 = conn.queueRetryBackoffMs(tier, 10);
+    assert.ok(q1 >= 1500 && q1 <= conn.QUEUE_HEARTBEAT_BACKOFF_CAP_MS);
+    assert.equal(q10, conn.QUEUE_HEARTBEAT_BACKOFF_CAP_MS, `queue backoff for ${tier} must cap at 6s`);
+  }
+
+  // Per-request timeout scales by tier so NAT blackholes cannot wedge the UI.
+  assert.equal(conn.requestTimeoutForTier("fast"), 15_000);
+  assert.equal(conn.requestTimeoutForTier("slow"), 25_000);
+  assert.equal(conn.requestTimeoutForTier("very-slow"), 35_000);
+  assert.equal(conn.SETUP_REPROBE_MS, 45_000);
+  assert.equal(conn.PING_TIMEOUT_MS, 10_000);
+}
+
+// 7. Regression: still-slow raw samples must NEVER count as recovery while EWMA is warming up.
+{
+  const monitor = conn.createConnectionMonitor();
+  // Seed low EWMA on fast link.
+  conn.recordRttSample(monitor, 50);
+  assert.equal(monitor.tier, "fast");
+  // Two 360ms samples (>= 350ms slow threshold) downgrade fast -> slow while EWMA is still < 350ms.
+  conn.recordRttSample(monitor, 360);
+  conn.recordRttSample(monitor, 360);
+  assert.equal(monitor.tier, "slow");
+  // Continued 360ms samples must stay in slow and never accumulate recovery credit.
+  for (let i = 0; i < 6; i++) {
+    conn.recordRttSample(monitor, 360);
+    assert.equal(monitor.tier, "slow", `iteration ${i}: slow sample must not trigger upgrade`);
+    assert.equal(monitor.consecutiveBetter, 0, `iteration ${i}: slow sample must not increment consecutiveBetter`);
+  }
+}
+
+// 8. Solo server-to-WASM fallback policy (Blocker 2).
+{
+  assert.equal(conn.shouldFallbackSoloToWasm({ networkFailure: true }), true);
+  assert.equal(conn.shouldFallbackSoloToWasm({ httpStatus: 502 }), true);
+  assert.equal(conn.shouldFallbackSoloToWasm({ httpStatus: 503, errorCode: "session_limit_reached" }), true);
+  assert.equal(conn.shouldFallbackSoloToWasm({ errorCode: "session_limit_reached" }), true);
+  // Client validation errors must stay surfaced instead of silently falling back.
+  assert.equal(conn.shouldFallbackSoloToWasm({ httpStatus: 400, errorCode: "invalid_variant" }), false);
+  assert.equal(conn.shouldFallbackSoloToWasm({ httpStatus: 422, errorCode: "start_game_failed" }), false);
 }
 
 console.log("connection tests passed");
