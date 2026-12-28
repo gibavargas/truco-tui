@@ -60,9 +60,11 @@ cat <<'EOF' | sort >"$tmp_expected"
 ./fonts/dm-serif-display-latin-ext.woff2
 ./fonts/dm-serif-display-latin.woff2
 ./index.html
+./manifest.webmanifest
 ./og-image.png
 ./robots.txt
 ./sitemap.xml
+./sw.js
 EOF
 printf '%s\n' "$css_assets" "$js_assets" "$wasm_assets" "$wasm_exec_assets" >>"$tmp_expected"
 sort -o "$tmp_expected" "$tmp_expected"
@@ -112,6 +114,8 @@ if command -v curl >/dev/null 2>&1 && [[ -x "$api_bin" ]]; then
   fi
 
   curl -fsS "http://127.0.0.1:${port}/" >/dev/null
+  curl -fsS "http://127.0.0.1:${port}/manifest.webmanifest" >/dev/null
+  curl -fsS "http://127.0.0.1:${port}/sw.js" >/dev/null
   curl -fsS "http://127.0.0.1:${port}/favicon.ico" >/dev/null
   curl -fsS "http://127.0.0.1:${port}/og-image.png" >/dev/null
   curl -fsS "http://127.0.0.1:${port}/robots.txt" >/dev/null

@@ -183,6 +183,9 @@ export function resolveView(
     return "game";
   }
   const mode = bundle.mode || "idle";
+  if (mode === "spectator" && bundle.lobby) {
+    return bundle.lobby.started ? "starting" : "lobby";
+  }
   const inOnlineSession = mode.includes("lobby") || mode.includes("match");
   if (inOnlineSession && (bundle.lobby?.started || mode.includes("match") || matchStartedSeen)) {
     return "starting";

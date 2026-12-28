@@ -28,16 +28,27 @@ type wasmEvent struct {
 }
 
 type actionSnapshot struct {
-	LocalPlayerID   int  `json:"local_player_id"`
-	LocalTeam       int  `json:"local_team"`
-	CanPlayCard     bool `json:"can_play_card"`
-	CanPlayFaceDown bool `json:"can_play_face_down"`
-	CanAskOrRaise   bool `json:"can_ask_or_raise"`
-	MustRespond     bool `json:"must_respond"`
-	CanAccept       bool `json:"can_accept"`
-	CanRefuse       bool `json:"can_refuse"`
-	CanNewHand      bool `json:"can_new_hand"`
-	CanCloseSession bool `json:"can_close_session"`
+	LocalPlayerID     int  `json:"local_player_id"`
+	LocalTeam         int  `json:"local_team"`
+	CanPlayCard       bool `json:"can_play_card"`
+	CanPlayFaceDown   bool `json:"can_play_face_down"`
+	CanAskOrRaise     bool `json:"can_ask_or_raise"`
+	MustRespond       bool `json:"must_respond"`
+	CanAccept         bool `json:"can_accept"`
+	CanRefuse         bool `json:"can_refuse"`
+	CanNewHand        bool `json:"can_new_hand"`
+	CanSendSignal     bool `json:"can_send_signal,omitempty"`
+	CanRequestRematch bool `json:"can_request_rematch,omitempty"`
+	CanCloseSession   bool `json:"can_close_session"`
+}
+
+type seriesSnapshot struct {
+	Team0Wins     int   `json:"team0_wins"`
+	Team1Wins     int   `json:"team1_wins"`
+	MatchesPlayed int   `json:"matches_played"`
+	TargetWins    int   `json:"target_wins"`
+	RematchVotes  []int `json:"rematch_votes,omitempty"`
+	RematchNeeded int   `json:"rematch_needed,omitempty"`
 }
 
 type wasmBundle struct {
@@ -50,6 +61,7 @@ type wasmBundle struct {
 	Locale  string          `json:"locale"`
 	Variant string          `json:"variant,omitempty"`
 	Match   *truco.Snapshot `json:"match,omitempty"`
+	Series  *seriesSnapshot `json:"series,omitempty"`
 	UI      struct {
 		Actions actionSnapshot `json:"actions"`
 	} `json:"ui"`
@@ -83,12 +95,19 @@ var chatLimiter = chatguard.NewDefaultLimiter()
 // appcore.Runtime.variant: the running match decides what the bundle
 // reports, and this is the fallback before/after one exists.
 var variant = truco.VariantPaulista
+var cpuProfile = truco.CPUProfileEquilibrado
+var seriesWins [2]int
+var seriesMatches int
+var seriesRecorded bool
+var lastPlayerName string
+var lastNumPlayers = 2
 
 // errInvalidVariant marks a startGame payload whose "variant" is not a rule
 // set the engine knows. dispatch reports it with the same error code the
 // server uses (browser-edition/cmd/httpapi startGame), instead of the
 // generic game_action_failed.
 var errInvalidVariant = errors.New("invalid_variant")
+var errInvalidCPUProfile = errors.New("invalid_cpu_profile")
 
 func main() {
 	js.Global().Set("trucoWasmInit", js.FuncOf(initGame))
@@ -103,6 +122,12 @@ func initGame(js.Value, []js.Value) any {
 	game = nil
 	locale = "pt-BR"
 	variant = truco.VariantPaulista
+	cpuProfile = truco.CPUProfileEquilibrado
+	seriesWins = [2]int{}
+	seriesMatches = 0
+	seriesRecorded = false
+	lastPlayerName = ""
+	lastNumPlayers = 2
 	events = nil
 	nextEvent = 0
 	chatLimiter = chatguard.NewDefaultLimiter()
@@ -147,9 +172,17 @@ func dispatch(_ js.Value, args []js.Value) any {
 		err = tickCPU(12)
 	case "sendChat":
 		err = sendChat(payload)
+	case "sendSignal":
+		err = sendSignal(payload)
+	case "requestRematch":
+		err = requestRematch()
 	case "closeSession", "reset":
 		game = nil
 		variant = truco.VariantPaulista
+		cpuProfile = truco.CPUProfileEquilibrado
+		seriesWins = [2]int{}
+		seriesMatches = 0
+		seriesRecorded = false
 		emit("session_closed", nil)
 		return encode(wasmResult{OK: true, SessionClosed: true})
 	default:
@@ -159,8 +192,12 @@ func dispatch(_ js.Value, args []js.Value) any {
 		code := "game_action_failed"
 		if errors.Is(err, errInvalidVariant) {
 			code = "invalid_variant"
+		} else if errors.Is(err, errInvalidCPUProfile) {
+			code = "invalid_cpu_profile"
 		} else if action == "sendChat" {
 			code = "send_chat_failed"
+		} else if action == "sendSignal" {
+			code = "signal_failed"
 		}
 		return encode(failResult(err.Error(), code))
 	}
@@ -193,13 +230,75 @@ func startGame(payload map[string]any) error {
 		// down, so a match already in progress survives the request.
 		return err
 	}
+	prof, err := parseCPUProfile(payload)
+	if err != nil {
+		return err
+	}
 	names, cpus := offlinePlayers(name, n, locale)
 	game, err = truco.NewGameWithVariant(names, cpus, v)
 	if err != nil {
 		return err
 	}
+	_ = game.SetCPUProfile(prof)
 	variant = game.Variant().Normalize()
+	cpuProfile = prof
+	lastPlayerName = name
+	lastNumPlayers = n
+	if !boolValue(payload, "keepSeries") {
+		seriesWins = [2]int{}
+		seriesMatches = 0
+	}
+	seriesRecorded = false
 	emit("session_ready", map[string]any{"mode": "offline_match"})
+	emit("match_updated", nil)
+	return nil
+}
+
+func parseCPUProfile(payload map[string]any) (truco.CPUProfile, error) {
+	raw, present := payload["cpuProfile"]
+	if !present || raw == nil {
+		return truco.CPUProfileEquilibrado, nil
+	}
+	text, isString := raw.(string)
+	if !isString {
+		return "", fmt.Errorf("%w: cpuProfile must be string", errInvalidCPUProfile)
+	}
+	p, err := truco.ParseCPUProfile(text)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", errInvalidCPUProfile, err)
+	}
+	return p, nil
+}
+
+func sendSignal(payload map[string]any) error {
+	if game == nil {
+		return errors.New("partida ausente")
+	}
+	raw, _ := payload["signal"].(string)
+	outcome, err := game.SendPartnerSignal(0, raw)
+	if err != nil {
+		return err
+	}
+	emit("partner_signal", map[string]any{
+		"seat":   outcome.SenderSeat,
+		"signal": outcome.Signal,
+		"caught": outcome.Caught,
+	})
+	return nil
+}
+
+func requestRematch() error {
+	if game == nil {
+		return errors.New("partida ausente")
+	}
+	names, cpus := offlinePlayers(lastPlayerName, lastNumPlayers, locale)
+	next, err := truco.NewGameWithVariant(names, cpus, variant)
+	if err != nil {
+		return err
+	}
+	_ = next.SetCPUProfile(cpuProfile)
+	game = next
+	seriesRecorded = false
 	emit("match_updated", nil)
 	return nil
 }
@@ -399,8 +498,20 @@ func bundle() wasmBundle {
 	out.Connection.Status = "idle"
 	if game != nil {
 		snap := game.Snapshot(0)
+		if snap.MatchFinished && !seriesRecorded && (snap.WinnerTeam == 0 || snap.WinnerTeam == 1) {
+			seriesRecorded = true
+			seriesWins[snap.WinnerTeam]++
+			seriesMatches++
+		}
 		out.Mode = "offline_match"
 		out.Match = &snap
+		out.Series = &seriesSnapshot{
+			Team0Wins:     seriesWins[0],
+			Team1Wins:     seriesWins[1],
+			MatchesPlayed: seriesMatches,
+			TargetWins:    2,
+			RematchNeeded: 1,
+		}
 		out.Connection.Status = "offline_match"
 		out.UI.Actions = actionsFor(snap)
 	}
@@ -421,6 +532,8 @@ func actionsFor(s truco.Snapshot) actionSnapshot {
 	out.CanPlayFaceDown = out.CanPlayCard && s.CurrentHand.Round >= 2 && !s.CurrentHand.IsMaoDeFerro
 	out.CanAskOrRaise = handActive && ((s.TurnPlayer == out.LocalPlayerID && s.PendingRaiseFor == -1 && !s.CurrentHand.MaoDeOnzePending && s.CanAskTruco) || (respondTruco && s.PendingRaiseTo < truco.TargetPoints))
 	out.CanNewHand = !s.MatchFinished
+	out.CanSendSignal = handActive && s.NumPlayers == 4 && !s.CurrentHand.IsMaoDeFerro
+	out.CanRequestRematch = s.MatchFinished
 	return out
 }
 

@@ -55,9 +55,13 @@ function privacyPt(): string {
   ${section("navegador", "3 · O que fica no seu navegador", `
     <p>O site <strong>não usa cookies</strong> nem ferramentas de analytics. Ele guarda
     apenas preferências no armazenamento local do seu navegador (localStorage):
-    idioma, variante preferida (Paulista/Mineiro), som ligado/desligado, seu apelido e, se você configurar,
-    o endereço de um relay. O código da sessão atual fica no sessionStorage e some
-    quando a aba fecha. Você pode apagar tudo isso limpando os dados do site no
+    idioma, variante preferida (Paulista/Mineiro), estilo da CPU, som ligado/desligado, seu apelido e, se você configurar,
+    o endereço de um relay. Durante uma partida ativa, um token opaco temporário de retomada
+    (expira em até 30 minutos e é apagado ao sair) também fica no localStorage para reconectar
+    a aba após queda de rede. O código da sessão atual fica no sessionStorage e some
+    quando a aba fecha. O site também pode registrar um Service Worker para guardar
+    exclusivamente arquivos estáticos técnicos do jogo (HTML/CSS/JS/WASM/fontes) em cache
+    local, sem dados pessoais nem cookies. Você pode apagar tudo isso limpando os dados do site no
     navegador — o jogo continua funcionando, só esquece as preferências.</p>
   `)}
 
@@ -163,9 +167,12 @@ function privacyEn(): string {
   ${section("browser", "3 · What stays in your browser", `
     <p>The site uses <strong>no cookies</strong> and no analytics tools. It only stores
     preferences in your browser's local storage (localStorage): language, preferred
-    variant (Paulista/Mineiro), sound on/off, your nickname and, if you set one, a relay address.
+    variant (Paulista/Mineiro), CPU style, sound on/off, your nickname and, if you set one, a relay address.
+    During an active match, a temporary opaque resume token (expires within 30 minutes and is
+    cleared on leave) is also stored in localStorage so your tab can reconnect after a network drop.
     The current session code lives in sessionStorage and disappears when the tab
-    closes. You can erase all of it by clearing the site's data in your browser —
+    closes. The site may also register a Service Worker to cache only technical static game
+    assets (HTML/CSS/JS/WASM/fonts) locally, with no personal data or cookies. You can erase all of it by clearing the site's data in your browser —
     the game keeps working, it just forgets your preferences.</p>
   `)}
 

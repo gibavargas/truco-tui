@@ -27,6 +27,7 @@ type Runtime struct {
 	client     *netp2p.ClientSession
 	game       *truco.Game
 	variant    truco.Variant
+	cpuProfile truco.CPUProfile
 	localSeat  int
 	inviteKey  string
 	seedLo     uint64
@@ -40,11 +41,16 @@ type Runtime struct {
 	events    []AppEvent
 	eventLog  []string
 
-	match              *truco.Snapshot
-	lobby              *LobbySnapshot
-	network            *NetworkSnapshot
-	nextCPUActionAfter time.Time
-	chatGuard          *chatguard.Limiter
+	match               *truco.Snapshot
+	lobby               *LobbySnapshot
+	network             *NetworkSnapshot
+	permanentCPUs       map[int]bool
+	seriesTeamWins      [2]int
+	seriesMatches       int
+	seriesRecordedMatch bool
+	rematchVotes        map[int]bool
+	nextCPUActionAfter  time.Time
+	chatGuard           *chatguard.Limiter
 }
 
 func NewRuntime() *Runtime {
@@ -111,7 +117,13 @@ func (r *Runtime) DispatchIntent(intent AppIntent) error {
 		return r.createHostLocked(payload)
 
 	case IntentStartHostedMatch:
-		return r.startHostedMatchLocked()
+		var payload StartHostedMatchPayload
+		if len(strings.TrimSpace(string(intent.Payload))) > 0 {
+			if err := decodeIntentPayload(intent.Payload, &payload); err != nil {
+				return r.failLocked("invalid_intent", err)
+			}
+		}
+		return r.startHostedMatchWithOptionsLocked(payload)
 
 	case IntentJoinSession:
 		var payload JoinSessionPayload
@@ -164,6 +176,16 @@ func (r *Runtime) DispatchIntent(intent AppIntent) error {
 			return r.failLocked("invalid_intent", errors.New("target_seat obrigatório"))
 		}
 		return r.requestReplacementInviteLocked(*raw.TargetSeat)
+
+	case IntentRequestRematch:
+		return r.requestRematchLocked()
+
+	case IntentSendSignal:
+		var payload SendSignalPayload
+		if err := decodeIntentPayload(intent.Payload, &payload); err != nil {
+			return r.failLocked("invalid_intent", err)
+		}
+		return r.sendSignalLocked(payload.Signal)
 
 	case IntentCloseSession:
 		r.clearErrorLocked()
@@ -261,6 +283,7 @@ func (r *Runtime) snapshotBundleLocked() SnapshotBundle {
 		Variant:  string(r.currentVariantLocked(match, lobby)),
 		Match:    match,
 		Lobby:    lobby,
+		Series:   r.seriesSnapshotLocked(),
 		UI:       r.uiStateLocked(match, lobby),
 		Connection: ConnectionSnapshot{
 			Status:       r.mode,
@@ -387,9 +410,15 @@ func (r *Runtime) detachSessionLocked() (*netp2p.HostSession, *netp2p.ClientSess
 	r.client = nil
 	r.game = nil
 	r.variant = truco.VariantPaulista
+	r.cpuProfile = truco.CPUProfileEquilibrado
 	r.match = nil
 	r.lobby = nil
 	r.network = nil
+	r.permanentCPUs = nil
+	r.seriesTeamWins = [2]int{}
+	r.seriesMatches = 0
+	r.seriesRecordedMatch = false
+	r.rematchVotes = nil
 	r.mode = ModeIdle
 	r.localSeat = -1
 	r.inviteKey = ""
@@ -410,6 +439,10 @@ func (r *Runtime) startOfflineLocked(payload NewOfflineGamePayload) error {
 	if err != nil {
 		return r.failLocked("invalid_variant", err)
 	}
+	profile, err := truco.ParseCPUProfile(payload.CPUProfile)
+	if err != nil {
+		return r.failLocked("invalid_cpu_profile", err)
+	}
 	r.teardownSessionLocked()
 	r.clearErrorLocked()
 
@@ -424,7 +457,9 @@ func (r *Runtime) startOfflineLocked(payload NewOfflineGamePayload) error {
 	if err != nil {
 		return r.failLocked("create_offline_failed", err)
 	}
+	_ = game.SetCPUProfile(profile)
 	r.variant = variant
+	r.cpuProfile = profile
 	r.game = game
 	r.mode = ModeOfflineMatch
 	r.localSeat = 0
@@ -496,16 +531,71 @@ func (r *Runtime) createHostLocked(payload CreateHostPayload) error {
 }
 
 func (r *Runtime) startHostedMatchLocked() error {
+	return r.startHostedMatchWithOptionsLocked(StartHostedMatchPayload{})
+}
+
+func (r *Runtime) startHostedMatchWithOptionsLocked(payload StartHostedMatchPayload) error {
 	if r.host == nil {
 		return r.failLocked("invalid_state", errors.New("host ausente"))
 	}
-	if err := r.host.StartGame(); err != nil {
-		return r.failLocked("start_hosted_match_failed", err)
+	profile, err := truco.ParseCPUProfile(payload.CPUProfile)
+	if err != nil {
+		return r.failLocked("invalid_cpu_profile", err)
 	}
-	game, err := truco.NewGameWithVariant(r.host.Slots(), make([]bool, len(r.host.Slots())), r.variant)
+	var cpuFlags []bool
+	if payload.FillWithCPU {
+		slots := r.host.Slots()
+		cpuNames := make([]string, len(slots))
+		isEN := strings.HasPrefix(strings.ToLower(r.activeLocale()), "en")
+		for i := range cpuNames {
+			if isEN {
+				switch i {
+				case 1:
+					cpuNames[i] = "CPU-opp-1"
+				case 2:
+					cpuNames[i] = "CPU-partner"
+				case 3:
+					cpuNames[i] = "CPU-opp-2"
+				default:
+					cpuNames[i] = fmt.Sprintf("CPU-%d", i+1)
+				}
+			} else {
+				switch i {
+				case 1:
+					cpuNames[i] = "CPU-adv-1"
+				case 2:
+					cpuNames[i] = "CPU-amiga"
+				case 3:
+					cpuNames[i] = "CPU-adv-2"
+				default:
+					cpuNames[i] = fmt.Sprintf("CPU-%d", i+1)
+				}
+			}
+		}
+		cpuFlags, err = r.host.StartGameWithCPUFill(cpuNames)
+		if err != nil {
+			return r.failLocked("start_hosted_match_failed", err)
+		}
+	} else {
+		if err := r.host.StartGame(); err != nil {
+			return r.failLocked("start_hosted_match_failed", err)
+		}
+		cpuFlags = make([]bool, len(r.host.Slots()))
+	}
+	game, err := truco.NewGameWithVariant(r.host.Slots(), cpuFlags, r.variant)
 	if err != nil {
 		return r.failLocked("create_host_game_failed", err)
 	}
+	_ = game.SetCPUProfile(profile)
+	r.cpuProfile = profile
+	r.permanentCPUs = map[int]bool{}
+	for i, isCPU := range cpuFlags {
+		if isCPU {
+			r.permanentCPUs[i] = true
+		}
+	}
+	r.rematchVotes = map[int]bool{}
+	r.seriesRecordedMatch = false
 	r.clearErrorLocked()
 	r.game = game
 	r.mode = ModeHostMatch
@@ -690,6 +780,23 @@ func (r *Runtime) requestReplacementInviteLocked(targetSeat int) error {
 func (r *Runtime) setMatchLocked(s truco.Snapshot) {
 	prev := r.match
 	r.match = &s
+	if s.MatchFinished && !r.seriesRecordedMatch && (s.WinnerTeam == 0 || s.WinnerTeam == 1) {
+		r.seriesRecordedMatch = true
+		r.seriesTeamWins[s.WinnerTeam]++
+		r.seriesMatches++
+		r.rematchVotes = map[int]bool{}
+	} else if !s.MatchFinished && prev != nil && prev.MatchFinished {
+		r.seriesRecordedMatch = false
+		r.rematchVotes = map[int]bool{}
+	}
+	if r.mode == ModeClientMatch {
+		r.permanentCPUs = map[int]bool{}
+		for _, p := range s.Players {
+			if p.CPU && !p.ProvisionalCPU {
+				r.permanentCPUs[p.ID] = true
+			}
+		}
+	}
 	r.scheduleNextCPUPaceLocked(prev, &s)
 	r.queueEventLocked(EventMatchUpdated, s)
 	r.maybeEmitPartnerQuestionLocked()
@@ -932,6 +1039,46 @@ func (r *Runtime) queueRawNetEventLocked(ev string, isHost bool) bool {
 			}
 		}
 	}
+	if strings.HasPrefix(ev, "[partner_signal] ") {
+		parts := strings.Fields(strings.TrimPrefix(ev, "[partner_signal] "))
+		if len(parts) >= 3 {
+			seatIdx, err := strconv.Atoi(parts[0])
+			if err == nil {
+				r.queueEventLocked(EventPartnerSignal, map[string]any{
+					"seat":   seatIdx,
+					"signal": parts[1],
+					"caught": parts[2] == "1",
+				})
+				return false
+			}
+		}
+	}
+	if strings.HasPrefix(ev, "[rematch_update] ") {
+		raw := strings.TrimPrefix(ev, "[rematch_update] ")
+		var data struct {
+			Votes         []int       `json:"votes"`
+			SeriesScore   map[int]int `json:"series_score"`
+			SeriesMatches int         `json:"series_matches"`
+		}
+		if err := json.Unmarshal([]byte(raw), &data); err == nil {
+			r.rematchVotes = map[int]bool{}
+			for _, v := range data.Votes {
+				r.rematchVotes[v] = true
+			}
+			if data.SeriesScore != nil {
+				r.seriesTeamWins[0] = data.SeriesScore[0]
+				r.seriesTeamWins[1] = data.SeriesScore[1]
+			}
+			if data.SeriesMatches > 0 {
+				r.seriesMatches = data.SeriesMatches
+			}
+			r.queueEventLocked(EventRematchUpdated, map[string]any{
+				"votes":          data.Votes,
+				"series_matches": data.SeriesMatches,
+			})
+			return false
+		}
+	}
 	if strings.HasPrefix(ev, "[erro] ") {
 		msg := strings.TrimPrefix(ev, "[erro] ")
 		r.queueEventLocked(EventError, &AppError{Code: "remote_error", Message: msg})
@@ -984,6 +1131,16 @@ func (r *Runtime) runHostActionLoop(gen uint64, host *netp2p.HostSession) {
 			if r.closed || gen != r.sessionGen || r.host != host || r.game == nil {
 				r.mu.Unlock()
 				return
+			}
+			if action.Action == "signal" {
+				r.handleHostSignalLocked(action.Seat, action.Signal)
+				r.mu.Unlock()
+				continue
+			}
+			if action.Action == "rematch" {
+				r.handleHostRematchVoteLocked(action.Seat)
+				r.mu.Unlock()
+				continue
 			}
 			if err := applyRemoteAction(r.game, action); err != nil {
 				host.SendSystemToSeat(action.Seat, err.Error())
@@ -1309,7 +1466,7 @@ func (r *Runtime) syncProvisionalCPUsLocked() bool {
 	changed := false
 	snap := r.game.Snapshot(r.localSeat)
 	for i := range snap.Players {
-		if i == 0 {
+		if i == 0 || r.permanentCPUs[i] {
 			continue
 		}
 		playerID := snap.Players[i].ID
@@ -1382,21 +1539,45 @@ func (r *Runtime) uiStateLocked(match *truco.Snapshot, lobby *LobbySnapshot) UIS
 		canEscalate := trucoRespond && match.PendingRaiseTo < truco.TargetPoints
 		canAskNew := handActive && match.TurnPlayer == localID && match.PendingRaiseFor == -1 && !match.CurrentHand.MaoDeOnzePending && match.CanAskTruco
 		canPlayCard := handActive && match.TurnPlayer == localID && match.PendingRaiseFor == -1 && !match.CurrentHand.MaoDeOnzePending
+		canStartWithCPU := r.mode == ModeHostLobby && lobby != nil && !lobby.Started && len(lobby.Slots) > 0
+		if canStartWithCPU {
+			hasEmpty := false
+			for _, s := range lobby.Slots {
+				if strings.TrimSpace(s) == "" {
+					hasEmpty = true
+					break
+				}
+			}
+			canStartWithCPU = hasEmpty
+		}
 		state.Actions = ActionSnapshot{
-			LocalPlayerID:   localID,
-			LocalTeam:       localTeam,
-			CanPlayCard:     canPlayCard,
-			CanPlayFaceDown: canPlayCard && match.CurrentHand.Round >= 2 && !match.CurrentHand.IsMaoDeFerro,
-			CanAskOrRaise:   handActive && (canAskNew || canEscalate),
-			MustRespond:     mustRespond,
-			CanAccept:       mustRespond,
-			CanRefuse:       mustRespond,
-			CanNewHand:      !match.MatchFinished && (r.mode == ModeOfflineMatch || r.mode == ModeHostMatch),
-			CanCloseSession: r.mode != ModeIdle,
+			LocalPlayerID:     localID,
+			LocalTeam:         localTeam,
+			CanPlayCard:       canPlayCard,
+			CanPlayFaceDown:   canPlayCard && match.CurrentHand.Round >= 2 && !match.CurrentHand.IsMaoDeFerro,
+			CanAskOrRaise:     handActive && (canAskNew || canEscalate),
+			MustRespond:       mustRespond,
+			CanAccept:         mustRespond,
+			CanRefuse:         mustRespond,
+			CanNewHand:        !match.MatchFinished && (r.mode == ModeOfflineMatch || r.mode == ModeHostMatch),
+			CanStartWithCPU:   canStartWithCPU,
+			CanSendSignal:     handActive && match.NumPlayers == 4 && !match.CurrentHand.IsMaoDeFerro,
+			CanRequestRematch: match.MatchFinished && (r.mode == ModeOfflineMatch || r.mode == ModeHostMatch || r.mode == ModeClientMatch),
+			CanCloseSession:   r.mode != ModeIdle,
 		}
 	}
 	if lobby == nil {
 		return state
+	}
+	if r.mode == ModeHostLobby && !lobby.Started {
+		hasEmpty := false
+		for _, s := range lobby.Slots {
+			if strings.TrimSpace(s) == "" {
+				hasEmpty = true
+				break
+			}
+		}
+		state.Actions.CanStartWithCPU = hasEmpty
 	}
 	state.LobbySlots = make([]LobbySlotState, 0, len(lobby.Slots))
 	localIsTableHost := lobby.AssignedSeat == lobby.HostSeat
@@ -1410,12 +1591,15 @@ func (r *Runtime) uiStateLocked(match *truco.Snapshot, lobby *LobbySnapshot) UIS
 			IsConnected: lobby.ConnectedSeats[seat],
 		}
 		slot.IsOccupied = !slot.IsEmpty
-		slot.IsProvisionalCPU = r.isSeatProvisionalCPULocked(seat)
-		slot.CanVoteHost = slot.IsOccupied && !slot.IsLocal
-		slot.CanRequestReplacement = localIsTableHost && lobby.Started && slot.IsOccupied && !slot.IsLocal && !slot.IsConnected
+		slot.IsPermanentCPU = r.permanentCPUs[seat]
+		slot.IsProvisionalCPU = !slot.IsPermanentCPU && r.isSeatProvisionalCPULocked(seat)
+		slot.CanVoteHost = slot.IsOccupied && !slot.IsPermanentCPU && !slot.IsLocal
+		slot.CanRequestReplacement = localIsTableHost && lobby.Started && slot.IsOccupied && !slot.IsPermanentCPU && !slot.IsLocal && !slot.IsConnected
 		switch {
 		case slot.IsEmpty:
 			slot.Status = "empty"
+		case slot.IsPermanentCPU:
+			slot.Status = "permanent_cpu"
 		case slot.IsProvisionalCPU:
 			slot.Status = "provisional_cpu"
 		case slot.IsConnected:

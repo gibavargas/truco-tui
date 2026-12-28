@@ -26,6 +26,7 @@ type ClientAction struct {
 	Action    string
 	CardIndex int
 	FaceDown  bool
+	Signal    string
 }
 
 // HostSession gerencia lobby, chat e transporte de ações/estado da partida.
@@ -47,6 +48,7 @@ type HostSession struct {
 	numPlayers           int
 	hostName             string
 	slots                []string
+	permanentCPUSeats    map[int]bool
 	clients              map[int]net.Conn
 	seatID               map[int]string
 	seatProtocolVersions map[int]int
@@ -692,6 +694,119 @@ func (h *HostSession) StartGame() error {
 	return nil
 }
 
+// StartGameWithCPUFill fills any empty lobby seats with permanent CPU players
+// and starts the match. The returned slice marks which seats are permanent CPUs.
+func (h *HostSession) StartGameWithCPUFill(cpuNames []string) ([]bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.started {
+		return nil, errors.New("partida já iniciada")
+	}
+	if h.permanentCPUSeats == nil {
+		h.permanentCPUSeats = map[int]bool{}
+	}
+	cpuFlags := make([]bool, len(h.slots))
+	for i, s := range h.slots {
+		if s == "" {
+			name := ""
+			if i < len(cpuNames) {
+				name = strings.TrimSpace(cpuNames[i])
+			}
+			if name == "" {
+				name = fmt.Sprintf("CPU-%d", i+1)
+			}
+			h.slots[i] = name
+			h.permanentCPUSeats[i] = true
+			cpuFlags[i] = true
+		} else if h.permanentCPUSeats[i] {
+			cpuFlags[i] = true
+		}
+	}
+	h.started = true
+	h.broadcastLocked(Message{
+		Type:           "game_start",
+		Variant:        h.variantLocked(),
+		Slots:          append([]string{}, h.slots...),
+		ConnectedSeats: h.connectedSeatsLocked(),
+		CPUSeats:       append([]bool(nil), cpuFlags...),
+		HostSeat:       h.tableHostSeat,
+		NumPlayers:     h.numPlayers,
+	})
+	h.sendEventLocked("Partida iniciada com CPUs nos assentos livres.")
+	return cpuFlags, nil
+}
+
+// PermanentCPUSeats returns a copy of seats permanently assigned to CPU players.
+func (h *HostSession) PermanentCPUSeats() map[int]bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make(map[int]bool, len(h.permanentCPUSeats))
+	for seat, isCPU := range h.permanentCPUSeats {
+		if isCPU {
+			out[seat] = true
+		}
+	}
+	return out
+}
+
+// BroadcastSignal delivers a 2x2 visual signal: full signal name to the sender's
+// team, and a masked "caught" notice to opponents ONLY when outcome.Caught is true.
+func (h *HostSession) BroadcastSignal(outcome truco.SignalOutcome) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for seat, conn := range h.clients {
+		sameTeam := (seat % 2) == outcome.Team
+		if sameTeam {
+			_ = writeMessage(conn, Message{
+				Type:         "partner_signal",
+				SignalSeat:   outcome.SenderSeat,
+				Signal:       outcome.Signal,
+				SignalCaught: outcome.Caught,
+			})
+		} else if outcome.Caught {
+			_ = writeMessage(conn, Message{
+				Type:         "partner_signal",
+				SignalSeat:   outcome.SenderSeat,
+				Signal:       "caught",
+				SignalCaught: true,
+			})
+		}
+	}
+}
+
+// BroadcastRematchUpdate informs all connected clients of the current rematch votes/series.
+func (h *HostSession) BroadcastRematchUpdate(votes []int, seriesWins map[int]int, matches int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(Message{
+		Type:          "rematch_update",
+		RematchVotes:  append([]int(nil), votes...),
+		SeriesScore:   seriesWins,
+		SeriesMatches: matches,
+	})
+}
+
+// BroadcastRematchStart informs clients that a rematch has started with updated series score.
+func (h *HostSession) BroadcastRematchStart(seriesWins map[int]int, matches int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cpuFlags := make([]bool, len(h.slots))
+	for i := range h.slots {
+		cpuFlags[i] = h.permanentCPUSeats[i]
+	}
+	h.broadcastLocked(Message{
+		Type:           "game_start",
+		Variant:        h.variantLocked(),
+		Slots:          append([]string{}, h.slots...),
+		ConnectedSeats: h.connectedSeatsLocked(),
+		CPUSeats:       cpuFlags,
+		SeriesScore:    seriesWins,
+		SeriesMatches:  matches,
+		HostSeat:       h.tableHostSeat,
+		NumPlayers:     h.numPlayers,
+	})
+}
+
 func (h *HostSession) GameStarted() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1216,6 +1331,10 @@ func (h *HostSession) createReplacementInvite(requesterSeat, targetSeat int) (st
 	if h.slots[targetSeat] == "" {
 		h.mu.Unlock()
 		return "", errors.New("slot não ocupado")
+	}
+	if h.permanentCPUSeats[targetSeat] {
+		h.mu.Unlock()
+		return "", errors.New("slot ocupado por CPU permanente")
 	}
 	if _, connected := h.clients[targetSeat]; connected {
 		h.mu.Unlock()
@@ -1831,6 +1950,30 @@ func (h *HostSession) handleConn(conn net.Conn) {
 			h.mu.Unlock()
 			if err != nil {
 				h.SendSystemToSeat(slot, "Voto inválido: "+err.Error())
+			}
+		case "partner_signal":
+			h.mu.Lock()
+			allowed := h.allowSeatMessageLocked(slot, "control")
+			started := h.started && !h.closed
+			h.mu.Unlock()
+			if !allowed || !started {
+				continue
+			}
+			select {
+			case h.actions <- ClientAction{Seat: slot, Action: "signal", Signal: msg.Signal}:
+			default:
+			}
+		case "rematch_vote":
+			h.mu.Lock()
+			allowed := h.allowSeatMessageLocked(slot, "control")
+			started := h.started && !h.closed
+			h.mu.Unlock()
+			if !allowed || !started {
+				continue
+			}
+			select {
+			case h.actions <- ClientAction{Seat: slot, Action: "rematch"}:
+			default:
 			}
 		case "invite_request":
 			h.mu.Lock()

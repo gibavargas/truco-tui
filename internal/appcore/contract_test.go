@@ -18,6 +18,8 @@ func TestContractEnumeratesStableRuntimeSurface(t *testing.T) {
 		"send_chat",
 		"vote_host",
 		"request_replacement_invite",
+		"request_rematch",
+		"send_signal",
 		"close_session",
 	}
 	wantEvents := []string{
@@ -31,6 +33,8 @@ func TestContractEnumeratesStableRuntimeSurface(t *testing.T) {
 		"locale_changed",
 		"match_started",
 		"match_updated",
+		"partner_signal",
+		"rematch_updated",
 		"replacement_invite",
 		"session_closed",
 		"session_ready",

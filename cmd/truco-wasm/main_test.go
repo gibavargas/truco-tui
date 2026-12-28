@@ -258,3 +258,68 @@ func TestSendChatBlocksMultilingualAbuseInWasm(t *testing.T) {
 		}
 	}
 }
+
+func TestExpansionCPUProfileSignalAndRematch(t *testing.T) {
+	defer closeGame(js.Undefined(), nil)
+	initGame(js.Undefined(), nil)
+
+	// Invalid cpuProfile fails cleanly with invalid_cpu_profile
+	bad := dispatchJSON(t, "startGame", `{"name":"Ana","numPlayers":4,"cpuProfile":"invalido"}`)
+	if bad["ok"] != false || bad["error_code"] != "invalid_cpu_profile" {
+		t.Fatalf("expected invalid_cpu_profile, got %+v", bad)
+	}
+
+	// Valid mineiro + mestre 4p
+	ok := dispatchJSON(t, "startGame", `{"name":"Ana","numPlayers":4,"variant":"mineiro","cpuProfile":"mestre"}`)
+	if ok["ok"] != true {
+		t.Fatalf("startGame failed: %+v", ok)
+	}
+	if got := dig(t, ok, "bundle", "match", "CPUProfile"); got != "mestre" {
+		t.Fatalf("CPUProfile = %v, want mestre", got)
+	}
+	if got := dig(t, ok, "bundle", "ui", "actions", "can_send_signal"); got != true {
+		t.Fatalf("expected can_send_signal=true in 4p active hand, got %v", got)
+	}
+
+	// Signal in 4p succeeds and emits partner_signal event
+	sig := dispatchJSON(t, "sendSignal", `{"signal":"zap"}`)
+	if sig["ok"] != true {
+		t.Fatalf("sendSignal failed: %+v", sig)
+	}
+	found := false
+	if evs, ok := sig["events"].([]any); ok {
+		for _, e := range evs {
+			if m, ok := e.(map[string]any); ok && m["kind"] == "partner_signal" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected partner_signal event in %+v", sig["events"])
+	}
+
+	// Rematch preserves variant, CPUProfile, and Series object
+	rem := dispatchJSON(t, "requestRematch", `{}`)
+	if rem["ok"] != true {
+		t.Fatalf("requestRematch failed: %+v", rem)
+	}
+	if got := dig(t, rem, "bundle", "match", "CPUProfile"); got != "mestre" {
+		t.Fatalf("rematch CPUProfile = %v, want mestre", got)
+	}
+	if got := dig(t, rem, "bundle", "variant"); got != "mineiro" {
+		t.Fatalf("rematch variant = %v, want mineiro", got)
+	}
+	if rem["bundle"].(map[string]any)["series"] == nil {
+		t.Fatalf("expected series object on rematch bundle")
+	}
+
+	// 2p rejects signals
+	ok2 := dispatchJSON(t, "startGame", `{"name":"Ana","numPlayers":2,"variant":"paulista"}`)
+	if ok2["ok"] != true {
+		t.Fatalf("startGame 2p failed: %+v", ok2)
+	}
+	sig2 := dispatchJSON(t, "sendSignal", `{"signal":"zap"}`)
+	if sig2["ok"] != false || sig2["error_code"] != "signal_failed" {
+		t.Fatalf("expected signal_failed in 2p, got %+v", sig2)
+	}
+}

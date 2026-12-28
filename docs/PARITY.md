@@ -29,6 +29,8 @@
   - `send_chat`
   - `vote_host`
   - `request_replacement_invite`
+  - `request_rematch` (aditivo)
+  - `send_signal` (aditivo, 2x2)
   - `close_session`
 - Stable event kinds that adapters must understand:
   - `chat`
@@ -41,6 +43,8 @@
   - `locale_changed`
   - `match_started`
   - `match_updated`
+  - `partner_signal` (aditivo, 2x2)
+  - `rematch_updated` (aditivo)
   - `replacement_invite`
   - `session_closed`
   - `session_ready`

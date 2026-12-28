@@ -47,13 +47,24 @@ assert.ok(
 assert.ok(win.includes('data-api-action="reset"'), "reset form action");
 assert.ok(win.includes('value="João"'), "rematch keeps player name");
 
-// Online: no rematch form, reset is the primary (and only) action.
+// Online without canRequestRematch: no rematch form, reset is the primary action.
 const online = renderEndOfMatchOverlay({ ...base, online: true });
-assert.ok(!online.includes('data-agent-action="rematch"'), "online has no rematch");
+assert.ok(!online.includes('data-agent-action="rematch"'), "online without flag has no rematch");
 assert.ok(
   /class="primary-button" data-agent-action="reset"/.test(online),
   "online reset is primary",
 );
+
+// Online with canRequestRematch and series: renders BO3/MD3 pill, rematch vote count, and share card button.
+const onlineRematch = renderEndOfMatchOverlay({
+  ...base,
+  online: true,
+  canRequestRematch: true,
+  series: { team0_wins: 1, team1_wins: 0, matches_played: 1, target_wins: 2, rematch_votes: [0], rematch_needed: 2 },
+});
+assert.ok(onlineRematch.includes("Série (MD3): 1 × 0"), "series pill rendered");
+assert.ok(onlineRematch.includes("Pedir revanche (1/2)"), "rematch vote count rendered");
+assert.ok(onlineRematch.includes('data-share-card="1"'), "share card button rendered");
 
 // Loss + en-US: labels follow the locale, hooks stay put.
 const loss = renderEndOfMatchOverlay({

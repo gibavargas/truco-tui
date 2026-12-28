@@ -37,6 +37,16 @@ import { renderTutorial } from "./tutorial";
 import { parseSoundPref, soundPrefValue, TableSounds } from "./sound";
 import { renderPrivacy } from "./privacy";
 import {
+  clearResumeToken,
+  createStreamController,
+  loadResumeToken,
+  saveResumeToken,
+  type StreamController,
+  type StreamStatus,
+} from "./stream";
+import { renderSignalPopover, signalBadgeLabel } from "./signals";
+import { shareMatchCard } from "./share-card";
+import {
   actualGuestRole,
   buildInviteLinkUrl,
   classifyJoinError,
@@ -79,6 +89,7 @@ import {
 import type {
   ApiResult,
   Card,
+  CPUProfile,
   GameVariant,
   LocaleCode,
   LobbySlotState,
@@ -87,6 +98,7 @@ import type {
   PublicQueueCounts,
   RuntimeEvent,
   SnapshotBundle,
+  TurnTimerSnapshot,
 } from "./types";
 
 interface GoWasmRuntime {
@@ -171,8 +183,27 @@ interface AppState {
   inviteRoleNotice: InviteRoleConflict;
   /** User's preferred variant for solo play and tables they host (persisted). */
   variant: GameVariant;
+  /** User's preferred CPU personality/difficulty preset (persisted). */
+  cpuProfile: CPUProfile;
   /** Table sounds on/off (persisted; on by default, silent until a gesture). */
   soundOn: boolean;
+  /** 2x2 partner signal popover open state. */
+  signalPopoverOpen: boolean;
+  /** Temporary visual badge for partner signal received. */
+  activeSignalBadge: { seat: number; text: string; caught: boolean; until: number } | null;
+  /** Read-only spectator mode state. */
+  spectatorMode: boolean;
+  spectatorCode: string;
+  spectatorCount: number;
+  /** Turn timer snapshot from public queue tables. */
+  turnTimer: TurnTimerSnapshot | null;
+  turnTimerReceivedAt: number;
+  /** SSE stream status. */
+  streamStatus: StreamStatus;
+  /** Share card button feedback text. */
+  shareStatus: string;
+  /** Spectator link copied feedback. */
+  spectatorLinkCopied: boolean;
   tutorialOpen: boolean;
   tutorialLang: LocaleCode;
   privacyOpen: boolean;
@@ -216,8 +247,30 @@ const LOCALE_KEY = "truco-browser-locale";
 const PLAYER_KEY = "truco-browser-player-name";
 const RELAY_KEY = "truco-browser-relay-url";
 const VARIANT_KEY = "truco-browser-variant";
+const CPU_PROFILE_KEY = "truco-browser-cpu-profile";
 const SOUND_KEY = "truco-browser-sound";
 const EVENT_LIMIT = 50;
+
+function normalizeCPUProfile(raw: string | null | undefined): CPUProfile {
+  switch ((raw || "").trim().toLowerCase()) {
+    case "prudente":
+      return "prudente";
+    case "malandro":
+      return "malandro";
+    case "mestre":
+      return "mestre";
+    default:
+      return "equilibrado";
+  }
+}
+
+function defaultRelayUrlForHost(): string {
+  const host = (window.location.hostname || "").toLowerCase();
+  if (host === "homoltruco.jvguidi.com.br") {
+    return "https://relayhomol.jvguidi.com.br";
+  }
+  return "https://relaytruco.jvguidi.com.br";
+}
 const PERF_HUD_ENABLED = new URLSearchParams(window.location.search).get("perf") === "1";
 
 interface ChromePerformanceMemory {
@@ -467,7 +520,18 @@ const state: AppState = {
   inviteRole: initialInviteMetaFromUrl.numPlayers === 2 ? "opponent" : "partner",
   inviteRoleNotice: "",
   variant: initialAgentParams.variant || normalizeVariant(localStorage.getItem(VARIANT_KEY)),
+  cpuProfile: normalizeCPUProfile(localStorage.getItem(CPU_PROFILE_KEY)),
   soundOn: parseSoundPref(localStorage.getItem(SOUND_KEY)),
+  signalPopoverOpen: false,
+  activeSignalBadge: null,
+  spectatorMode: false,
+  spectatorCode: new URLSearchParams(window.location.search).get("assistir")?.trim().toUpperCase() || "",
+  spectatorCount: 0,
+  turnTimer: null,
+  turnTimerReceivedAt: 0,
+  streamStatus: "idle",
+  shareStatus: "",
+  spectatorLinkCopied: false,
   tutorialOpen: window.location.hash === "#how-to-play" || window.location.hash === "#como-jogar",
   tutorialLang: readLocale(localStorage.getItem(LOCALE_KEY)),
   privacyOpen: window.location.hash === "#privacidade" || window.location.hash === "#privacy",
@@ -614,6 +678,93 @@ root.addEventListener("click", (event) => {
     state.privacyLang = privacyLangBtn.dataset.privacyLang === "en-US" ? "en-US" : "pt-BR";
     window.history.replaceState({}, "", state.privacyLang === "en-US" ? "#privacy" : "#privacidade");
     render();
+    return;
+  }
+
+  const cpuProfileBtn = target.closest<HTMLElement>("[data-cpu-profile]");
+  if (cpuProfileBtn?.dataset.cpuProfile) {
+    const next = normalizeCPUProfile(cpuProfileBtn.dataset.cpuProfile);
+    state.cpuProfile = next;
+    localStorage.setItem(CPU_PROFILE_KEY, next);
+    render();
+    return;
+  }
+
+  const toggleSignalBtn = target.closest<HTMLElement>("[data-toggle-signals]");
+  if (toggleSignalBtn) {
+    state.signalPopoverOpen = !state.signalPopoverOpen;
+    render();
+    return;
+  }
+
+  const sendSignalBtn = target.closest<HTMLElement>("[data-send-signal]");
+  if (sendSignalBtn?.dataset.sendSignal) {
+    const sig = sendSignalBtn.dataset.sendSignal;
+    state.signalPopoverOpen = false;
+    void (async () => {
+      try {
+        const res = await sendRequest("sendSignal", { signal: sig });
+        if (res.ok) {
+          updateStateFromResult(res);
+          state.error = "";
+        } else {
+          state.error = res.error || "signal_failed";
+        }
+      } catch (err) {
+        state.error = errorMessage(err);
+      }
+      render();
+    })();
+    return;
+  }
+
+  const copySpecBtn = target.closest<HTMLElement>("[data-copy-spectator-link]");
+  if (copySpecBtn?.dataset.copySpectatorLink) {
+    const code = copySpecBtn.dataset.copySpectatorLink;
+    const url = `${window.location.origin}/?assistir=${encodeURIComponent(code)}`;
+    void (async () => {
+      try {
+        await navigator.clipboard?.writeText(url);
+      } catch {
+        // ignore clipboard failure
+      }
+      state.spectatorLinkCopied = true;
+      render();
+      window.setTimeout(() => {
+        state.spectatorLinkCopied = false;
+        render();
+      }, 2500);
+    })();
+    return;
+  }
+
+  const shareCardBtn = target.closest<HTMLElement>("[data-share-card]");
+  if (shareCardBtn) {
+    const match = state.bundle?.match;
+    if (match) {
+      const localTeamId = localTeam(match);
+      void shareMatchCard({
+        locale: state.locale,
+        youWon: match.WinnerTeam === localTeamId,
+        usScore: teamScore(match, localTeamId),
+        themScore: teamScore(match, localTeamId === 0 ? 1 : 0),
+        variant: matchVariant(match),
+        numPlayers: match.NumPlayers,
+        isMaoDeFerro: match.CurrentHand.IsMaoDeFerro,
+        series: state.bundle?.series,
+      }).then((outcome) => {
+        state.shareStatus = outcome === "shared"
+          ? (state.locale === "en-US" ? "Shared!" : "Compartilhado!")
+          : outcome === "downloaded"
+            ? (state.locale === "en-US" ? "Image saved + link copied!" : "Imagem salva + link copiado!")
+            : (state.locale === "en-US" ? "Link copied!" : "Link copiado!");
+        render();
+        window.setTimeout(() => {
+          state.shareStatus = "";
+          render();
+        }, 3500);
+      });
+    }
     return;
   }
 
@@ -962,11 +1113,13 @@ window.addEventListener("keydown", (event) => {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     window.clearTimeout(refreshTimer);
+    stopSSEStream();
     return;
   }
   if (!state.bundle) {
     return;
   }
+  ensureSSEStream();
   void probeConnectionPing();
   if (state.queue?.phase === "waiting") {
     // Back from a hidden tab: the queue entry may have expired while no
@@ -1021,12 +1174,51 @@ async function bootstrap(): Promise<void> {
   render();
   const stageTimeoutMs = (): number => bootTimeoutForTier(connectionMonitor.tier);
   try {
-    if (!state.sessionId) {
+    const params = new URLSearchParams(window.location.search);
+    const watchCode = (params.get("assistir") || "").trim().toUpperCase();
+    // Register Service Worker for offline solo & cached shell (unless ?nosw=1).
+    if ("serviceWorker" in navigator && params.get("nosw") !== "1" && window.location.protocol === "https:") {
+      void navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+
+    const savedResumeToken = loadResumeToken();
+    let resumed = false;
+    if (!watchCode && savedResumeToken && !state.pendingInvite) {
+      try {
+        const resumeRes = await sendRequest("resumeSession", { resumeToken: savedResumeToken }, { withSession: false, retryOnSessionMiss: false });
+        if (resumeRes.ok && resumeRes.sessionId) {
+          state.sessionId = resumeRes.sessionId;
+          sessionStorage.setItem(SESSION_KEY, state.sessionId);
+          if (resumeRes.resumeToken) {
+            saveResumeToken(resumeRes.resumeToken);
+          }
+          updateStateFromResult(resumeRes);
+          markBootStageDone(state.boot, "connect");
+          markBootStageDone(state.boot, "session");
+          markBootStageDone(state.boot, "table");
+          resumed = true;
+        } else {
+          clearResumeToken();
+        }
+      } catch {
+        clearResumeToken();
+      }
+    }
+
+    if (!resumed && !state.sessionId) {
       await runBootStage(state.boot, "connect", createBrowserSession, { timeoutMs: stageTimeoutMs(), onChange: render });
       await runBootStage(state.boot, "session", setSessionLocale, { timeoutMs: stageTimeoutMs(), onChange: render });
     }
-    await runBootStage(state.boot, "table", async () => {
-      if (state.agentAutoJoinPending && state.pendingInvite) {
+    if (!resumed) await runBootStage(state.boot, "table", async () => {
+      if (watchCode) {
+        const specRes = await sendRequest("spectate", { code: watchCode }, { retryOnSessionMiss: false });
+        if (!specRes.ok) {
+          throw new Error(specRes.error || "spectate");
+        }
+        state.spectatorMode = true;
+        state.spectatorCode = watchCode;
+        updateStateFromResult(specRes);
+      } else if (state.agentAutoJoinPending && state.pendingInvite) {
         state.agentAutoJoinPending = false;
         const joinRes = await sendRequest("joinOnline", {
           key: state.pendingInvite,
@@ -1099,6 +1291,8 @@ let localWasmLoad: Promise<void> | null = null;
 
 const ONLINE_ONLY_ACTIONS = new Set([
   "createSession",
+  "resumeSession",
+  "spectate",
   "startOnlineHost",
   "joinOnline",
   "startOnlineMatch",
@@ -1279,6 +1473,9 @@ async function createBrowserSession(): Promise<void> {
 
   state.sessionId = result.sessionId;
   sessionStorage.setItem(SESSION_KEY, state.sessionId);
+  if (result.resumeToken) {
+    saveResumeToken(result.resumeToken);
+  }
 }
 
 async function setSessionLocale(): Promise<void> {
@@ -1367,6 +1564,9 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
   if ((action === "startGame" || action === "startOnlineHost" || action === "joinPublicQueue") && !payload.variant) {
     payload.variant = state.variant;
   }
+  if ((action === "startGame" || action === "startOnlineMatch") && !payload.cpuProfile) {
+    payload.cpuProfile = state.cpuProfile;
+  }
   const requestedInviteRole: InviteRoleChoice | "" =
     action === "joinOnline" && (payload.role === "partner" || payload.role === "opponent")
       ? payload.role
@@ -1436,6 +1636,18 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
     }
     if (action === "closeSession" || action === "reset" || action === "startGame" || action === "startOnlineHost" || action === "joinPublicQueue") {
       state.inviteRoleNotice = "";
+      state.signalPopoverOpen = false;
+      state.activeSignalBadge = null;
+    }
+    if (action === "closeSession" || action === "reset") {
+      state.spectatorMode = false;
+      state.spectatorCode = "";
+      state.spectatorCount = 0;
+      state.turnTimer = null;
+      stopSSEStream();
+      if (action === "closeSession") {
+        clearResumeToken();
+      }
     }
     if (action === "joinOnline") {
       const lobby = state.bundle?.lobby;
@@ -1651,11 +1863,14 @@ async function sendRequest(
 
 function normalizeApiResult(raw: unknown): ApiResult {
   const source = isRecord(raw) ? raw : {};
+  const ttRaw = recordValue(source, "turnTimer");
+  const specRaw = recordValue(source, "spectator");
   return {
     ok: source.ok === true,
     error: stringValue(source.error),
     error_code: stringValue(source.error_code),
     sessionId: stringValue(source.sessionId),
+    resumeToken: stringValue(source.resumeToken),
     rev: stringValue(source.rev),
     unchanged: source.unchanged === true,
     bundle: source.bundle ? normalizeBundle(source.bundle) : undefined,
@@ -1666,11 +1881,27 @@ function normalizeApiResult(raw: unknown): ApiResult {
     sessionClosed: source.sessionClosed === true,
     queue: normalizeQueueSnapshot(source.queue),
     queueCounts: normalizeQueueCounts(source.queueCounts),
+    turnTimer: ttRaw
+      ? {
+          active: ttRaw.active === true,
+          seat: numberValue(ttRaw, "seat", -1),
+          remainingSeconds: numberValue(ttRaw, "remainingSeconds", 0),
+          totalSeconds: numberValue(ttRaw, "totalSeconds", 0),
+        }
+      : undefined,
+    spectator: specRaw
+      ? {
+          code: stringValue(specRaw.code) || "",
+          count: numberValue(specRaw, "count", 0),
+          closed: specRaw.closed === true,
+        }
+      : undefined,
   };
 }
 
 function normalizeBundle(raw: unknown): SnapshotBundle {
   const source = isRecord(raw) ? raw : {};
+  const seriesRaw = recordValue(source, "series");
   return {
     versions: {
       core_api_version: numberValue(recordValue(source, "versions"), "core_api_version", 0),
@@ -1682,6 +1913,16 @@ function normalizeBundle(raw: unknown): SnapshotBundle {
     variant: normalizeVariant(source.variant),
     match: source.match ? normalizeMatch(source.match) : undefined,
     lobby: source.lobby ? normalizeLobby(source.lobby) : undefined,
+    series: seriesRaw
+      ? {
+          team0_wins: numberValue(seriesRaw, "team0_wins", 0),
+          team1_wins: numberValue(seriesRaw, "team1_wins", 0),
+          matches_played: numberValue(seriesRaw, "matches_played", 0),
+          target_wins: numberValue(seriesRaw, "target_wins", 2),
+          rematch_votes: normalizeNumberArray(seriesRaw.rematch_votes),
+          rematch_needed: numberValue(seriesRaw, "rematch_needed", 0) || undefined,
+        }
+      : undefined,
     ui: normalizeUIState(source.ui),
     connection: normalizeConnection(source.connection),
     diagnostics: normalizeDiagnostics(source.diagnostics),
@@ -1692,6 +1933,7 @@ function normalizeMatch(raw: unknown): MatchSnapshot {
   const source = isRecord(raw) ? raw : {};
   return {
     Variant: normalizeVariant(source.Variant),
+    CPUProfile: source.CPUProfile ? normalizeCPUProfile(stringValue(source.CPUProfile)) : undefined,
     Players: normalizePlayers(source.Players),
     NumPlayers: numberValue(source, "NumPlayers", 0),
     CurrentHand: normalizeHandState(source.CurrentHand),
@@ -1805,6 +2047,7 @@ function normalizeUIState(raw: unknown): SnapshotBundle["ui"] {
       is_connected: slot.is_connected === true,
       is_occupied: slot.is_occupied === true,
       is_provisional_cpu: slot.is_provisional_cpu === true,
+      is_permanent_cpu: slot.is_permanent_cpu === true,
       can_vote_host: slot.can_vote_host === true,
       can_request_replacement: slot.can_request_replacement === true,
     })),
@@ -1818,6 +2061,9 @@ function normalizeUIState(raw: unknown): SnapshotBundle["ui"] {
       can_accept: boolValue(actions, "can_accept", false),
       can_refuse: boolValue(actions, "can_refuse", false),
       can_new_hand: boolValue(actions, "can_new_hand", false),
+      can_start_with_cpu: boolValue(actions, "can_start_with_cpu", false),
+      can_send_signal: boolValue(actions, "can_send_signal", false),
+      can_request_rematch: boolValue(actions, "can_request_rematch", false),
       can_close_session: boolValue(actions, "can_close_session", false),
     },
   };
@@ -1874,6 +2120,8 @@ function normalizeSessionView(raw: unknown): NonNullable<ApiResult["session"]> {
     connected: normalizeBooleanArray(source.connected),
     started: source.started === true,
     role: stringValue(source.role),
+    spectatorCode: stringValue(source.spectatorCode),
+    spectatorCount: numberValue(source, "spectatorCount", 0) || undefined,
     network: networkSource
       ? {
           transport: stringValue(networkSource.transport),
@@ -1959,9 +2207,79 @@ function boolValue(source: unknown, key: string, fallback: boolean): boolean {
   return isRecord(source) && typeof source[key] === "boolean" ? source[key] : fallback;
 }
 
+let sseController: StreamController | null = null;
+let sseSessionId = "";
+
+function stopSSEStream(): void {
+  if (sseController) {
+    sseController.stop();
+    sseController = null;
+    sseSessionId = "";
+  }
+}
+
+function ensureSSEStream(): void {
+  const shouldStream = !state.localWasm
+    && Boolean(state.sessionId)
+    && (isOnlineMode() || state.spectatorMode || state.queue?.phase === "waiting");
+  if (!shouldStream) {
+    stopSSEStream();
+    return;
+  }
+  if (sseController && sseSessionId === state.sessionId) {
+    return;
+  }
+  stopSSEStream();
+  sseSessionId = state.sessionId;
+  sseController = createStreamController({
+    sessionId: state.sessionId,
+    getLastRev: () => state.lastStateRev,
+    onState: (payload) => {
+      if (state.uiFx.trickReveal && state.uiFx.trickReveal.until > Date.now()) {
+        return;
+      }
+      const prevView = state.viewSig;
+      const prevFx = state.fxSig;
+      updateStateFromResult(normalizeApiResult(payload));
+      if (computeViewSignature() !== prevView || computeFxSignature() !== prevFx) {
+        render();
+      }
+    },
+    onClosed: () => {
+      stopSSEStream();
+      render();
+    },
+    onStatusChange: (status) => {
+      state.streamStatus = status;
+      syncRefreshLoop();
+    },
+  });
+  sseController.start();
+}
+
 function updateStateFromResult(result: ApiResult): void {
   if (result.rev) {
     state.lastStateRev = result.rev;
+  }
+  if (result.resumeToken) {
+    saveResumeToken(result.resumeToken);
+  }
+  if (result.mode === "spectator" || result.spectator) {
+    state.spectatorMode = true;
+    if (result.spectator?.code) {
+      state.spectatorCode = result.spectator.code;
+    }
+    if (typeof result.spectator?.count === "number") {
+      state.spectatorCount = result.spectator.count;
+    }
+  }
+  if (result.session?.spectatorCode) {
+    state.spectatorCode = result.session.spectatorCode;
+    state.spectatorCount = result.session.spectatorCount || 0;
+  }
+  if (result.turnTimer !== undefined) {
+    state.turnTimer = result.turnTimer || null;
+    state.turnTimerReceivedAt = Date.now();
   }
   const previousMatch = state.bundle?.match;
   const previousLobbyOccupied = occupiedLobbySeats(state.bundle?.lobby?.slots);
@@ -2017,6 +2335,23 @@ function mergeEvents(incoming: RuntimeEvent[]): void {
   const fresh = incoming.filter((event) => !seen.has(event.sequence));
   if (fresh.length === 0) {
     return;
+  }
+  for (const ev of fresh) {
+    if (ev.kind === "partner_signal" && ev.payload) {
+      const seat = Number(ev.payload.seat ?? -1);
+      const sig = String(ev.payload.signal || "");
+      const caught = Boolean(ev.payload.caught);
+      const text = signalBadgeLabel(sig, caught, state.locale);
+      if (text) {
+        state.activeSignalBadge = { seat, text, caught, until: Date.now() + 3500 };
+        window.setTimeout(() => {
+          if (state.activeSignalBadge && state.activeSignalBadge.until <= Date.now()) {
+            state.activeSignalBadge = null;
+            render();
+          }
+        }, 3600);
+      }
+    }
   }
   if (
     currentView() === "game" &&
@@ -3037,7 +3372,23 @@ function renderSetup(): string {
             <form class="panel-bottom setup-main-form" data-api-action="startGame" data-form-id="startGame">
               <input type="hidden" name="name" value="${escapeHtml(formName)}" data-sync-player-name="true">
               <input type="hidden" name="variant" value="${state.variant}">
+              <input type="hidden" name="cpuProfile" value="${state.cpuProfile}">
               ${renderPlayerCountToggle("offline", state.offlinePlayers, t("setup_solo_format_label"))}
+              <div class="cpu-profile-selector" role="radiogroup" aria-label="${escapeHtml(state.locale === "en-US" ? "CPU style" : "Estilo da CPU")}">
+                <span class="cpu-profile-label">${escapeHtml(state.locale === "en-US" ? "CPU style" : "Estilo da CPU")}</span>
+                <div class="cpu-profile-pills">
+                  ${(["prudente", "equilibrado", "malandro", "mestre"] as CPUProfile[]).map((prof) => {
+                    const labels: Record<CPUProfile, [string, string]> = {
+                      prudente: ["Prudente", "Cautious"],
+                      equilibrado: ["Equilibrado", "Balanced"],
+                      malandro: ["Malandro", "Bluffer"],
+                      mestre: ["Mestre", "Master"],
+                    };
+                    const active = state.cpuProfile === prof;
+                    return `<button type="button" role="radio" aria-checked="${active ? "true" : "false"}" class="cpu-pill${active ? " is-active" : ""}" data-cpu-profile="${prof}">${escapeHtml(state.locale === "en-US" ? labels[prof][1] : labels[prof][0])}</button>`;
+                  }).join("")}
+                </div>
+              </div>
               <button class="play-button primary-button" type="submit"${busyAttr("startGame")}>
                 <span>${buttonLabel("startGame", t("setup_solo_cta"))}</span>
                 ${ICON_ARROW_RIGHT}
@@ -3083,7 +3434,7 @@ function renderSetup(): string {
                   <div class="advanced-fields">
                     <label>
                       <span>${escapeHtml(t("setup_relay"))}</span>
-                      <input name="relay_url" type="text" value="${escapeHtml(state.relayURL)}" placeholder="${escapeHtml(t("relay_placeholder"))}" autocomplete="off" title="${escapeHtml(t("setup_relay_hint"))}">
+                      <input name="relay_url" type="text" value="${escapeHtml(state.relayURL)}" placeholder="${escapeHtml(defaultRelayUrlForHost())}" autocomplete="off" title="${escapeHtml(t("setup_relay_hint"))}">
                     </label>
                     <label>
                       <span>${escapeHtml(t("setup_transport"))}</span>
@@ -3449,12 +3800,30 @@ function renderLobby(): string {
             <strong>${escapeHtml(readinessCopy)}</strong>
             <span>${escapeHtml(t("lobby_seats_count", filledSeats, totalSeats))}</span>
           </div>
-          <form data-api-action="startOnlineMatch" data-form-id="startOnlineMatch">
-            <button class="play-button primary-button lobby-start-cta" type="submit"${busyAttr("startOnlineMatch")}>
-              <span>${buttonLabel("startOnlineMatch", t("lobby_start"))}</span>
-              ${ICON_ARROW_RIGHT}
-            </button>
-          </form>
+          <div class="lobby-start-actions">
+            <form data-api-action="startOnlineMatch" data-form-id="startOnlineMatch">
+              <input type="hidden" name="cpuProfile" value="${state.cpuProfile}">
+              <button class="play-button primary-button lobby-start-cta" type="submit"${busyAttr("startOnlineMatch")}>
+                <span>${buttonLabel("startOnlineMatch", t("lobby_start"))}</span>
+                ${ICON_ARROW_RIGHT}
+              </button>
+            </form>
+            ${!tableFull ? `
+            <form data-api-action="startOnlineMatch" data-form-id="startOnlineMatchCPU">
+              <input type="hidden" name="fillWithCPU" value="true">
+              <input type="hidden" name="cpuProfile" value="${state.cpuProfile}">
+              <button class="ghost-button lobby-fill-cpu-btn" type="submit"${busyAttr("startOnlineMatchCPU")}>
+                ${buttonLabel("startOnlineMatchCPU", state.locale === "en-US" ? "Fill with CPU & start" : "Completar com CPU e iniciar")}
+              </button>
+            </form>` : ""}
+          </div>
+        </div>` : ""}
+        ${state.spectatorCode ? `
+        <div class="lobby-spectator-bar">
+          <span>${escapeHtml(state.locale === "en-US" ? `Spectators: ${state.spectatorCount}` : `Espectadores: ${state.spectatorCount}`)}</span>
+          <button type="button" class="ghost-button" data-copy-spectator-link="${escapeHtml(state.spectatorCode)}">
+            ${escapeHtml(state.spectatorLinkCopied ? (state.locale === "en-US" ? "Link copied!" : "Link copiado!") : (state.locale === "en-US" ? "Copy watch link" : "Copiar link de espectador"))}
+          </button>
         </div>` : ""}
       </article>
 
@@ -3498,10 +3867,10 @@ function renderSeat(slot: LobbySlotState, localSeat = -1): string {
     teamLabel,
     slot.is_local ? t("slot_you") : "",
     slot.is_host ? t("slot_host") : "",
-    slot.is_provisional_cpu ? t("slot_cpu") : "",
-    !slot.is_empty ? (slot.is_connected ? t("slot_online") : t("slot_offline")) : "",
+    slot.is_permanent_cpu ? "CPU" : (slot.is_provisional_cpu ? t("slot_cpu") : ""),
+    !slot.is_empty ? (slot.is_connected || slot.is_permanent_cpu ? t("slot_online") : t("slot_offline")) : "",
   ].filter(Boolean);
-  const presence = slot.is_empty ? "empty" : slot.is_provisional_cpu ? "cpu" : slot.is_connected ? "online" : "offline";
+  const presence = slot.is_empty ? "empty" : (slot.is_permanent_cpu || slot.is_provisional_cpu) ? "cpu" : slot.is_connected ? "online" : "offline";
 
   return `
     <div class="seat-tile${slot.is_local ? " seat-tile-local" : ""}${slot.is_empty ? " seat-tile-empty" : ""}">
@@ -3647,6 +4016,13 @@ function renderGame(): string {
       </header>
 
       <div class="game-main-column">
+        ${state.spectatorMode ? `
+        <div class="spectator-banner" role="status" aria-live="polite">
+          <span>👁️ ${escapeHtml(state.locale === "en-US" ? `Watching live (${state.spectatorCount})` : `Assistindo ao vivo (${state.spectatorCount})`)}</span>
+          <form data-api-action="reset" data-form-id="leaveSpectator">
+            <button type="submit" class="ghost-button">${escapeHtml(state.locale === "en-US" ? "Leave" : "Sair")}</button>
+          </form>
+        </div>` : ""}
         <article class="board-card">
           <div class="board-stage board-stage-${match.NumPlayers}${enterBoardClass}">
             ${renderPlayers(match, trickHoldActive)}
@@ -3680,13 +4056,23 @@ function renderGame(): string {
                 </div>
               </div>
               <div class="hand-row">
-                ${(localPlayer?.Hand || []).map((card, index, hand) => renderPlayableCard(match, card, index, hand.length, canPlay, bundle.ui.actions.can_play_face_down ?? (match.CurrentHand.Round >= 2 && !match.CurrentHand.IsMaoDeFerro), match.CurrentHand.Manilha)).join("")}
+                ${state.spectatorMode
+                  ? (localPlayer?.Hand || []).map(() => `<span class="card-back" aria-hidden="true"></span>`).join("")
+                  : (localPlayer?.Hand || []).map((card, index, hand) => renderPlayableCard(match, card, index, hand.length, canPlay, bundle.ui.actions.can_play_face_down ?? (match.CurrentHand.Round >= 2 && !match.CurrentHand.IsMaoDeFerro), match.CurrentHand.Manilha)).join("")}
               </div>
             </div>
-            ${!canRespond && (canRaise || match.MatchFinished) ? `
+            ${!state.spectatorMode && !canRespond && (canRaise || match.MatchFinished || bundle.ui.actions.can_send_signal) ? `
               <div class="dock-controls">
                 <div class="control-stack">
                   ${renderTurnControls(canRaise, match.MatchFinished && !trickHoldActive, currentStake, variant, usScore === threshold)}
+                  ${!match.MatchFinished && bundle.ui.actions.can_send_signal ? `
+                    <div class="signal-control-wrap">
+                      <button type="button" class="ghost-button signal-trigger-btn" data-toggle-signals="true" aria-expanded="${state.signalPopoverOpen ? "true" : "false"}">
+                        <span aria-hidden="true">😉</span> ${escapeHtml(state.locale === "en-US" ? "Signal" : "Sinal")}
+                      </button>
+                      ${renderSignalPopover(state.signalPopoverOpen, state.locale, false)}
+                    </div>
+                  ` : ""}
                 </div>
               </div>
             ` : ""}
@@ -3882,8 +4268,14 @@ function renderPlayers(match: MatchSnapshot, trickHoldActive: boolean): string {
       const teamClass = isAlly ? "team-ally" : "team-foe";
       const teamBadge = isAlly ? "🛡" : "⚔";
       const isTurn = !trickHoldActive && !match.MatchFinished && player.ID === match.TurnPlayer;
+      const sigBadge = state.activeSignalBadge && state.activeSignalBadge.seat === player.ID && state.activeSignalBadge.until > Date.now()
+        ? state.activeSignalBadge
+        : null;
+      const timerRem = isTurn && state.turnTimer?.active && state.turnTimer.seat === player.ID
+        ? Math.max(0, state.turnTimer.remainingSeconds - Math.floor((Date.now() - state.turnTimerReceivedAt) / 1000))
+        : -1;
 
-      const revealPartnerHand = isAlly &&
+      const revealPartnerHand = !state.spectatorMode && isAlly &&
         match.NumPlayers === 4 &&
         match.CurrentHand.IsMaoDeOnze &&
         !match.CurrentHand.IsMaoDeFerro &&
@@ -3891,10 +4283,11 @@ function renderPlayers(match: MatchSnapshot, trickHoldActive: boolean): string {
 
       return `
         <div class="player-seat seat-${position} ${teamClass}${isTurn ? " seat-turn" : ""}">
+          ${sigBadge ? `<div class="signal-badge${sigBadge.caught ? " is-caught" : ""}" role="status">${escapeHtml(sigBadge.text)}</div>` : ""}
           <div class="player-head">
             <div class="player-title-row">
               <strong><span class="team-badge team-badge-${isAlly ? "ally" : "foe"}" aria-hidden="true">${teamBadge}</span>${escapeHtml(player.Name)}</strong>
-              ${isTurn ? `<span class="turn-indicator-pill">${escapeHtml(t("game_turn_badge"))}</span>` : ""}
+              ${isTurn ? `<span class="turn-indicator-pill">${escapeHtml(t("game_turn_badge"))}${timerRem >= 0 ? ` · ${timerRem}s` : ""}</span>` : ""}
             </div>
             <span class="team-label team-label-${isAlly ? "ally" : "foe"}">${escapeHtml(relation)}${player.CPU ? ` · ${escapeHtml(t("game_cpu"))}` : ""}</span>
           </div>
@@ -4270,6 +4663,10 @@ function renderOverlay(match: MatchSnapshot, localTeamId: number): string {
     numPlayers: match.NumPlayers,
     variant: matchVariant(match),
     busyForm: state.busyForm,
+    canRequestRematch: state.bundle?.ui?.actions?.can_request_rematch,
+    series: state.bundle?.series,
+    shareStatus: state.shareStatus,
+    spectator: state.spectatorMode,
   });
 }
 
@@ -4572,8 +4969,10 @@ function needsOfflinePolling(): boolean {
 function syncRefreshLoop(): void {
   window.clearTimeout(refreshTimer);
   if (!state.bundle || document.hidden) {
+    stopSSEStream();
     return;
   }
+  ensureSSEStream();
 
   const view = currentView();
   const delays = pollDelaysForTier(connectionMonitor.tier);
@@ -4583,9 +4982,12 @@ function syncRefreshLoop(): void {
     // Waiting-screen poll: doubles as the queue heartbeat (the server
     // expires entries whose polls stop) and the waiting clock tick.
     delay = delays.queueMs || QUEUE_POLL_MS;
-  } else if (isOnlineMode()) {
+  } else if (isOnlineMode() || state.spectatorMode) {
     const idleMs = Date.now() - state.lastMatchChangeAt;
-    delay = idleMs > 15000 ? delays.onlineIdleMs : delays.onlineActiveMs;
+    // When SSE is OPEN, drop polling to a 10s safety net; fall back immediately otherwise.
+    delay = state.streamStatus === "open"
+      ? 10000
+      : (idleMs > 15000 ? delays.onlineIdleMs : delays.onlineActiveMs);
   } else if (view === "game" && needsOfflinePolling()) {
     delay = delays.offlineCpuMs;
   } else if (view === "setup" && !state.localWasm && state.initialized) {
@@ -4793,6 +5195,16 @@ function computeViewSignature(): string {
     state.tutorialLang,
     state.privacyOpen ? 1 : 0,
     state.privacyLang,
+    state.cpuProfile,
+    state.signalPopoverOpen ? 1 : 0,
+    state.activeSignalBadge && state.activeSignalBadge.until > now ? `${state.activeSignalBadge.seat}:${state.activeSignalBadge.text}` : "",
+    state.spectatorMode ? 1 : 0,
+    state.spectatorCount,
+    state.spectatorLinkCopied ? 1 : 0,
+    state.shareStatus,
+    state.streamStatus,
+    state.bundle?.series ? `${state.bundle.series.team0_wins}:${state.bundle.series.team1_wins}:${(state.bundle.series.rematch_votes || []).join(",")}` : "",
+    state.turnTimer?.active ? `${state.turnTimer.seat}:${Math.max(0, state.turnTimer.remainingSeconds - Math.floor((now - state.turnTimerReceivedAt) / 1000))}` : "",
     state.matchStartedSeen ? 1 : 0,
     currentView(),
     state.agentTab,

@@ -3,6 +3,7 @@ package netp2p
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -578,6 +579,14 @@ func (c *ClientSession) SendHostVote(candidateSeat int) error {
 	return c.send(Message{Type: "host_vote", HostCandidate: candidateSeat})
 }
 
+func (c *ClientSession) SendSignal(signal string) error {
+	return c.send(Message{Type: "partner_signal", Signal: signal})
+}
+
+func (c *ClientSession) SendRematchVote() error {
+	return c.send(Message{Type: "rematch_vote"})
+}
+
 func (c *ClientSession) RequestReplacementInvite(targetSeat int) error {
 	return c.send(Message{Type: "invite_request", TargetSeat: targetSeat})
 }
@@ -951,6 +960,19 @@ func (c *ClientSession) readLoop() {
 				c.verifyStateAudit(*msg.State)
 				c.safeState(cloneSnapshot(*msg.State))
 			}
+		case "partner_signal":
+			caughtStr := "0"
+			if msg.SignalCaught {
+				caughtStr = "1"
+			}
+			c.safeEvent(fmt.Sprintf("[partner_signal] %d %s %s", msg.SignalSeat, msg.Signal, caughtStr))
+		case "rematch_update":
+			raw, _ := json.Marshal(map[string]any{
+				"votes":          msg.RematchVotes,
+				"series_score":   msg.SeriesScore,
+				"series_matches": msg.SeriesMatches,
+			})
+			c.safeEvent("[rematch_update] " + string(raw))
 		case "system":
 			c.safeEvent("[system] " + msg.Text)
 		case "replacement_invite":

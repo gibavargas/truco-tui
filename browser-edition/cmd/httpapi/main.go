@@ -24,20 +24,38 @@ import (
 	"time"
 
 	"truco-tui/internal/appcore"
+	"truco-tui/internal/truco"
 )
 
 const maxBrowserSessions = 256
 
 type browserSession struct {
-	rt       *appcore.Runtime
-	dataDir  string
-	lastSeen time.Time
+	rt           *appcore.Runtime
+	dataDir      string
+	lastSeen     time.Time
+	spectateCode string
+
+	subMu sync.Mutex
+	subs  []*sseSub
+}
+
+func (bs *browserSession) getSpectateCode() string {
+	bs.subMu.Lock()
+	defer bs.subMu.Unlock()
+	return bs.spectateCode
+}
+
+func (bs *browserSession) setSpectateCode(code string) {
+	bs.subMu.Lock()
+	bs.spectateCode = code
+	bs.subMu.Unlock()
 }
 
 func (bs *browserSession) close() {
 	if bs == nil {
 		return
 	}
+	bs.closeAllSSESubs()
 	if bs.rt != nil {
 		_ = bs.rt.Close()
 	}
@@ -169,12 +187,21 @@ func (s *sessionStore) delete(id string) bool {
 }
 
 type apiServer struct {
-	store *sessionStore
-	queue *publicQueue
+	store       *sessionStore
+	queue       *publicQueue
+	tables      *publicTableTracker
+	spectators  *spectatorRegistry
+	tokenSecret []byte
 }
 
 func newAPIServer() *apiServer {
-	srv := &apiServer{store: newSessionStore(), queue: newPublicQueue()}
+	srv := &apiServer{
+		store:       newSessionStore(),
+		queue:       newPublicQueue(),
+		tables:      newPublicTableTracker(),
+		spectators:  newSpectatorRegistry(),
+		tokenSecret: loadOrCreateTokenSecret(),
+	}
 	srv.queue.createTable = srv.createPublicTable
 	return srv
 }
@@ -207,6 +234,12 @@ func (srv *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+		return
+	}
+
+	// Real-time Server-Sent Events stream (replaces high-frequency polling).
+	if action == "stream" {
+		srv.handleStream(w, r)
 		return
 	}
 
@@ -258,7 +291,14 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		if id == "" {
 			return http.StatusServiceUnavailable, errResult("session_limit_reached", "maximum concurrent browser sessions reached")
 		}
-		return http.StatusOK, map[string]interface{}{"ok": true, "sessionId": id}
+		return http.StatusOK, map[string]interface{}{
+			"ok":          true,
+			"sessionId":   id,
+			"resumeToken": srv.mintResumeToken(id, time.Now()),
+		}
+	}
+	if action == "resumeSession" {
+		return srv.handleResumeSession(body)
 	}
 	if action == "publicQueueCounts" {
 		return srv.publicQueueCounts()
@@ -269,6 +309,40 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		return http.StatusNotFound, errResult("session_not_found", "session not found")
 	}
 
+	if action == "spectate" {
+		return srv.handleSpectate(sessionID, bs, body)
+	}
+
+	// Read-only enforcement for spectator sessions.
+	if specCode := bs.getSpectateCode(); specCode != "" {
+		switch action {
+		case "snapshot", "pullOnlineEvents", "pollEvents":
+			return http.StatusOK, srv.spectatorResult(bs, opts, true)
+		case "setLocale":
+			if err := dispatchIntent(bs.rt, appcore.IntentSetLocale, appcore.SetLocalePayload{
+				Locale: strVal(body, "locale", appcore.LocalePTBR),
+			}); err != nil {
+				return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "set_locale_failed", err)
+			}
+			return http.StatusOK, srv.spectatorResult(bs, opts, false)
+		case "reset":
+			srv.spectators.removeWatcher(specCode, sessionID)
+			bs.setSpectateCode("")
+			bs.notify()
+			return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
+		case "leaveSession", "closeSession":
+			srv.spectators.removeWatcher(specCode, sessionID)
+			srv.store.delete(sessionID)
+			return http.StatusOK, map[string]interface{}{"ok": true, "sessionClosed": true}
+		case "play", "truco", "accept", "refuse", "sendSignal", "newHand", "requestRematch", "sendChat", "sendHostVote", "requestReplacementInvite", "startOnlineMatch":
+			return http.StatusForbidden, errResult("spectator_read_only", "spectator sessions are read-only")
+		}
+	}
+
+	notifyAfter := func() {
+		bs.notify()
+	}
+
 	switch action {
 	case "setLocale":
 		if err := dispatchIntent(bs.rt, appcore.IntentSetLocale, appcore.SetLocalePayload{
@@ -276,16 +350,21 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "set_locale_failed", err)
 		}
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
 
 	case "joinPublicQueue":
-		return srv.joinPublicQueue(sessionID, ip, body)
+		st, res := srv.joinPublicQueue(sessionID, ip, body)
+		notifyAfter()
+		return st, res
 
 	case "publicQueueStatus":
 		return srv.publicQueueStatus(sessionID)
 
 	case "leavePublicQueue":
-		return srv.leavePublicQueue(sessionID)
+		st, res := srv.leavePublicQueue(sessionID)
+		notifyAfter()
+		return st, res
 
 	case "startGame":
 		// Starting anything else leaves the public queue for real, so no
@@ -295,6 +374,10 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		if !ok {
 			return http.StatusBadRequest, errResult("invalid_variant", "variant must be \"paulista\" or \"mineiro\"")
 		}
+		cpuProfile, err := truco.ParseCPUProfile(strVal(body, "cpuProfile", ""))
+		if err != nil {
+			return http.StatusBadRequest, errResult("invalid_cpu_profile", err.Error())
+		}
 		numPlayers := sanitizeNumPlayers(intVal(body, "numPlayers", 2))
 		name := strVal(body, "name", "") // empty -> localized default in offlinePlayers
 		names, cpus := offlinePlayers(name, numPlayers, bs.rt.Locale())
@@ -302,25 +385,29 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 			PlayerNames: names,
 			CPUFlags:    cpus,
 			Variant:     variant,
+			CPUProfile:  string(cpuProfile),
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "start_game_failed", err)
 		}
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, false, opts, false)
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, false, opts, false)
 
 	case "snapshot":
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, false, opts, true)
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, false, opts, true)
 
 	case "autoCpuLoopTick":
 		if err := dispatchIntent(bs.rt, appcore.IntentTick, appcore.TickPayload{MaxSteps: 12}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "tick_failed", err)
 		}
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, false, opts, false)
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, false, opts, false)
 
 	case "newHand":
 		if err := dispatchIntent(bs.rt, appcore.IntentNewHand, nil); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "new_hand_failed", err)
 		}
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, false, opts, false)
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, false, opts, false)
 
 	case "play":
 		idx := intVal(body, "cardIndex", -1)
@@ -334,7 +421,8 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "game_action_failed", err)
 		}
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, false, opts, false)
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, false, opts, false)
 
 	case "truco", "accept", "refuse":
 		if err := dispatchIntent(bs.rt, appcore.IntentGameAction, appcore.GameActionPayload{
@@ -342,17 +430,36 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "game_action_failed", err)
 		}
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, false, opts, false)
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, false, opts, false)
+
+	case "sendSignal":
+		sig := strVal(body, "signal", "")
+		if err := dispatchIntent(bs.rt, appcore.IntentSendSignal, appcore.SendSignalPayload{Signal: sig}); err != nil {
+			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "signal_failed", err)
+		}
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
+
+	case "requestRematch":
+		if err := dispatchIntent(bs.rt, appcore.IntentRequestRematch, nil); err != nil {
+			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "rematch_failed", err)
+		}
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
 
 	case "reset":
 		srv.queue.forget(sessionID)
+		srv.spectators.removeHost(sessionID)
 		if err := dispatchIntent(bs.rt, appcore.IntentCloseSession, nil); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "close_session_failed", err)
 		}
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
 
 	case "leaveSession", "closeSession":
 		srv.queue.forget(sessionID)
+		srv.spectators.removeHost(sessionID)
 		if !srv.store.delete(sessionID) {
 			return http.StatusNotFound, errResult("session_not_found", "session not found")
 		}
@@ -375,7 +482,9 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "create_host_session_failed", err)
 		}
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
+		srv.spectators.ensureCode(sessionID)
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
 
 	case "joinOnline":
 		srv.queue.forget(sessionID)
@@ -386,13 +495,23 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "join_session_failed", err)
 		}
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
 
 	case "startOnlineMatch":
-		if err := dispatchIntent(bs.rt, appcore.IntentStartHostedMatch, nil); err != nil {
+		cpuProfile, err := truco.ParseCPUProfile(strVal(body, "cpuProfile", ""))
+		if err != nil {
+			return http.StatusBadRequest, errResult("invalid_cpu_profile", err.Error())
+		}
+		fillWithCPU := boolVal(body, "fillWithCPU", false)
+		if err := dispatchIntent(bs.rt, appcore.IntentStartHostedMatch, appcore.StartHostedMatchPayload{
+			FillWithCPU: fillWithCPU,
+			CPUProfile:  string(cpuProfile),
+		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "start_hosted_match_failed", err)
 		}
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
 
 	case "sendChat":
 		msg := strings.TrimSpace(strVal(body, "message", ""))
@@ -402,7 +521,8 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		if err := dispatchIntent(bs.rt, appcore.IntentSendChat, appcore.SendChatPayload{Text: msg}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "send_chat_failed", err)
 		}
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
 
 	case "sendHostVote":
 		slot, ok := requireIntVal(body, "slot")
@@ -414,7 +534,8 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "vote_host_failed", err)
 		}
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
 
 	case "requestReplacementInvite":
 		slot, ok := requireIntVal(body, "slot")
@@ -426,10 +547,11 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "request_replacement_invite_failed", err)
 		}
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, false)
+		notifyAfter()
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
 
 	case "pullOnlineEvents", "pollEvents":
-		return http.StatusOK, runtimeResultWithOptions(bs.rt, true, opts, true)
+		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, true)
 
 	default:
 		return http.StatusBadRequest, errResult("unknown_action", "unknown action: "+action)
@@ -495,6 +617,20 @@ func dispatchIntent(rt *appcore.Runtime, kind string, payload interface{}) error
 		raw = b
 	}
 	return rt.DispatchIntent(appcore.AppIntent{Kind: kind, Payload: raw})
+}
+
+func (srv *apiServer) enrichedRuntimeResult(sessionID string, bs *browserSession, includeEvents bool, opts requestOptions, allowUnchanged bool) map[string]interface{} {
+	out := runtimeResultWithOptions(bs.rt, includeEvents, opts, allowUnchanged)
+	if session, ok := out["session"].(map[string]interface{}); ok && session != nil {
+		if code := srv.spectators.codeForHost(sessionID); code != "" {
+			session["spectatorCode"] = code
+			session["spectatorCount"] = srv.spectators.count(code)
+		}
+	}
+	if tt := srv.tables.snapshotForSession(sessionID); tt != nil {
+		out["turnTimer"] = tt
+	}
+	return out
 }
 
 func runtimeResult(rt *appcore.Runtime, includeEvents bool) map[string]interface{} {
@@ -824,10 +960,14 @@ func main() {
 	go func() {
 		sweeper := time.NewTicker(5 * time.Minute)
 		defer sweeper.Stop()
+		turnTick := time.NewTicker(1 * time.Second)
+		defer turnTick.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-turnTick.C:
+				srv.stepTurnTimers()
 			case <-sweeper.C:
 				if n := srv.store.sweep(2 * time.Hour); n > 0 {
 					log.Printf("expired %d idle browser session(s)", n)
@@ -931,7 +1071,13 @@ func newStaticHandler(root string) http.Handler {
 
 		assetPath := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")))
 		if info, err := os.Stat(assetPath); err == nil && !info.IsDir() {
-			if strings.HasPrefix(r.URL.Path, "/assets/") {
+			if r.URL.Path == "/sw.js" {
+				w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			} else if r.URL.Path == "/manifest.webmanifest" {
+				w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache")
+			} else if strings.HasPrefix(r.URL.Path, "/assets/") {
 				if strings.HasSuffix(r.URL.Path, ".wasm") {
 					w.Header().Set("Content-Type", "application/wasm")
 				}
@@ -1002,7 +1148,7 @@ func shouldGzipRequest(r *http.Request) bool {
 	if r.Method == http.MethodHead {
 		return false
 	}
-	if strings.TrimSuffix(r.URL.Path, "/") == "/api/ping" {
+	if strings.TrimSuffix(r.URL.Path, "/") == "/api/ping" || strings.TrimSuffix(r.URL.Path, "/") == "/api/stream" {
 		return false
 	}
 	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {

@@ -43,10 +43,13 @@ não há contas nem compras no jogo.
 ### 3. O que fica no seu navegador
 
 O site **não usa cookies** nem analytics. Guarda apenas preferências no
-localStorage (idioma, variante preferida, som ligado/desligado, apelido e, se
-configurado, endereço
-de relay) e o código da sessão atual no sessionStorage, que some quando a aba
-fecha. Limpar os dados do site no navegador apaga tudo isso.
+localStorage (idioma, variante preferida, estilo da CPU, som ligado/desligado, apelido e, se
+configurado, endereço de relay), um token opaco temporário de retomada de sessão
+durante partidas ativas (TTL de 30 min, apagado ao sair) e o código da sessão
+atual no sessionStorage, que some quando a aba fecha. O site também pode usar um
+Service Worker exclusivamente para cache técnico offline de arquivos estáticos
+do jogo (HTML/CSS/JS/WASM/fontes), sem dados pessoais. Limpar os dados do site
+no navegador apaga tudo isso.
 
 ### 4. Como a partida online se conecta
 
@@ -132,9 +135,13 @@ are no accounts and no purchases.
 ### 3. What stays in your browser
 
 The site uses **no cookies** and no analytics. It only stores preferences in
-localStorage (language, preferred variant, sound on/off, nickname and, if set,
-a relay address) and the current session code in sessionStorage, which disappears
-when the tab closes. Clearing the site's data in your browser erases all of it.
+localStorage (language, preferred variant, CPU style, sound on/off, nickname and, if set,
+a relay address), a temporary opaque resume token during active matches (30-min
+TTL, cleared on leave) and the current session code in sessionStorage, which
+disappears when the tab closes. The site may also register a Service Worker
+strictly for technical offline caching of static game assets
+(HTML/CSS/JS/WASM/fonts), with no personal data. Clearing the site's data in
+your browser erases all of it.
 
 ### 4. How online matches connect
 

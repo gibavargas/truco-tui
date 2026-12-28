@@ -123,6 +123,7 @@ type decisionContext struct {
 	snap          Snapshot
 	team          int
 	variant       Variant
+	cpuProfile    CPUProfile
 	cards         []Card
 	strong        int
 	medium        int
@@ -144,9 +145,24 @@ type decisionContext struct {
 // effQuality é a qualidade da mão ajustada por tudo que a mesa contou.
 func (dc *decisionContext) effQuality() float64 {
 	q, _ := teamEffectiveEvaluation(dc.q, dc.strong, dc.ctx, dc.partnerWeight)
+	if dc.variant.IsMineiro() {
+		q += mineiroManilhaBonus(dc.cards, dc.seen)
+	}
 	q += 0.9 * dc.oppWeak
 	q -= 0.7 * dc.oppTalk * dc.mind.trust
 	return q
+}
+
+// noiseScale modulates hesitation noise by CPU profile (mestre plays sharply).
+func (dc *decisionContext) noiseScale(base float64) float64 {
+	switch dc.cpuProfile.Normalize() {
+	case CPUProfileMestre:
+		return base * 0.30
+	case CPUProfilePrudente:
+		return base * 0.85
+	default:
+		return base
+	}
 }
 
 // lossAversion é o peso das perdas em relação aos ganhos no valor esperado:
@@ -601,6 +617,7 @@ func (g *Game) decisionContextFor(playerID int, snap Snapshot, cards []Card, ctx
 		snap:       snap,
 		team:       team,
 		variant:    snap.Variant.Normalize(),
+		cpuProfile: g.cpuProfile.Normalize(),
 		cards:      cards,
 		strong:     strong,
 		medium:     medium,
@@ -812,7 +829,7 @@ func respondToRaise(dc decisionContext) CPUAction {
 	lambda := dc.lossAversion()
 
 	foldEV := -float64(stake)
-	acceptEV := pointsEV(p, S1, lambda) + hesitation(0.25*stakeCalm(S1))
+	acceptEV := pointsEV(p, S1, lambda) + hesitation(dc.noiseScale(0.25*stakeCalm(S1)))
 	pAccept := sigmoid((acceptEV - foldEV) / 0.45)
 	// Parceiro que declarou manilha (com alguma credibilidade) muda a mão no
 	// 2x2: uma manilha a mais na dupla vale mais que qualquer conta da nossa
@@ -856,7 +873,7 @@ func respondToRaise(dc decisionContext) CPUAction {
 		// (e, com a aposta já alta, quem pediu também) — a mão deles é
 		// selecionada duas vezes, então a nossa estimativa é descontada
 		pStay := p * 0.85 * dc.selectionDiscount()
-		raiseEV = foldOpp*float64(S1) + (1-foldOpp)*pointsEV(pStay, S2, lambda) + hesitation(0.3*stakeCalm(S2))
+		raiseEV = foldOpp*float64(S1) + (1-foldOpp)*pointsEV(pStay, S2, lambda) + hesitation(dc.noiseScale(0.3*stakeCalm(S2)))
 	}
 
 	if raiseEV > acceptEV && raiseEV > foldEV {
@@ -903,7 +920,7 @@ func considerAskTruco(dc decisionContext) (CPUAction, bool) {
 	// se eles aceitam, a mão deles é selecionada (pagou = tem carta ou também
 	// blefa) — mas quem nunca corre não seleciona nada: paga com tudo
 	pPaid := clamp(p*(1-0.3*rawFoldOpp*(1-dc.opp.bluffRate())), 0.02, 0.97)
-	askEV := foldOpp*float64(stake) + (1-foldOpp)*pointsEV(pPaid, S1, lambda) + hesitation(0.3*stakeCalm(S1))
+	askEV := foldOpp*float64(stake) + (1-foldOpp)*pointsEV(pPaid, S1, lambda) + hesitation(dc.noiseScale(0.3*stakeCalm(S1)))
 
 	margin := 0.35 * (1 - dc.mind.aggression)
 	leadingTricks := dc.snap.CurrentHand.TrickWins[dc.team] > dc.snap.CurrentHand.TrickWins[1-dc.team]

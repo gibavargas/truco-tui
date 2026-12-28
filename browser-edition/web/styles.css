@@ -7854,3 +7854,166 @@ html[data-net-tier="very-slow"] .card-button:hover:not(:disabled) {
 .page-shell-game .net-mode-toast-dot {
   background: var(--ally);
 }
+
+/* === Expansion pack: CPU profile, mixed lobby, spectator, signals, rematch & share === */
+.cpu-profile-selector {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-bottom: 0.75rem;
+}
+.cpu-profile-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #455950;
+}
+.cpu-profile-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+.cpu-pill {
+  border: 1px solid #d5cdbe;
+  background: #fcfaf5;
+  color: #243b32;
+  border-radius: 9px;
+  padding: 0.42rem 0.25rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  min-height: 36px;
+}
+.cpu-pill.is-active {
+  background: #1a5440;
+  border-color: #1a5440;
+  color: #fcfaf5;
+}
+.lobby-start-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+.lobby-fill-cpu-btn {
+  white-space: nowrap;
+}
+.lobby-spectator-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.9rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid #e4ddd0;
+  font-size: 0.88rem;
+  color: #455950;
+}
+.spectator-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.9rem;
+  margin-bottom: 0.65rem;
+  border-radius: 12px;
+  background: #f4ead6;
+  border: 1px solid #d9c394;
+  color: #5b3f0c;
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+.signal-control-wrap {
+  position: relative;
+}
+.signal-trigger-btn {
+  width: 100%;
+  justify-content: center;
+}
+.signal-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.5rem);
+  z-index: 40;
+  width: min(19rem, 88vw);
+  background: #fcfaf5;
+  border: 1px solid #d5cdbe;
+  border-radius: 14px;
+  padding: 0.75rem;
+  box-shadow: 0 14px 32px rgba(24, 47, 38, 0.22);
+}
+.signal-popover-note {
+  margin: 0 0 0.55rem;
+  font-size: 0.74rem;
+  color: #5b6d64;
+}
+.signal-popover-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.35rem;
+}
+.signal-option {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  text-align: left;
+  border: 1px solid #e1d9c9;
+  border-radius: 10px;
+  background: #fff;
+  color: #182f26;
+  padding: 0.45rem 0.6rem;
+  cursor: pointer;
+}
+.signal-option:hover {
+  border-color: #1a5440;
+  background: #f3f8f5;
+}
+.signal-option-icon {
+  font-size: 1.25rem;
+  line-height: 1;
+}
+.signal-option-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+.signal-option-text small {
+  font-size: 0.72rem;
+  color: #5b6d64;
+}
+.signal-badge {
+  display: inline-block;
+  margin-bottom: 0.3rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  background: #1a5440;
+  color: #fcfaf5;
+  font-size: 0.76rem;
+  font-weight: 700;
+  animation: signalPop 0.25s ease-out;
+}
+.signal-badge.is-caught {
+  background: #a8241b;
+}
+@keyframes signalPop {
+  from { transform: scale(0.82); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+.overlay-series-pill {
+  margin: 0.25rem auto 0.75rem;
+  display: inline-block;
+  padding: 0.25rem 0.75rem;
+  border-radius: 999px;
+  background: #f4ead6;
+  color: #5b3f0c;
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+.overlay-share-btn {
+  border-color: #c69a43;
+  color: #5b3f0c;
+}
+@media (max-width: 520px) {
+  .cpu-profile-pills {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

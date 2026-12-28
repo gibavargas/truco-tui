@@ -204,9 +204,16 @@ type Message struct {
 	// Variant é aditivo/opcional ("paulista"/"mineiro"); ausência = paulista.
 	// Vai em join_ok, lobby_update e game_start para o convidado conhecer a
 	// variante já no lobby; na partida a fonte autoritativa é o snapshot.
-	Variant   string `json:"variant,omitempty"`
-	InviteKey string `json:"invite_key,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Variant       string      `json:"variant,omitempty"`
+	CPUSeats      []bool      `json:"cpu_seats,omitempty"`
+	Signal        string      `json:"signal,omitempty"`
+	SignalCaught  bool        `json:"signal_caught,omitempty"`
+	SignalSeat    int         `json:"signal_seat,omitempty"`
+	RematchVotes  []int       `json:"rematch_votes,omitempty"`
+	SeriesScore   map[int]int `json:"series_score,omitempty"`
+	SeriesMatches int         `json:"series_matches,omitempty"`
+	InviteKey     string      `json:"invite_key,omitempty"`
+	Error         string      `json:"error,omitempty"`
 
 	// Campos de ação de partida (cliente -> host).
 	Action        string `json:"action,omitempty"` // play|truco|accept|refuse

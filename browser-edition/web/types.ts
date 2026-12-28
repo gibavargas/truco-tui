@@ -3,6 +3,34 @@ export type LocaleCode = "pt-BR" | "en-US";
 /** Rule variant: "paulista" (vira/manilha dinâmica) or "mineiro" (manilhas fixas). */
 export type GameVariant = "paulista" | "mineiro";
 
+/** CPU personality/skill preset. */
+export type CPUProfile = "prudente" | "equilibrado" | "malandro" | "mestre";
+
+/** 2x2 visual partner signal id. */
+export type PartnerSignalId = "zap" | "copas" | "espadilha" | "picafumo" | "liso";
+
+export interface SeriesSnapshot {
+  team0_wins: number;
+  team1_wins: number;
+  matches_played: number;
+  target_wins: number;
+  rematch_votes?: number[];
+  rematch_needed?: number;
+}
+
+export interface TurnTimerSnapshot {
+  active: boolean;
+  seat: number;
+  remainingSeconds: number;
+  totalSeconds: number;
+}
+
+export interface SpectatorInfo {
+  code: string;
+  count: number;
+  closed?: boolean;
+}
+
 export interface CoreVersions {
   core_api_version: number;
   protocol_version: number;
@@ -61,6 +89,7 @@ export interface HandState {
 export interface MatchSnapshot {
   /** "paulista" | "mineiro" (capital V, as serialized by the core snapshot). */
   Variant?: GameVariant;
+  CPUProfile?: CPUProfile;
   Players: Player[];
   NumPlayers: number;
   CurrentHand: HandState;
@@ -108,6 +137,7 @@ export interface LobbySlotState {
   is_connected: boolean;
   is_occupied: boolean;
   is_provisional_cpu: boolean;
+  is_permanent_cpu?: boolean;
   can_vote_host: boolean;
   can_request_replacement: boolean;
 }
@@ -122,6 +152,9 @@ export interface ActionSnapshot {
   can_accept: boolean;
   can_refuse: boolean;
   can_new_hand?: boolean;
+  can_start_with_cpu?: boolean;
+  can_send_signal?: boolean;
+  can_request_rematch?: boolean;
   can_close_session: boolean;
 }
 
@@ -177,6 +210,7 @@ export interface SnapshotBundle {
   variant?: GameVariant;
   match?: MatchSnapshot;
   lobby?: LobbySnapshot;
+  series?: SeriesSnapshot;
   ui: UIStateSnapshot;
   connection: ConnectionSnapshot;
   diagnostics: DiagnosticsSnapshot;
@@ -194,6 +228,8 @@ export interface SessionView {
   started?: boolean;
   role?: string;
   network?: NetworkSnapshot;
+  spectatorCode?: string;
+  spectatorCount?: number;
 }
 
 export interface RuntimeEvent {
@@ -239,6 +275,7 @@ export interface ApiResult {
   error_code?: string;
   httpStatus?: number;
   sessionId?: string;
+  resumeToken?: string;
   rev?: string;
   unchanged?: boolean;
   bundle?: SnapshotBundle;
@@ -249,4 +286,6 @@ export interface ApiResult {
   sessionClosed?: boolean;
   queue?: PublicQueueSnapshot;
   queueCounts?: PublicQueueCounts;
+  turnTimer?: TurnTimerSnapshot;
+  spectator?: SpectatorInfo;
 }

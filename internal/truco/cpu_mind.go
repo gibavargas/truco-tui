@@ -81,11 +81,35 @@ func (g *Game) mindLocked(playerID int) *cpuMind {
 	}
 	m, ok := g.minds[playerID]
 	if !ok {
-		m = &cpuMind{
-			aggression: 0.25 + 0.55*cpuFloat64(),
-			bluff:      0.15 + 0.60*cpuFloat64(),
-			nerve:      0.25 + 0.60*cpuFloat64(),
-			trust:      0.30 + 0.50*cpuFloat64(),
+		switch g.cpuProfile.Normalize() {
+		case CPUProfilePrudente:
+			m = &cpuMind{
+				aggression: 0.18 + 0.10*cpuFloat64(),
+				bluff:      0.04 + 0.06*cpuFloat64(),
+				nerve:      0.20 + 0.12*cpuFloat64(),
+				trust:      0.40 + 0.30*cpuFloat64(),
+			}
+		case CPUProfileMalandro:
+			m = &cpuMind{
+				aggression: 0.68 + 0.17*cpuFloat64(),
+				bluff:      0.55 + 0.20*cpuFloat64(),
+				nerve:      0.65 + 0.20*cpuFloat64(),
+				trust:      0.20 + 0.30*cpuFloat64(),
+			}
+		case CPUProfileMestre:
+			m = &cpuMind{
+				aggression: 0.48 + 0.12*cpuFloat64(),
+				bluff:      0.24 + 0.14*cpuFloat64(),
+				nerve:      0.55 + 0.15*cpuFloat64(),
+				trust:      0.25 + 0.25*cpuFloat64(),
+			}
+		default: // CPUProfileEquilibrado — preserves exact historical defaults
+			m = &cpuMind{
+				aggression: 0.25 + 0.55*cpuFloat64(),
+				bluff:      0.15 + 0.60*cpuFloat64(),
+				nerve:      0.25 + 0.60*cpuFloat64(),
+				trust:      0.30 + 0.50*cpuFloat64(),
+			}
 		}
 		g.minds[playerID] = m
 	}

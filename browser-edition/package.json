@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node ./scripts/build-static.mjs",
-    "test": "node ./scripts/test-boot-progress.mjs && node ./scripts/test-connection.mjs && node ./scripts/test-variant-transitions.mjs && node ./scripts/test-matchmaking.mjs && node ./scripts/test-privacy.mjs && node ./scripts/test-invite-flow.mjs && node ./scripts/test-sound.mjs && node ./scripts/test-end-overlay.mjs",
+    "test": "node ./scripts/test-boot-progress.mjs && node ./scripts/test-connection.mjs && node ./scripts/test-variant-transitions.mjs && node ./scripts/test-matchmaking.mjs && node ./scripts/test-privacy.mjs && node ./scripts/test-invite-flow.mjs && node ./scripts/test-sound.mjs && node ./scripts/test-end-overlay.mjs && node ./scripts/test-signals.mjs && node ./scripts/test-share-card.mjs && node ./scripts/test-stream.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

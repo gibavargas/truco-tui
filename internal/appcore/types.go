@@ -37,6 +37,8 @@ const (
 	IntentSendChat                 = "send_chat"
 	IntentVoteHost                 = "vote_host"
 	IntentRequestReplacementInvite = "request_replacement_invite"
+	IntentRequestRematch           = "request_rematch"
+	IntentSendSignal               = "send_signal"
 	IntentCloseSession             = "close_session"
 )
 
@@ -51,6 +53,8 @@ const (
 	EventLocaleChanged     = "locale_changed"
 	EventMatchStarted      = "match_started"
 	EventMatchUpdated      = "match_updated"
+	EventPartnerSignal     = "partner_signal"
+	EventRematchUpdated    = "rematch_updated"
 	EventReplacementInvite = "replacement_invite"
 	EventSessionClosed     = "session_closed"
 	EventSessionReady      = "session_ready"
@@ -87,6 +91,8 @@ var (
 		IntentSendChat,
 		IntentVoteHost,
 		IntentRequestReplacementInvite,
+		IntentRequestRematch,
+		IntentSendSignal,
 		IntentCloseSession,
 	}
 	supportedEventKinds = []string{
@@ -100,6 +106,8 @@ var (
 		EventLocaleChanged,
 		EventMatchStarted,
 		EventMatchUpdated,
+		EventPartnerSignal,
+		EventRematchUpdated,
 		EventReplacementInvite,
 		EventSessionClosed,
 		EventSessionReady,
@@ -202,21 +210,34 @@ type LobbySlotState struct {
 	IsConnected           bool   `json:"is_connected"`
 	IsOccupied            bool   `json:"is_occupied"`
 	IsProvisionalCPU      bool   `json:"is_provisional_cpu"`
+	IsPermanentCPU        bool   `json:"is_permanent_cpu,omitempty"`
 	CanVoteHost           bool   `json:"can_vote_host"`
 	CanRequestReplacement bool   `json:"can_request_replacement"`
 }
 
 type ActionSnapshot struct {
-	LocalPlayerID   int  `json:"local_player_id"`
-	LocalTeam       int  `json:"local_team"`
-	CanPlayCard     bool `json:"can_play_card"`
-	CanPlayFaceDown bool `json:"can_play_face_down"`
-	CanAskOrRaise   bool `json:"can_ask_or_raise"`
-	MustRespond     bool `json:"must_respond"`
-	CanAccept       bool `json:"can_accept"`
-	CanRefuse       bool `json:"can_refuse"`
-	CanNewHand      bool `json:"can_new_hand"`
-	CanCloseSession bool `json:"can_close_session"`
+	LocalPlayerID     int  `json:"local_player_id"`
+	LocalTeam         int  `json:"local_team"`
+	CanPlayCard       bool `json:"can_play_card"`
+	CanPlayFaceDown   bool `json:"can_play_face_down"`
+	CanAskOrRaise     bool `json:"can_ask_or_raise"`
+	MustRespond       bool `json:"must_respond"`
+	CanAccept         bool `json:"can_accept"`
+	CanRefuse         bool `json:"can_refuse"`
+	CanNewHand        bool `json:"can_new_hand"`
+	CanStartWithCPU   bool `json:"can_start_with_cpu,omitempty"`
+	CanSendSignal     bool `json:"can_send_signal,omitempty"`
+	CanRequestRematch bool `json:"can_request_rematch,omitempty"`
+	CanCloseSession   bool `json:"can_close_session"`
+}
+
+type SeriesSnapshot struct {
+	Team0Wins     int   `json:"team0_wins"`
+	Team1Wins     int   `json:"team1_wins"`
+	MatchesPlayed int   `json:"matches_played"`
+	TargetWins    int   `json:"target_wins"`
+	RematchVotes  []int `json:"rematch_votes,omitempty"`
+	RematchNeeded int   `json:"rematch_needed,omitempty"`
 }
 
 type UIStateSnapshot struct {
@@ -269,6 +290,7 @@ type SnapshotBundle struct {
 	Variant     string              `json:"variant,omitempty"`
 	Match       *truco.Snapshot     `json:"match,omitempty"`
 	Lobby       *LobbySnapshot      `json:"lobby,omitempty"`
+	Series      *SeriesSnapshot     `json:"series,omitempty"`
 	UI          UIStateSnapshot     `json:"ui"`
 	Connection  ConnectionSnapshot  `json:"connection"`
 	Diagnostics DiagnosticsSnapshot `json:"diagnostics"`
@@ -282,9 +304,19 @@ type NewOfflineGamePayload struct {
 	PlayerNames []string `json:"player_names"`
 	CPUFlags    []bool   `json:"cpu_flags"`
 	// Variant: "paulista" (padrão quando ausente) ou "mineiro".
-	Variant string `json:"variant,omitempty"`
-	SeedLo  uint64 `json:"seed_lo,omitempty"`
-	SeedHi  uint64 `json:"seed_hi,omitempty"`
+	Variant    string `json:"variant,omitempty"`
+	CPUProfile string `json:"cpu_profile,omitempty"`
+	SeedLo     uint64 `json:"seed_lo,omitempty"`
+	SeedHi     uint64 `json:"seed_hi,omitempty"`
+}
+
+type StartHostedMatchPayload struct {
+	FillWithCPU bool   `json:"fill_with_cpu,omitempty"`
+	CPUProfile  string `json:"cpu_profile,omitempty"`
+}
+
+type SendSignalPayload struct {
+	Signal string `json:"signal"`
 }
 
 type CreateHostPayload struct {

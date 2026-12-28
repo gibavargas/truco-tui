@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -75,7 +76,8 @@ type Snapshot struct {
 	// Variant é a variante de regras da partida ("paulista" ou "mineiro").
 	// Campo aditivo: snapshots antigos não o trazem e ausência significa
 	// paulista; clientes antigos simplesmente o ignoram.
-	Variant          Variant `json:"Variant,omitempty"`
+	Variant          Variant    `json:"Variant,omitempty"`
+	CPUProfile       CPUProfile `json:"CPUProfile,omitempty"`
 	Players          []Player
 	NumPlayers       int
 	CurrentHand      HandState
@@ -111,6 +113,7 @@ type Game struct {
 	handCount      int
 	entropySources []string
 	variant        Variant
+	cpuProfile     CPUProfile
 	players        []Player
 	numPlayers     int
 	points         map[int]int
@@ -133,6 +136,8 @@ type Game struct {
 	trickPiles            []TrickPile
 	partnerSignals        map[int]PartnerSignal
 	partnerQuestionsAsked map[int]string
+	signalLastAt          map[int]time.Time
+	signalCountByTeam     map[int]int
 
 	// Memória da IA (cpu_mind.go): temperamento por assento, leitura por time,
 	// fala da mesa com a credibilidade de quem falou, pedidos de truco da mão
@@ -257,6 +262,7 @@ func NewGameFromSnapshot(s Snapshot) (*Game, error) {
 		mixer:           defaultMixer,
 		entropySources:  sources,
 		variant:         variant,
+		cpuProfile:      s.CPUProfile.Normalize(),
 		numPlayers:      s.NumPlayers,
 		players:         make([]Player, len(s.Players)),
 		points:          map[int]int{0: 0, 1: 0},
@@ -372,6 +378,7 @@ func (g *Game) startHandLocked(dealer int) {
 	g.trickPiles = nil
 	g.partnerSignals = map[int]PartnerSignal{}
 	g.partnerQuestionsAsked = map[int]string{}
+	g.signalCountByTeam = map[int]int{}
 	g.handPlayLog = nil
 	g.asksThisHand = nil
 	g.talk = map[int]TableTalk{}
@@ -1068,6 +1075,7 @@ func (g *Game) snapshotLocked(forPlayer int, maskFaceDown bool) Snapshot {
 
 	return Snapshot{
 		Variant:          g.variant.Normalize(),
+		CPUProfile:       g.cpuProfile.Normalize(),
 		Players:          players,
 		NumPlayers:       g.numPlayers,
 		CurrentHand:      hand,
