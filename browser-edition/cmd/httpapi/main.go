@@ -154,12 +154,6 @@ func (s *sessionStore) closeAll() {
 	}
 }
 
-// sweep removes sessions that have been idle for longer than maxIdle and
-// closes their runtimes so background tickers and network loops stop.
-func (s *sessionStore) sweep(maxIdle time.Duration) int {
-	return len(s.sweepIDs(maxIdle))
-}
-
 func (s *sessionStore) sweepIDs(maxIdle time.Duration) []string {
 	s.mu.Lock()
 	var expired []*browserSession

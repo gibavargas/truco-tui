@@ -530,10 +530,6 @@ func (r *Runtime) createHostLocked(payload CreateHostPayload) error {
 	return nil
 }
 
-func (r *Runtime) startHostedMatchLocked() error {
-	return r.startHostedMatchWithOptionsLocked(StartHostedMatchPayload{})
-}
-
 func (r *Runtime) startHostedMatchWithOptionsLocked(payload StartHostedMatchPayload) error {
 	if r.host == nil {
 		return r.failLocked("invalid_state", errors.New("host ausente"))
