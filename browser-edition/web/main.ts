@@ -2209,8 +2209,10 @@ function boolValue(source: unknown, key: string, fallback: boolean): boolean {
 
 let sseController: StreamController | null = null;
 let sseSessionId = "";
+let pendingSSEPayload: ApiResult | null = null;
 
 function stopSSEStream(): void {
+  pendingSSEPayload = null;
   if (sseController) {
     sseController.stop();
     sseController = null;
@@ -2235,12 +2237,14 @@ function ensureSSEStream(): void {
     sessionId: state.sessionId,
     getLastRev: () => state.lastStateRev,
     onState: (payload) => {
+      const normalized = normalizeApiResult(payload);
       if (state.uiFx.trickReveal && state.uiFx.trickReveal.until > Date.now()) {
+        pendingSSEPayload = normalized;
         return;
       }
       const prevView = state.viewSig;
       const prevFx = state.fxSig;
-      updateStateFromResult(normalizeApiResult(payload));
+      updateStateFromResult(normalized);
       if (computeViewSignature() !== prevView || computeFxSignature() !== prevFx) {
         render();
       }
@@ -2455,6 +2459,11 @@ function clearSession(): void {
 function flushPendingVisualHold(): void {
   if (state.uiFx.trickReveal) {
     state.uiFx.trickReveal = null;
+  }
+  if (pendingSSEPayload) {
+    const queued = pendingSSEPayload;
+    pendingSSEPayload = null;
+    updateStateFromResult(queued);
   }
   if (state.uiFx.pendingHandBanner) {
     const banner = state.uiFx.pendingHandBanner;
@@ -5158,7 +5167,7 @@ function computeViewSignature(): string {
   let lobbyPart = "";
   if (lobby) {
     const slots = (state.bundle?.ui?.lobby_slots || [])
-      .map((s) => `${s.seat}:${s.name || ""}:${s.is_connected ? 1 : 0}:${s.is_host ? 1 : 0}:${s.is_provisional_cpu ? 1 : 0}:${s.can_vote_host ? 1 : 0}:${s.can_request_replacement ? 1 : 0}`)
+      .map((s) => `${s.seat}:${s.name || ""}:${s.status || ""}:${s.is_connected ? 1 : 0}:${s.is_host ? 1 : 0}:${s.is_permanent_cpu ? 1 : 0}:${s.is_provisional_cpu ? 1 : 0}:${s.can_vote_host ? 1 : 0}:${s.can_request_replacement ? 1 : 0}`)
       .join(",");
     lobbyPart = `${lobby.invite_key || ""};${lobby.variant || ""};${lobby.started ? 1 : 0};${lobby.host_seat};${slots}`;
   }
@@ -5203,7 +5212,7 @@ function computeViewSignature(): string {
     state.spectatorLinkCopied ? 1 : 0,
     state.shareStatus,
     state.streamStatus,
-    state.bundle?.series ? `${state.bundle.series.team0_wins}:${state.bundle.series.team1_wins}:${(state.bundle.series.rematch_votes || []).join(",")}` : "",
+    state.bundle?.series ? `${state.bundle.series.team0_wins}:${state.bundle.series.team1_wins}:${state.bundle.series.rematch_needed || 0}:${(state.bundle.series.rematch_votes || []).join(",")}` : "",
     state.turnTimer?.active ? `${state.turnTimer.seat}:${Math.max(0, state.turnTimer.remainingSeconds - Math.floor((now - state.turnTimerReceivedAt) / 1000))}` : "",
     state.matchStartedSeen ? 1 : 0,
     currentView(),

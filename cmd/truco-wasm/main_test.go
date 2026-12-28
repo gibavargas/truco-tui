@@ -298,19 +298,14 @@ func TestExpansionCPUProfileSignalAndRematch(t *testing.T) {
 		t.Fatalf("expected partner_signal event in %+v", sig["events"])
 	}
 
-	// Rematch preserves variant, CPUProfile, and Series object
-	rem := dispatchJSON(t, "requestRematch", `{}`)
-	if rem["ok"] != true {
-		t.Fatalf("requestRematch failed: %+v", rem)
+	// Rematch while match is still running must be rejected.
+	remEarly := dispatchJSON(t, "requestRematch", `{}`)
+	if remEarly["ok"] != false {
+		t.Fatalf("expected requestRematch to fail while match is in progress, got %+v", remEarly)
 	}
-	if got := dig(t, rem, "bundle", "match", "CPUProfile"); got != "mestre" {
-		t.Fatalf("rematch CPUProfile = %v, want mestre", got)
-	}
-	if got := dig(t, rem, "bundle", "variant"); got != "mineiro" {
-		t.Fatalf("rematch variant = %v, want mineiro", got)
-	}
-	if rem["bundle"].(map[string]any)["series"] == nil {
-		t.Fatalf("expected series object on rematch bundle")
+	// Verify series object is present on active match bundle.
+	if ok["bundle"].(map[string]any)["series"] == nil {
+		t.Fatalf("expected series object on bundle")
 	}
 
 	// 2p rejects signals

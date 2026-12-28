@@ -140,6 +140,9 @@ func (r *Runtime) requestRematchLocked() error {
 		if r.game == nil {
 			return r.failLocked("invalid_state", errors.New("partida ausente"))
 		}
+		if !r.game.MatchEnded() {
+			return r.failLocked("invalid_state", errors.New("partida ainda em andamento"))
+		}
 		snap := r.game.Snapshot(0)
 		names := make([]string, len(snap.Players))
 		cpus := make([]bool, len(snap.Players))

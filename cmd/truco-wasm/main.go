@@ -291,6 +291,9 @@ func requestRematch() error {
 	if game == nil {
 		return errors.New("partida ausente")
 	}
+	if !game.MatchEnded() {
+		return errors.New("partida ainda em andamento")
+	}
 	names, cpus := offlinePlayers(lastPlayerName, lastNumPlayers, locale)
 	next, err := truco.NewGameWithVariant(names, cpus, variant)
 	if err != nil {

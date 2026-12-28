@@ -229,3 +229,66 @@ func TestCPUProfileValidationInHTTPAPI(t *testing.T) {
 		t.Fatalf("expected 400 invalid_cpu_profile, got %d %+v", code, bad)
 	}
 }
+
+func TestTurnTimer2x2MapsSeatToCorrectSession(t *testing.T) {
+	srv := newAPIServer()
+	defer srv.store.closeAll()
+	srv.tables.turnTimeout = 150 * time.Millisecond
+
+	var sids [4]string
+	for i := 0; i < 4; i++ {
+		_, c := doPost(t, srv, "createSession", "", nil)
+		sids[i] = c["sessionId"].(string)
+		_, j := doPost(t, srv, "joinPublicQueue", sids[i], map[string]any{
+			"name":       "P" + string(rune('1'+i)),
+			"numPlayers": 4,
+			"variant":    "paulista",
+		})
+		if j["ok"] != true {
+			t.Fatalf("join %d failed: %+v", i, j)
+		}
+	}
+
+	// Verify members slice is indexed strictly by seat (seats 1 & 2 must NOT be swapped).
+	srv.tables.mu.Lock()
+	tid := srv.tables.bySession[sids[0]]
+	entry := srv.tables.tables[tid]
+	members := append([]string(nil), entry.members...)
+	srv.tables.mu.Unlock()
+	if len(members) != 4 {
+		t.Fatalf("expected 4 members, got %d", len(members))
+	}
+	for seat, sid := range members {
+		bs := srv.store.get(sid)
+		if bs == nil {
+			t.Fatalf("missing session for seat %d", seat)
+		}
+		b, ok := bs.rt.ReadOnlySnapshot()
+		if !ok || b.Lobby == nil {
+			t.Fatalf("missing lobby for seat %d", seat)
+		}
+		if b.Lobby.AssignedSeat != seat {
+			t.Fatalf("seat mapping mismatch: members[%d] holds session with AssignedSeat=%d", seat, b.Lobby.AssignedSeat)
+		}
+	}
+
+	// Trigger timeout and assert the card was actually played on the table!
+	srv.stepTurnTimers()
+	before, _ := srv.store.get(members[0]).rt.ReadOnlySnapshot()
+	if before.Match == nil {
+		t.Fatal("expected active match")
+	}
+	beforeCards := len(before.Match.CurrentHand.RoundCards)
+	time.Sleep(220 * time.Millisecond)
+	srv.stepTurnTimers()
+	// Give host action loop a moment to process.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		after, _ := srv.store.get(members[0]).rt.ReadOnlySnapshot()
+		if after.Match != nil && (len(after.Match.CurrentHand.RoundCards) > beforeCards || after.Match.CurrentHand.Round > before.Match.CurrentHand.Round) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("expected 2x2 turn timer auto-play to advance the table state")
+}

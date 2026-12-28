@@ -15,10 +15,11 @@ import (
 )
 
 const (
-	resumeTokenTTL      = 30 * time.Minute
-	maxSSEPerSession    = 2
-	ssePollInterval     = 150 * time.Millisecond
-	sseKeepaliveEvery   = 20 * time.Second
+	resumeTokenTTL    = 30 * time.Minute
+	maxSSEPerSession  = 2
+	ssePollInterval   = 500 * time.Millisecond
+	sseKeepaliveEvery = 20 * time.Second
+	sseWriteTimeout   = 5 * time.Second
 )
 
 func loadOrCreateTokenSecret() []byte {
@@ -183,9 +184,13 @@ func (srv *apiServer) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Disable the server's 30s WriteTimeout for this long-lived SSE connection.
+	// Use a short per-write deadline instead of clearing deadlines completely,
+	// so half-open/backgrounded connections cannot pin goroutines indefinitely.
 	rc := http.NewResponseController(w)
-	_ = rc.SetWriteDeadline(time.Time{})
+	setWriteDeadline := func() {
+		_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+	}
+	setWriteDeadline()
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-store, no-transform")
@@ -224,6 +229,7 @@ func (srv *apiServer) handleStream(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return true
 		}
+		setWriteDeadline()
 		if _, err := fmt.Fprintf(w, "event: state\ndata: %s\n\n", b); err != nil {
 			return false
 		}
@@ -258,6 +264,7 @@ func (srv *apiServer) handleStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-keepalive.C:
+			setWriteDeadline()
 			if _, err := fmt.Fprintf(w, ": keepalive\n\n"); err != nil {
 				return
 			}

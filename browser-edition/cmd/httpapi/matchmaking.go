@@ -609,12 +609,14 @@ func (srv *apiServer) createPublicTable(members []*queueEntry) ([]int, error) {
 	if err := dispatchIntent(sessions[0].rt, appcore.IntentStartHostedMatch, nil); err != nil {
 		return rollback(fmt.Errorf("start public table match: %w", err))
 	}
-	memberIDs := make([]string, len(members))
+	bySeat := make([]string, key.numPlayers)
 	for i, member := range members {
-		memberIDs[i] = member.sessionID
+		if seats[i] >= 0 && seats[i] < len(bySeat) {
+			bySeat[seats[i]] = member.sessionID
+		}
 	}
 	srv.spectators.ensureCode(members[0].sessionID)
-	srv.tables.registerTable(members[0].sessionID, memberIDs)
+	srv.tables.registerTable(members[0].sessionID, bySeat)
 	for _, bs := range sessions {
 		bs.notify()
 	}

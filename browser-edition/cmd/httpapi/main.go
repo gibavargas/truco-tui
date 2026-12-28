@@ -157,20 +157,26 @@ func (s *sessionStore) closeAll() {
 // sweep removes sessions that have been idle for longer than maxIdle and
 // closes their runtimes so background tickers and network loops stop.
 func (s *sessionStore) sweep(maxIdle time.Duration) int {
+	return len(s.sweepIDs(maxIdle))
+}
+
+func (s *sessionStore) sweepIDs(maxIdle time.Duration) []string {
 	s.mu.Lock()
 	var expired []*browserSession
+	var expiredIDs []string
 	for id, bs := range s.sessions {
 		if bs == nil || time.Since(bs.lastSeen) <= maxIdle {
 			continue
 		}
 		expired = append(expired, bs)
+		expiredIDs = append(expiredIDs, id)
 		delete(s.sessions, id)
 	}
 	s.mu.Unlock()
 	for _, bs := range expired {
 		bs.close()
 	}
-	return len(expired)
+	return expiredIDs
 }
 
 func (s *sessionStore) delete(id string) bool {
@@ -313,7 +319,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		return srv.handleSpectate(sessionID, bs, body)
 	}
 
-	// Read-only enforcement for spectator sessions.
+	// Read-only enforcement for spectator sessions (default-deny).
 	if specCode := bs.getSpectateCode(); specCode != "" {
 		switch action {
 		case "snapshot", "pullOnlineEvents", "pollEvents":
@@ -334,7 +340,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 			srv.spectators.removeWatcher(specCode, sessionID)
 			srv.store.delete(sessionID)
 			return http.StatusOK, map[string]interface{}{"ok": true, "sessionClosed": true}
-		case "play", "truco", "accept", "refuse", "sendSignal", "newHand", "requestRematch", "sendChat", "sendHostVote", "requestReplacementInvite", "startOnlineMatch":
+		default:
 			return http.StatusForbidden, errResult("spectator_read_only", "spectator sessions are read-only")
 		}
 	}
@@ -969,8 +975,11 @@ func main() {
 			case <-turnTick.C:
 				srv.stepTurnTimers()
 			case <-sweeper.C:
-				if n := srv.store.sweep(2 * time.Hour); n > 0 {
-					log.Printf("expired %d idle browser session(s)", n)
+				if expired := srv.store.sweepIDs(2 * time.Hour); len(expired) > 0 {
+					for _, id := range expired {
+						srv.spectators.removeHost(id)
+					}
+					log.Printf("expired %d idle browser session(s)", len(expired))
 				}
 			}
 		}
