@@ -5143,10 +5143,15 @@ function readLocale(raw: string | null): LocaleCode {
   if (raw === "en-US" || raw === "pt-BR") {
     return raw;
   }
-  // First visit (no stored preference): follow the browser language so
-  // players from outside Brazil get English UI and CPU chat right away.
-  const browserLang = (navigator.language || "").toLowerCase();
-  return browserLang.startsWith("pt") ? "pt-BR" : "en-US";
+  try {
+    const param = new URLSearchParams(window.location.search).get("lang")?.toLowerCase();
+    if (param === "en" || param === "en-us") {
+      return "en-US";
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return "pt-BR";
 }
 
 function requireBundle(): SnapshotBundle {
