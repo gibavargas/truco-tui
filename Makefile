@@ -22,7 +22,7 @@ HOST_WAILS_APP := $(GUI_DIR)/wails/$(HOST_WAILS_NAME).app
 LINUX_WAILS_BIN := $(GUI_DIR)/wails/$(LINUX_WAILS_NAME)
 WINDOWS_WAILS_BIN := $(GUI_DIR)/wails/$(WINDOWS_WAILS_NAME)
 
-.PHONY: build build-relay run relay test windows browser clean browser-clean ffi ffi-macos ffi-linux ffi-windows linux-gtk flatpak-linux verify-artifacts verify-browser-dist wails-frontend wails-typecheck wails-frontend-test wails-test wails-dev wails-build wails-build-linux wails-build-windows verify-wails
+.PHONY: build build-relay run relay test windows browser clean browser-clean ffi ffi-macos ffi-linux ffi-windows verify-artifacts verify-browser-dist wails-frontend wails-typecheck wails-frontend-test wails-test wails-dev wails-build wails-build-linux wails-build-windows verify-wails
 
 # Naming rule: `truco-<type>-<client>-<platform>-<arch>[-<variant>]` with TUI binaries under `bin/tui`
 # and any GUI bundles under `bin/gui`. This keeps CLI/GUI outputs distinct.
@@ -59,14 +59,6 @@ ffi-linux:
 
 ffi-windows:
 	GOOS=windows GOARCH=amd64 go build -buildmode=c-shared -o bin/truco-core-ffi.dll ./cmd/truco-core-ffi
-
-linux-gtk: ffi-linux
-	mkdir -p native/linux-gtk/lib
-	cp bin/libtruco_core.so native/linux-gtk/lib/libtruco_core.so
-	cargo build --manifest-path native/linux-gtk/Cargo.toml --release
-
-flatpak-linux:
-	flatpak-builder --force-clean .flatpak-builder build/flatpak native/linux-gtk/dev.truco.Native.yaml
 
 windows:
 	@mkdir -p $(TUI_DIR)

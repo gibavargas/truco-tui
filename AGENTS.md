@@ -24,14 +24,7 @@
 ## FFI / Native Clients
 - Build macOS FFI library: `make ffi` or `make ffi-macos`
 - Build Linux FFI library: `make ffi-linux`
-- Build Linux GTK client end-to-end: `make linux-gtk`
-- Linux GTK app expects `libtruco_core.so` and looks in `TRUCO_CORE_LIB`, `bin/libtruco_core.so`, `native/linux-gtk/lib/libtruco_core.so`, `lib/libtruco_core.so`, and next to the packaged executable
-- Flatpak manifest: `native/linux-gtk/dev.truco.Native.yaml`
-- Build Linux Flatpak locally: `make flatpak-linux`
 - Build Windows FFI DLL: `make ffi-windows`
-- Windows portable packaging uses `build-portable.bat`
-  - x64 output: `bin/gui/winui/truco-gui-winui-windows-amd64-portable`
-  - ARM64 fallback output: `bin/tui/truco-tui-core-windows-arm64-portable.exe`
 
 ## Artifact Conventions
 - Follow `docs/BINARY_NAMING.md`: `truco-<type>-<client>-<platform>-<arch>[-<variant>]`
@@ -41,7 +34,6 @@
 
 ## CI Notes
 - CI (`.github/workflows/ci.yml`, job `test`) runs `go mod verify`, then vet/test/staticcheck over `./cmd/... ./browser-edition/... ./internal/... ./scripts/e2e-tcp-smoke/...`, WASM vet/test for `cmd/truco-wasm`, web tests (`npm ci && npm test` in `browser-edition/`), `make browser`, and `make verify-artifacts`. Run the same commands locally before opening a PR.
-- Linux native work should also run `cargo test --manifest-path native/linux-gtk/Cargo.toml` when Rust dependencies are available
 - `staticcheck` is pinned in CI: install locally with `go install honnef.co/go/tools/cmd/staticcheck@2025.1.1` (not `@latest`)
 
 ## Regras do harness (agentes)

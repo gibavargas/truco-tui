@@ -7,10 +7,7 @@ Supported variants:
 
 - `macos`: SwiftUI app for macOS.
 
-Deprecated variants (superseded by the Wails desktop app in `desktop/wails`):
-
-- `linux-gtk`: Rust + GTK4/libadwaita legacy shell for Linux.
-- `windows-winui`: WinUI 3 + MVVM Toolkit legacy shell for Windows.
+(Legacy Linux GTK and Windows WinUI shells were removed in favor of the Wails desktop app in `desktop/wails`.)
 
 Each client is intentionally thin:
 
