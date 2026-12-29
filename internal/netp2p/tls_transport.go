@@ -192,7 +192,7 @@ func dialSessionConnWithRelayState(inv InviteKey, timeout time.Duration, playerN
 		return conn, nil, nil
 	}
 	if transport == TransportTailnetTSNetV1 {
-		return dialTailnetSessionConn(inv, timeout, playerName, desiredRole, playerSession, cachedRelayState)
+		return nil, nil, errTailnetRemoved
 	}
 	if transport == TransportRelayQUICV2 {
 		sec := relaySecurityFromInvite(inv)

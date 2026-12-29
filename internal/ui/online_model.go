@@ -741,14 +741,6 @@ func attemptClientFailoverCmd(cli *netp2p.ClientSession) tea.Cmd {
 		switch strings.TrimSpace(inv.Transport) {
 		case netp2p.TransportRelayQUICV2:
 			inv.RelayAuthorityPeer = firstNonEmpty(hostAddr, fs.RouteHint)
-		case netp2p.TransportTailnetTSNetV1:
-			inv.TailnetAuthorityNode = firstNonEmpty(hostAddr, fs.RouteHint, fs.Relay.TailnetAuthority)
-			if fs.Relay.TailnetServicePort > 0 {
-				inv.TailnetServicePort = fs.Relay.TailnetServicePort
-			}
-			if fs.HandoffPort > 0 {
-				inv.TailnetServicePort = fs.HandoffPort
-			}
 		default:
 			if hostAddr == "" {
 				return clientFailoverMsg{err: errors.New(tr("online_failover_no_addr"))}
@@ -795,15 +787,9 @@ func attemptClientFailoverCmd(cli *netp2p.ClientSession) tea.Cmd {
 					AdvertiseHost:         hostAddr,
 					RelayURL:              inv.RelayURL,
 					RelaySPKIPin:          inv.RelaySPKIPin,
-					TransportMode:         inv.Transport,
-					RelaySessionID:        inv.RelaySessionID,
-					RelayHostAdminToken:   fs.RelayHostAdminToken,
-					TailnetCoordinatorURL: inv.TailnetCoordinatorURL,
-					TailnetControlURL:     inv.TailnetControlURL,
-					TailnetSessionID:      inv.TailnetSessionID,
-					TailnetHostAdminToken: fs.TailnetHostAdminToken,
-					TailnetNodeName:       fs.Relay.TailnetNodeName,
-					TailnetServicePort:    firstNonZero(fs.Relay.TailnetServicePort, inv.TailnetServicePort, fs.HandoffPort),
+					TransportMode:       inv.Transport,
+					RelaySessionID:      inv.RelaySessionID,
+					RelayHostAdminToken: fs.RelayHostAdminToken,
 				},
 			)
 			if err != nil {
@@ -823,13 +809,10 @@ func attemptClientFailoverCmd(cli *netp2p.ClientSession) tea.Cmd {
 		for attempt := 1; attempt <= 16; attempt++ {
 			var newCli *netp2p.ClientSession
 			var err error
-			if inv.Transport == netp2p.TransportRelayQUICV2 || inv.Transport == netp2p.TransportTailnetTSNetV1 {
+			if inv.Transport == netp2p.TransportRelayQUICV2 {
 				rs := fs.Relay
 				if inv.RelayAuthorityPeer != "" {
 					rs.AuthorityPeer = inv.RelayAuthorityPeer
-				}
-				if inv.TailnetAuthorityNode != "" {
-					rs.TailnetAuthority = inv.TailnetAuthorityNode
 				}
 				newCli, err = netp2p.RejoinSession(inv, fs.Name, fs.DesiredRole, fs.SessionID, 1, rs)
 			} else {

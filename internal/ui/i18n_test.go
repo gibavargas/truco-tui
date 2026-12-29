@@ -46,9 +46,8 @@ func TestParseHostTransportChoice(t *testing.T) {
 		{name: "empty defaults to auto", raw: "", want: netp2p.TransportAuto},
 		{name: "direct option", raw: "1", want: netp2p.TransportTCPTLS},
 		{name: "direct alias", raw: "direto", want: netp2p.TransportTCPTLS},
-		{name: "tailnet option", raw: "2", want: netp2p.TransportTailnetTSNetV1},
-		{name: "tailnet alias", raw: "tsnet", want: netp2p.TransportTailnetTSNetV1},
-		{name: "relay option", raw: "3", want: netp2p.TransportRelayQUICV2},
+		{name: "relay option 2", raw: "2", want: netp2p.TransportRelayQUICV2},
+		{name: "relay option 3", raw: "3", want: netp2p.TransportRelayQUICV2},
 		{name: "relay alias", raw: "relay_quic_v2", want: netp2p.TransportRelayQUICV2},
 		{name: "unknown falls back to auto", raw: "banana", want: netp2p.TransportAuto},
 	}
