@@ -499,15 +499,16 @@ func TestPublicQueueConcurrentJoinsPairAtomically(t *testing.T) {
 }
 
 func TestLoopbackInviteKeyRewritesOnlyHost(t *testing.T) {
-	srv := newAPIServer()
-	host := createSession(t, srv)
-	res := postAction(t, srv, "startOnlineHost", host, map[string]interface{}{
-		"name": "Host", "numPlayers": 2, "variant": "paulista",
-	})
-	key := res["session"].(map[string]interface{})["inviteKey"].(string)
-	original, err := netp2p.DecodeInviteKey(key)
+	original := netp2p.InviteKey{
+		Addr:             "192.168.1.42:43210",
+		Token:            "tok-test",
+		Fingerprint:      "deadbeef",
+		Transport:        netp2p.TransportTCPTLS,
+		TransportVersion: 2,
+	}
+	key, err := netp2p.EncodeInviteKey(original)
 	if err != nil {
-		t.Fatalf("decode invite: %v", err)
+		t.Fatalf("encode invite: %v", err)
 	}
 	rewritten, err := netp2p.DecodeInviteKey(loopbackInviteKey(key))
 	if err != nil {

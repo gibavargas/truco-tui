@@ -34,7 +34,7 @@ Código-fonte (AGPL-3.0-only):
   servidor enquanto você espera; se a aba parar de responder por
   **30 segundos**, você sai da fila.
 - **Endereço IP**: usado apenas para limitar abuso (rate limit) na fila
-  pública e no relay, em contadores temporários na memória. Sem histórico de
+  pública e na entrada de salas, em contadores temporários na memória. Sem histórico de
   IPs nem perfil de jogador.
 
 Não pedimos e-mail, telefone, documento, localização nem dados de pagamento —
@@ -43,8 +43,7 @@ não há contas nem compras no jogo.
 ### 3. O que fica no seu navegador
 
 O site **não usa cookies** nem analytics. Guarda apenas preferências no
-localStorage (idioma, variante preferida, estilo da CPU, som ligado/desligado, apelido e, se
-configurado, endereço de relay), um token opaco temporário de retomada de sessão
+localStorage (idioma, variante preferida, estilo da CPU, som ligado/desligado e apelido), um token opaco temporário de retomada de sessão
 durante partidas ativas (TTL de 30 min, apagado ao sair) e o código da sessão
 atual no sessionStorage, que some quando a aba fecha. O site também pode usar um
 Service Worker exclusivamente para cache técnico offline de arquivos estáticos
@@ -53,13 +52,13 @@ no navegador apaga tudo isso.
 
 ### 4. Como a partida online se conecta
 
-- **Site e fila pública**: mesas no servidor do jogo, tráfego pela
-  infraestrutura da **Cloudflare**, que processa dados técnicos de conexão
-  (IP, cabeçalhos HTTP) conforme a política dela.
-- **Convite entre amigos (P2P)**: nos clientes de terminal/desktop, conexão
-  direta entre jogadores ou via relay; o aparelho de quem hospeda processa a
-  partida e os participantes veem apelidos e chat uns dos outros. Sessões de
-  relay expiram em até **6 horas**.
+- **Site, salas por código e fila pública**: mesas em memória no servidor do
+  jogo (códigos de 6 caracteres), tráfego pela infraestrutura da **Cloudflare**,
+  que processa dados técnicos de conexão (IP, cabeçalhos HTTP) conforme a
+  política dela.
+- **Modo LAN local (P2P opcional)**: nos clientes de terminal/desktop, conexão
+  direta na mesma rede local via TCP/TLS; o aparelho de quem hospeda processa a
+  partida.
 - **Embaralhamento**: o jogo pode consultar serviços públicos de números
   aleatórios (random.org, NIST, Inmetro, drand). Nenhum dado seu é enviado.
 
@@ -126,7 +125,7 @@ Source code (AGPL-3.0-only):
   while you wait; if your tab stops responding for **30 seconds**, you leave
   the queue.
 - **IP address**: used only for abuse rate limiting in the public queue and
-  the relay, in temporary in-memory counters. No IP history, no player
+  room joins, in temporary in-memory counters. No IP history, no player
   profile.
 
 We never ask for email, phone, documents, location or payment data — there
@@ -135,8 +134,7 @@ are no accounts and no purchases.
 ### 3. What stays in your browser
 
 The site uses **no cookies** and no analytics. It only stores preferences in
-localStorage (language, preferred variant, CPU style, sound on/off, nickname and, if set,
-a relay address), a temporary opaque resume token during active matches (30-min
+localStorage (language, preferred variant, CPU style, sound on/off and nickname), a temporary opaque resume token during active matches (30-min
 TTL, cleared on leave) and the current session code in sessionStorage, which
 disappears when the tab closes. The site may also register a Service Worker
 strictly for technical offline caching of static game assets
@@ -145,13 +143,12 @@ your browser erases all of it.
 
 ### 4. How online matches connect
 
-- **Website and public queue**: tables run on the game server, traffic goes
-  through **Cloudflare** infrastructure, which processes technical connection
-  data (IP, HTTP headers) under its own policy.
-- **Invite play with friends (P2P)**: in terminal/desktop clients, direct
-  player-to-player connection or via relay; the host's device runs the match
-  and participants see each other's nicknames and chat. Relay sessions expire
-  within **6 hours**.
+- **Website, room-code tables and public queue**: tables run in server memory
+  (6-character room codes), traffic goes through **Cloudflare** infrastructure,
+  which processes technical connection data (IP, HTTP headers) under its own
+  policy.
+- **Optional local LAN mode (P2P)**: in terminal/desktop clients, direct
+  local-network connection over TCP/TLS; the host's device runs the match.
 - **Shuffling**: the game may query public randomness services (random.org,
   NIST, Inmetro, drand). None of your data is sent.
 

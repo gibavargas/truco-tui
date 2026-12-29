@@ -176,7 +176,6 @@ interface AppState {
   bundle: SnapshotBundle | null;
   events: RuntimeEvent[];
   playerName: string;
-  relayURL: string;
   pendingInvite: string;
   inviteMeta: InviteMeta;
   inviteRole: InviteRoleChoice;
@@ -245,7 +244,6 @@ interface AppState {
 const SESSION_KEY = "truco-browser-session-id";
 const LOCALE_KEY = "truco-browser-locale";
 const PLAYER_KEY = "truco-browser-player-name";
-const RELAY_KEY = "truco-browser-relay-url";
 const VARIANT_KEY = "truco-browser-variant";
 const CPU_PROFILE_KEY = "truco-browser-cpu-profile";
 const SOUND_KEY = "truco-browser-sound";
@@ -264,13 +262,6 @@ function normalizeCPUProfile(raw: string | null | undefined): CPUProfile {
   }
 }
 
-function defaultRelayUrlForHost(): string {
-  const host = (window.location.hostname || "").toLowerCase();
-  if (host === "homoltruco.jvguidi.com.br") {
-    return "https://relayhomol.jvguidi.com.br";
-  }
-  return "https://relaytruco.jvguidi.com.br";
-}
 const PERF_HUD_ENABLED = new URLSearchParams(window.location.search).get("perf") === "1";
 
 interface ChromePerformanceMemory {
@@ -514,7 +505,6 @@ const state: AppState = {
   playerName: initialAgentParams.agentMode && initialAgentParams.name
     ? initialAgentParams.name
     : (localStorage.getItem(PLAYER_KEY) || ""),
-  relayURL: localStorage.getItem(RELAY_KEY) || "",
   pendingInvite: initialInviteFromUrl,
   inviteMeta: initialInviteMetaFromUrl,
   inviteRole: initialInviteMetaFromUrl.numPlayers === 2 ? "opponent" : "partner",
@@ -3438,24 +3428,6 @@ function renderSetup(): string {
                   ${ICON_ARROW_RIGHT}
                 </button>
                 <span class="button-note">${ICON_USERS} ${escapeHtml(t("setup_friends_note"))}</span>
-                <details class="details-advanced" data-details-key="advanced-relay">
-                  <summary>${escapeHtml(t("setup_advanced_short"))}</summary>
-                  <div class="advanced-fields">
-                    <label>
-                      <span>${escapeHtml(t("setup_relay"))}</span>
-                      <input name="relay_url" type="text" value="${escapeHtml(state.relayURL)}" placeholder="${escapeHtml(defaultRelayUrlForHost())}" autocomplete="off" title="${escapeHtml(t("setup_relay_hint"))}">
-                    </label>
-                    <label>
-                      <span>${escapeHtml(t("setup_transport"))}</span>
-                      <select name="transport_mode">
-                        <option value="">${escapeHtml(t("transport_auto"))}</option>
-                        <option value="tcp_tls">${escapeHtml(t("transport_direct"))}</option>
-                        <option value="tailnet_tsnet_v1">${escapeHtml(t("transport_tailnet"))}</option>
-                        <option value="relay_quic_v2">${escapeHtml(t("transport_relay"))}</option>
-                      </select>
-                    </label>
-                  </div>
-                </details>
               </form>
             ` : isPublicTab ? `
               <p class="tab-description">${escapeHtml(t("setup_public_desc"))}</p>
@@ -3488,7 +3460,7 @@ function renderSetup(): string {
                 <div class="join-fields">
                   <label>
                     <span>${escapeHtml(t("setup_invite"))}</span>
-                    <input name="key" type="text" value="${escapeHtml(state.pendingInvite)}" autocomplete="off" placeholder="${escapeHtml(t("setup_invite_placeholder"))}" required>
+                    <input name="key" type="text" value="${escapeHtml(state.pendingInvite)}" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="${escapeHtml(t("setup_invite_placeholder"))}" required>
                   </label>
                   <label>
                     <span>${escapeHtml(t("setup_role"))}</span>
@@ -3590,18 +3562,19 @@ function renderInviteShareBox(inviteKey: string, bannerTitle = "", includeAgentP
           <span>${escapeHtml(t("invite_copy_link"))}</span>
         </button>
       </div>
-      <details class="lobby-more-details" data-details-key="lobby-more-${bannerTitle ? "rep" : "main"}"${includeAgentPanel && state.openAgentPanel ? " open" : ""}>
+      <div class="manual-code-row room-code-prominent">
+        <code class="invite-code invite-code-short" data-copy-text="${escapeHtml(inviteKey)}" data-copy-done="${escapeHtml(t("copy_done"))}" role="button" tabindex="0" aria-label="${escapeHtml(t("a11y_copy_value", inviteKey))}" title="${escapeHtml(t("invite_click_copy"))}">${escapeHtml(inviteKey)}</code>
+        <button type="button" class="ghost-button" data-copy-text="${escapeHtml(inviteKey)}" data-copy-done="${escapeHtml(t("copy_done"))}">
+          ${escapeHtml(t("invite_copy"))}
+        </button>
+      </div>
+      ${includeAgentPanel ? `
+      <details class="lobby-more-details" data-details-key="lobby-more-${bannerTitle ? "rep" : "main"}"${state.openAgentPanel ? " open" : ""}>
         <summary>${escapeHtml(t("lobby_more_options"))}</summary>
         <div class="lobby-more-body">
-          <div class="manual-code-row">
-            <code class="invite-code" data-copy-text="${escapeHtml(inviteKey)}" data-copy-done="${escapeHtml(t("copy_done"))}" role="button" tabindex="0" aria-label="${escapeHtml(t("a11y_copy_value", inviteKey))}" title="${escapeHtml(t("invite_click_copy"))}">${escapeHtml(inviteKey)}</code>
-            <button type="button" class="ghost-button" data-copy-text="${escapeHtml(inviteKey)}" data-copy-done="${escapeHtml(t("copy_done"))}">
-              ${escapeHtml(t("invite_copy"))}
-            </button>
-          </div>
-          ${includeAgentPanel ? renderAgentInvitePanel(inviteKey) : ""}
+          ${renderAgentInvitePanel(inviteKey)}
         </div>
-      </details>
+      </details>` : ""}
     </div>
   `;
 }
@@ -5659,12 +5632,12 @@ function localeOptions(active: LocaleCode): string {
 
 function extractInviteFromLocation(): string {
   const params = new URLSearchParams(window.location.search);
-  return (params.get("convite") || params.get("invite") || "").trim();
+  return (params.get("convite") || params.get("sala") || params.get("invite") || params.get("room") || "").trim();
 }
 
 function clearInviteFromUrl(): void {
   const url = new URL(window.location.href);
-  const inviteParams = ["convite", "invite", "anfitriao", "host", "variante", "variant", "jogadores", "players"];
+  const inviteParams = ["convite", "sala", "invite", "room", "anfitriao", "host", "variante", "variant", "jogadores", "players"];
   let changed = false;
   for (const param of inviteParams) {
     if (url.searchParams.has(param)) {
@@ -5690,7 +5663,7 @@ function normalizeInviteInput(raw: string): string {
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);
-      const fromParam = parsed.searchParams.get("convite") || parsed.searchParams.get("invite");
+      const fromParam = parsed.searchParams.get("convite") || parsed.searchParams.get("sala") || parsed.searchParams.get("invite") || parsed.searchParams.get("room");
       if (fromParam && fromParam.trim()) {
         return fromParam.trim();
       }
@@ -5733,10 +5706,6 @@ function persistInputs(payload: Record<string, unknown>): void {
   if (typeof payload.variant === "string" && payload.variant) {
     state.variant = normalizeVariant(payload.variant);
     localStorage.setItem(VARIANT_KEY, state.variant);
-  }
-  if (typeof payload.relay_url === "string") {
-    state.relayURL = payload.relay_url;
-    localStorage.setItem(RELAY_KEY, state.relayURL);
   }
 }
 
@@ -6187,7 +6156,6 @@ function renderAgentSetupCard(defaultName: string): string {
         <form class="mode-form mode-form-clean" data-api-action="startOnlineHost" data-form-id="startAgentHost">
           <input type="hidden" name="name" value="${escapeHtml(defaultName)}" data-sync-player-name="true">
           <input type="hidden" name="variant" value="${state.variant}">
-          <input type="hidden" name="relay_url" value="${escapeHtml(state.relayURL)}">
           ${renderPlayerCountToggle("online", state.onlinePlayers)}
           <button class="primary-button setup-cta" type="submit"${busyAttr("startAgentHost")}>
             <span aria-hidden="true">🤖 </span>${buttonLabel("startAgentHost", t("agent_create_host_btn"))}

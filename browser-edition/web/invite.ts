@@ -155,11 +155,13 @@ export type JoinErrorKind = "" | "session_full" | "session_expired" | "invalid_i
 export function classifyJoinError(raw: string): JoinErrorKind {
   const msg = (raw || "").toLowerCase();
   if (msg.includes("session_full")) return "session_full";
-  if (msg.includes("session_expired")) return "session_expired";
+  if (msg.includes("session_expired") || msg.includes("room_not_found") || msg.includes("room not found")) return "session_expired";
   if (
     msg.includes("auth_failed") ||
     msg.includes("invalid_invite") ||
     msg.includes("invalid invite") ||
+    msg.includes("invalid_room_code") ||
+    msg.includes("invalid room code") ||
     msg.includes("invalid ticket") ||
     msg.includes("ticket_invalid")
   ) {

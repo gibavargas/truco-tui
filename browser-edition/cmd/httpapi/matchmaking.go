@@ -529,14 +529,14 @@ func (srv *apiServer) queueResultLocked(sessionID string, res *queueResult) map[
 	return out
 }
 
-// queueBundleResult is runtimeResult for the caller's session, or a bare
-// ok result if the browser session vanished mid-operation.
+// queueBundleResult is enrichedRuntimeResult for the caller's session, or a
+// bare ok result if the browser session vanished mid-operation.
 func (srv *apiServer) queueBundleResult(sessionID string) map[string]interface{} {
 	bs := srv.store.get(sessionID)
 	if bs == nil {
 		return map[string]interface{}{"ok": true}
 	}
-	return runtimeResult(bs.rt, true)
+	return srv.enrichedRuntimeResult(sessionID, bs, true, requestOptions{}, false)
 }
 
 // createPublicTable seats a full queue group at a normal invite table:
@@ -565,15 +565,13 @@ func (srv *apiServer) createPublicTable(members []*queueEntry) ([]int, error) {
 	}
 
 	host := members[0]
-	// Public-table guests are runtimes in this process joining over
-	// loopback (loopbackInviteKey), so bind the host only on 127.0.0.1
-	// instead of the default 0.0.0.0.
+	// Public-table guests are runtimes in this process, so run the table
+	// strictly in-process over TLS 1.3 net.Pipe() (zero OS sockets).
 	if err := dispatchIntent(sessions[0].rt, appcore.IntentCreateHostSession, appcore.CreateHostPayload{
-		BindAddr:      "127.0.0.1:0",
 		HostName:      host.name,
 		Variant:       key.variant,
 		NumPlayers:    key.numPlayers,
-		TransportMode: netp2p.TransportTCPTLS,
+		TransportMode: netp2p.TransportInProc,
 	}); err != nil {
 		return rollback(fmt.Errorf("create public table host: %w", err))
 	}
@@ -584,7 +582,7 @@ func (srv *apiServer) createPublicTable(members []*queueEntry) ([]int, error) {
 	if inviteKey == "" {
 		return rollback(fmt.Errorf("public table host produced no invite key"))
 	}
-	joinKey := loopbackInviteKey(inviteKey)
+	joinKey := inviteKey
 
 	seats := make([]int, len(members))
 	seats[0] = 0

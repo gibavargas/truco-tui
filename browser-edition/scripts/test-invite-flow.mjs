@@ -118,6 +118,16 @@ assert.deepEqual(inv.parseInviteMeta("?convite=KEY123&jogadores=4", "#anfitriao=
 // --- classifyJoinError -------------------------------------------------------
 assert.equal(inv.classifyJoinError("relay http status 429 (session_full)"), "session_full");
 assert.equal(inv.classifyJoinError("relay http status 410 (session_expired)"), "session_expired");
+assert.equal(inv.classifyJoinError("room_not_found"), "session_expired");
+assert.equal(inv.classifyJoinError("room not found or already closed"), "session_expired");
+assert.equal(inv.classifyJoinError("invalid_room_code"), "invalid_invite");
+assert.equal(inv.classifyJoinError("invalid room code"), "invalid_invite");
+const shortUrl = inv.buildInviteLinkUrl("https://truco.jvguidi.com.br/", "K7M9P2", {
+  hostName: "Joao",
+  variant: "mineiro",
+  numPlayers: 2,
+});
+assert.equal(new URL(shortUrl).search, "?convite=K7M9P2");
 assert.equal(inv.classifyJoinError("session_expired"), "session_expired");
 assert.equal(inv.classifyJoinError("relay http status 401 (auth_failed)"), "invalid_invite");
 assert.equal(inv.classifyJoinError("invalid invite code"), "invalid_invite");

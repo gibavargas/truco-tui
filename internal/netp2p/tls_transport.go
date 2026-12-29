@@ -180,6 +180,17 @@ func dialSessionConnWithRelayState(inv InviteKey, timeout time.Duration, playerN
 	if transport == "" {
 		transport = TransportTCPTLS
 	}
+	if transport == TransportInProc {
+		raw, err := dialInProc(inv.Addr, timeout)
+		if err != nil {
+			return nil, nil, err
+		}
+		conn, err := wrapTLSClient(raw, inv)
+		if err != nil {
+			return nil, nil, err
+		}
+		return conn, nil, nil
+	}
 	if transport == TransportTailnetTSNetV1 {
 		return dialTailnetSessionConn(inv, timeout, playerName, desiredRole, playerSession, cachedRelayState)
 	}

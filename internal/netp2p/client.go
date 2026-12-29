@@ -199,9 +199,14 @@ func dialAndJoin(inv InviteKey, playerName, desiredRole, sessionID string, attem
 	if len(protocolVersions) == 0 {
 		protocolVersions = supportedProtocolVersions()
 	}
-	addrs := inviteDialAddrs(inv.Addr)
-	if len(addrs) == 0 {
+	var addrs []string
+	if strings.TrimSpace(inv.Transport) == TransportInProc {
 		addrs = []string{inv.Addr}
+	} else {
+		addrs = inviteDialAddrs(inv.Addr)
+		if len(addrs) == 0 {
+			addrs = []string{inv.Addr}
+		}
 	}
 	var lastErr error
 	for _, protocolVersionCandidate := range protocolVersions {

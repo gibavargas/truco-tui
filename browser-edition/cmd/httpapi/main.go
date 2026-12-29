@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"truco-tui/internal/appcore"
+	"truco-tui/internal/netp2p"
 	"truco-tui/internal/truco"
 )
 
@@ -191,6 +192,7 @@ type apiServer struct {
 	queue       *publicQueue
 	tables      *publicTableTracker
 	spectators  *spectatorRegistry
+	rooms       *roomRegistry
 	tokenSecret []byte
 }
 
@@ -200,6 +202,7 @@ func newAPIServer() *apiServer {
 		queue:       newPublicQueue(),
 		tables:      newPublicTableTracker(),
 		spectators:  newSpectatorRegistry(),
+		rooms:       newRoomRegistry(),
 		tokenSecret: loadOrCreateTokenSecret(),
 	}
 	srv.queue.createTable = srv.createPublicTable
@@ -354,6 +357,8 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
 
 	case "joinPublicQueue":
+		srv.rooms.removeHost(sessionID)
+		srv.spectators.removeHost(sessionID)
 		st, res := srv.joinPublicQueue(sessionID, ip, body)
 		notifyAfter()
 		return st, res
@@ -370,6 +375,8 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		// Starting anything else leaves the public queue for real, so no
 		// ghost entry can be paired afterwards.
 		srv.queue.forget(sessionID)
+		srv.rooms.removeHost(sessionID)
+		srv.spectators.removeHost(sessionID)
 		variant, ok := variantVal(body)
 		if !ok {
 			return http.StatusBadRequest, errResult("invalid_variant", "variant must be \"paulista\" or \"mineiro\"")
@@ -450,6 +457,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 
 	case "reset":
 		srv.queue.forget(sessionID)
+		srv.rooms.removeHost(sessionID)
 		srv.spectators.removeHost(sessionID)
 		if err := dispatchIntent(bs.rt, appcore.IntentCloseSession, nil); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "close_session_failed", err)
@@ -459,6 +467,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 
 	case "leaveSession", "closeSession":
 		srv.queue.forget(sessionID)
+		srv.rooms.removeHost(sessionID)
 		srv.spectators.removeHost(sessionID)
 		if !srv.store.delete(sessionID) {
 			return http.StatusNotFound, errResult("session_not_found", "session not found")
@@ -467,20 +476,24 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 
 	case "startOnlineHost":
 		srv.queue.forget(sessionID)
+		srv.rooms.removeHost(sessionID)
+		srv.spectators.removeHost(sessionID)
 		variant, ok := variantVal(body)
 		if !ok {
 			return http.StatusBadRequest, errResult("invalid_variant", "variant must be \"paulista\" or \"mineiro\"")
 		}
+		// Browser-hosted tables always run strictly in-process over TLS 1.3
+		// net.Pipe() — zero OS sockets, zero relays, zero external dials.
 		if err := dispatchIntent(bs.rt, appcore.IntentCreateHostSession, appcore.CreateHostPayload{
-			HostName:          strings.TrimSpace(strVal(body, "name", "Host")),
-			Variant:           variant,
-			NumPlayers:        sanitizeNumPlayers(intVal(body, "numPlayers", 2)),
-			RelayURL:          strings.TrimSpace(strVal(body, "relay_url", "")),
-			TransportMode:     strings.TrimSpace(strVal(body, "transport_mode", "")),
-			CoordinatorURL:    strings.TrimSpace(strVal(body, "coordinator_url", "")),
-			TailnetControlURL: strings.TrimSpace(strVal(body, "tailnet_control_url", "")),
+			HostName:      strings.TrimSpace(strVal(body, "name", "Host")),
+			Variant:       variant,
+			NumPlayers:    sanitizeNumPlayers(intVal(body, "numPlayers", 2)),
+			TransportMode: netp2p.TransportInProc,
 		}); err != nil {
 			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "create_host_session_failed", err)
+		}
+		if lobby := bs.rt.SnapshotBundle().Lobby; lobby != nil && strings.TrimSpace(lobby.InviteKey) != "" {
+			srv.rooms.registerHostRoom(sessionID, lobby.InviteKey)
 		}
 		srv.spectators.ensureCode(sessionID)
 		notifyAfter()
@@ -488,8 +501,28 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 
 	case "joinOnline":
 		srv.queue.forget(sessionID)
+		rawCode := strings.TrimSpace(strVal(body, "code", ""))
+		if rawCode == "" {
+			rawCode = strings.TrimSpace(strVal(body, "key", ""))
+		}
+		if rawCode == "" {
+			return http.StatusBadRequest, errResult("missing_room_code", "room code is required")
+		}
+		if !srv.rooms.allowJoin(sessionID, ip) {
+			return http.StatusTooManyRequests, errResult("rate_limited", "too many join attempts; please wait")
+		}
+		code := normalizeRoomCode(rawCode)
+		if code == "" {
+			return http.StatusBadRequest, errResult("invalid_room_code", "invalid room code")
+		}
+		hostID, rawKey, ok := srv.rooms.resolve(code)
+		if !ok || srv.store.get(hostID) == nil {
+			return http.StatusNotFound, errResult("room_not_found", "room not found or already closed")
+		}
+		srv.rooms.removeHost(sessionID)
+		srv.spectators.removeHost(sessionID)
 		if err := dispatchIntent(bs.rt, appcore.IntentJoinSession, appcore.JoinSessionPayload{
-			Key:         strings.TrimSpace(strVal(body, "key", "")),
+			Key:         rawKey,
 			PlayerName:  strings.TrimSpace(strVal(body, "name", "Player")),
 			DesiredRole: strings.TrimSpace(strVal(body, "role", appcore.DesiredRoleAuto)),
 		}); err != nil {
@@ -620,46 +653,54 @@ func dispatchIntent(rt *appcore.Runtime, kind string, payload interface{}) error
 }
 
 func (srv *apiServer) enrichedRuntimeResult(sessionID string, bs *browserSession, includeEvents bool, opts requestOptions, allowUnchanged bool) map[string]interface{} {
-	out := runtimeResultWithOptions(bs.rt, includeEvents, opts, allowUnchanged)
-	if session, ok := out["session"].(map[string]interface{}); ok && session != nil {
-		if code := srv.spectators.codeForHost(sessionID); code != "" {
-			session["spectatorCode"] = code
-			session["spectatorCount"] = srv.spectators.count(code)
-		}
-	}
-	if tt := srv.tables.snapshotForSession(sessionID); tt != nil {
-		out["turnTimer"] = tt
-	}
-	return out
-}
-
-func runtimeResult(rt *appcore.Runtime, includeEvents bool) map[string]interface{} {
-	return runtimeResultWithOptions(rt, includeEvents, requestOptions{}, false)
-}
-
-func computeStateRev(normalizedBundle map[string]interface{}, mode, variant string, session map[string]interface{}) string {
-	b, err := json.Marshal(map[string]interface{}{
-		"bundle":  normalizedBundle,
-		"mode":    mode,
-		"variant": variant,
-		"session": session,
-	})
-	if err != nil {
-		return ""
-	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:8])
-}
-
-func runtimeResultWithOptions(rt *appcore.Runtime, includeEvents bool, opts requestOptions, allowUnchanged bool) map[string]interface{} {
 	var events []interface{}
 	if includeEvents {
-		events = drainEvents(rt)
+		events = drainEvents(bs.rt)
+		for i, ev := range events {
+			m, ok := ev.(map[string]interface{})
+			if !ok || m["kind"] != appcore.EventReplacementInvite {
+				continue
+			}
+			payload, ok := m["payload"].(map[string]interface{})
+			if !ok {
+				continue
+			}
+			rawKey, _ := payload["invite_key"].(string)
+			if strings.TrimSpace(rawKey) != "" && normalizeRoomCode(rawKey) == "" {
+				if shortCode := srv.rooms.registerReplacementCode(sessionID, rawKey); shortCode != "" {
+					payload["invite_key"] = shortCode
+					payload["room_code"] = shortCode
+					events[i] = m
+				}
+			}
+		}
 	}
 
-	bundle := rt.SnapshotBundle()
+	bundle := bs.rt.SnapshotBundle()
+	roomCode := srv.rooms.primaryCode(sessionID)
+	// Rewrite raw inproc invite keys to the 6-char room code (or blank if not
+	// the host) BEFORE normalization and rev hashing, so internal keys never
+	// leave the server and X-Last-State-Rev stays accurate.
+	if bundle.Lobby != nil {
+		lobbyCopy := *bundle.Lobby
+		if roomCode != "" {
+			lobbyCopy.InviteKey = roomCode
+		} else {
+			lobbyCopy.InviteKey = ""
+		}
+		bundle.Lobby = &lobbyCopy
+	}
+
 	normalizedBundle := normalizeBundleJSON(bundle)
 	session := sessionFromBundle(bundle)
+	if roomCode != "" {
+		session["inviteKey"] = roomCode
+		session["roomCode"] = roomCode
+	}
+	if code := srv.spectators.codeForHost(sessionID); code != "" {
+		session["spectatorCode"] = code
+		session["spectatorCount"] = srv.spectators.count(code)
+	}
 	rev := computeStateRev(normalizedBundle, bundle.Mode, bundle.Variant, session)
 
 	if allowUnchanged && opts.lastStateRev != "" && rev != "" && opts.lastStateRev == rev && len(events) == 0 {
@@ -686,7 +727,24 @@ func runtimeResultWithOptions(rt *appcore.Runtime, includeEvents bool, opts requ
 	if includeEvents {
 		out["events"] = events
 	}
+	if tt := srv.tables.snapshotForSession(sessionID); tt != nil {
+		out["turnTimer"] = tt
+	}
 	return out
+}
+
+func computeStateRev(normalizedBundle map[string]interface{}, mode, variant string, session map[string]interface{}) string {
+	b, err := json.Marshal(map[string]interface{}{
+		"bundle":  normalizedBundle,
+		"mode":    mode,
+		"variant": variant,
+		"session": session,
+	})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
 }
 
 func sessionFromBundle(bundle appcore.SnapshotBundle) map[string]interface{} {
@@ -971,6 +1029,7 @@ func main() {
 			case <-sweeper.C:
 				if expired := srv.store.sweepIDs(2 * time.Hour); len(expired) > 0 {
 					for _, id := range expired {
+						srv.rooms.removeHost(id)
 						srv.spectators.removeHost(id)
 					}
 					log.Printf("expired %d idle browser session(s)", len(expired))

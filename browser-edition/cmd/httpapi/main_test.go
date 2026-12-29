@@ -377,25 +377,21 @@ func TestRuntimeErrorsExposeNormalizedErrorCodeAndBundle(t *testing.T) {
 	srv := newAPIServer()
 	sid := createSession(t, srv)
 
-	code, res := postActionHTTP(t, srv, "startOnlineHost", sid, map[string]interface{}{
-		"name":       "Host",
-		"numPlayers": 2,
-		"relay_url":  "://bad relay url",
-	})
+	code, res := postActionHTTP(t, srv, "startOnlineMatch", sid, map[string]interface{}{})
 	if res["ok"].(bool) {
-		t.Fatalf("expected invalid relay URL to fail")
+		t.Fatalf("expected startOnlineMatch when idle to fail")
 	}
 	if code == http.StatusOK {
 		t.Fatalf("status = %d, want non-OK", code)
 	}
-	if res["error_code"] != "create_host_failed" {
-		t.Fatalf("error_code = %v, want create_host_failed", res["error_code"])
+	if res["error_code"] != "invalid_state" {
+		t.Fatalf("error_code = %v, want invalid_state", res["error_code"])
 	}
 	bundle := parseBundle(t, res)
 	connection := bundle["connection"].(map[string]interface{})
 	lastError := connection["last_error"].(map[string]interface{})
-	if lastError["code"] != "create_host_failed" {
-		t.Fatalf("last_error.code = %v, want create_host_failed", lastError["code"])
+	if lastError["code"] != "invalid_state" {
+		t.Fatalf("last_error.code = %v, want invalid_state", lastError["code"])
 	}
 }
 
@@ -412,8 +408,8 @@ func TestStartOnlineHostIncludesNetworkSnapshot(t *testing.T) {
 	}
 
 	network := requireSessionNetwork(t, res)
-	if network["transport"] != "tcp_tls" {
-		t.Fatalf("transport = %v, want tcp_tls", network["transport"])
+	if network["transport"] != "inproc" {
+		t.Fatalf("transport = %v, want inproc", network["transport"])
 	}
 	if mixed, _ := network["mixed_protocol_session"].(bool); mixed {
 		t.Fatalf("mixed_protocol_session = %v, want false", mixed)
@@ -441,6 +437,9 @@ func TestJoinOnlineIncludesNegotiatedProtocolVersion(t *testing.T) {
 	}
 	session := hostRes["session"].(map[string]interface{})
 	key := session["inviteKey"].(string)
+	if len(key) != roomCodeLength {
+		t.Fatalf("expected 6-char room code, got %q", key)
+	}
 
 	res := postAction(t, srv, "joinOnline", clientSID, map[string]interface{}{
 		"name": "Guest",
@@ -452,8 +451,8 @@ func TestJoinOnlineIncludesNegotiatedProtocolVersion(t *testing.T) {
 	}
 
 	network := requireSessionNetwork(t, res)
-	if network["transport"] != "tcp_tls" {
-		t.Fatalf("transport = %v, want tcp_tls", network["transport"])
+	if network["transport"] != "inproc" {
+		t.Fatalf("transport = %v, want inproc", network["transport"])
 	}
 	if network["negotiated_protocol_version"] != float64(2) {
 		t.Fatalf("negotiated_protocol_version = %v, want 2", network["negotiated_protocol_version"])

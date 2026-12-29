@@ -111,6 +111,8 @@ func (srv *apiServer) handleSpectate(sessionID string, bs *browserSession, body 
 		return http.StatusNotFound, errResult("spectator_table_not_found", "table not found or already closed")
 	}
 	srv.queue.forget(sessionID)
+	srv.rooms.removeHost(sessionID)
+	srv.spectators.removeHost(sessionID)
 	_ = dispatchIntent(bs.rt, appcore.IntentCloseSession, nil)
 	if prev := bs.getSpectateCode(); prev != "" && prev != code {
 		srv.spectators.removeWatcher(prev, sessionID)

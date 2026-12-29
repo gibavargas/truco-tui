@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"truco-tui/internal/netp2p"
+	"truco-tui/internal/netroom"
 	"truco-tui/internal/truco"
 )
 
@@ -141,22 +143,28 @@ func (t *TUI) collectOfflineSetup() (int, []string, []bool, truco.Variant, error
 func (t *TUI) runOnlineLobby() error {
 	t.clear()
 	fmt.Fprintln(t.out, tr("online_title"))
-	fmt.Fprintln(t.out, "1) "+tr("online_create_host"))
-	fmt.Fprintln(t.out, "2) "+tr("online_join"))
+	fmt.Fprintln(t.out, "1) "+tr("online_create_room"))
+	fmt.Fprintln(t.out, "2) "+tr("online_join_room"))
+	fmt.Fprintln(t.out, "3) "+tr("online_lan_direct"))
+	fmt.Fprintln(t.out, "4) "+tr("online_lan_join"))
 	fmt.Fprintln(t.out, "0) "+tr("online_back"))
 	choice := t.ask(tr("online_choice"))
 
 	switch choice {
 	case "1":
-		return t.hostLobbyFlow()
+		return t.hostRoomFlow()
 	case "2":
-		return t.joinLobbyFlow()
+		return t.joinRoomFlow()
+	case "3":
+		return t.hostLANFlow()
+	case "4":
+		return t.joinLANFlow()
 	default:
 		return nil
 	}
 }
 
-func (t *TUI) hostLobbyFlow() error {
+func (t *TUI) hostRoomFlow() error {
 	hostName := strings.TrimSpace(t.ask(tr("host_name_prompt")))
 	if hostName == "" {
 		hostName = tr("host_default_name")
@@ -170,13 +178,76 @@ func (t *TUI) hostLobbyFlow() error {
 	if !ok {
 		return errors.New(tr("error_invalid_variant"))
 	}
-	relayURL := strings.TrimSpace(t.ask(tr("host_relay_url_prompt")))
-	transportMode := parseHostTransportChoice(t.ask(tr("host_transport_prompt")))
 
-	hostCfg := netp2p.HostConfig{TransportMode: transportMode, Variant: string(variant)}
-	if relayURL != "" {
-		hostCfg.RelayURL = relayURL
+	cli := netroom.NewClient("")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	defer cli.Close()
+
+	if err := cli.CreateSession(ctx, localeCode()); err != nil {
+		return err
 	}
+	_, _, u, err := cli.HostRoom(ctx, hostName, n, string(variant))
+	if err != nil {
+		return err
+	}
+	cli.StartStream(ctx)
+
+	model := newOnlineRoomModel(cli, true, u)
+	p := tea.NewProgram(model, tea.WithAltScreen())
+	_, err = p.Run()
+	return err
+}
+
+func (t *TUI) joinRoomFlow() error {
+	name := strings.TrimSpace(t.ask(tr("join_name_prompt")))
+	if name == "" {
+		name = tr("join_default_name")
+	}
+	code := strings.TrimSpace(t.ask(tr("join_room_code_prompt")))
+	if code == "" {
+		return errors.New(tr("error_invalid_room_code"))
+	}
+	role := strings.ToLower(strings.TrimSpace(t.ask(tr("join_role_prompt"))))
+	if role == "" {
+		role = "auto"
+	}
+
+	cli := netroom.NewClient("")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	defer cli.Close()
+
+	if err := cli.CreateSession(ctx, localeCode()); err != nil {
+		return err
+	}
+	u, err := cli.JoinRoom(ctx, code, name, role)
+	if err != nil {
+		return err
+	}
+	cli.StartStream(ctx)
+
+	model := newOnlineRoomModel(cli, false, u)
+	p := tea.NewProgram(model, tea.WithAltScreen())
+	_, err = p.Run()
+	return err
+}
+
+func (t *TUI) hostLANFlow() error {
+	hostName := strings.TrimSpace(t.ask(tr("host_name_prompt")))
+	if hostName == "" {
+		hostName = tr("host_default_name")
+	}
+	nRaw := strings.TrimSpace(t.ask(tr("host_players_prompt")))
+	n, err := strconv.Atoi(nRaw)
+	if err != nil || (n != 2 && n != 4) {
+		return errors.New(tr("error_invalid_player_count"))
+	}
+	variant, ok := parseVariantChoice(t.ask(tr("host_variant_prompt")))
+	if !ok {
+		return errors.New(tr("error_invalid_variant"))
+	}
+	hostCfg := netp2p.HostConfig{TransportMode: netp2p.TransportTCPTLS, Variant: string(variant)}
 	host, key, err := netp2p.NewHostSessionWithConfig("0.0.0.0:0", hostName, n, hostCfg)
 	if err != nil {
 		return err
@@ -196,7 +267,7 @@ func (t *TUI) hostLobbyFlow() error {
 	return nil
 }
 
-func (t *TUI) joinLobbyFlow() error {
+func (t *TUI) joinLANFlow() error {
 	name := strings.TrimSpace(t.ask(tr("join_name_prompt")))
 	if name == "" {
 		name = tr("join_default_name")

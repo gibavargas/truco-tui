@@ -38,6 +38,7 @@ const ProtocolVersion = protocolVersion
 const (
 	TransportAuto           = "auto"
 	TransportTCPTLS         = "tcp_tls"
+	TransportInProc         = "inproc"
 	TransportRelayQUICV2    = "relay_quic_v2"
 	TransportTailnetTSNetV1 = "tailnet_tsnet_v1"
 )
@@ -157,6 +158,10 @@ func DecodeInviteKey(s string) (InviteKey, error) {
 	case TransportTCPTLS:
 		if k.Addr == "" {
 			return k, errors.New("chave inválida")
+		}
+	case TransportInProc:
+		if strings.TrimSpace(k.Addr) == "" {
+			return k, errors.New("chave inproc inválida")
 		}
 	case "relay_quic", TransportRelayQUICV2:
 		if strings.TrimSpace(k.RelayJoinTicket) == "" {

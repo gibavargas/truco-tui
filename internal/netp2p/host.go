@@ -379,6 +379,17 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 		cfg.RelayHostPeerID = hostPeerID
 		cfg.RelayHostCredential = hostCredential
 		cfg.RelayEpoch = epoch
+	} else if cfg.TransportMode == TransportInProc {
+		rawLn, inprocID, lnErr := newInProcListener()
+		if lnErr != nil {
+			cancel()
+			return nil, "", lnErr
+		}
+		ln = tls.NewListener(rawLn, tlsCfg)
+		inviteBase.Addr = inprocID
+		inviteBase.Transport = TransportInProc
+		inviteBase.TransportVersion = 2
+		inviteBase.ExpiresAt = time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
 	} else {
 		ln, err = tls.Listen("tcp", bindAddr, tlsCfg)
 		if err != nil {
@@ -588,7 +599,7 @@ func (c HostConfig) normalized() HostConfig {
 		}
 	case "relay_quic":
 		c.TransportMode = TransportRelayQUICV2
-	case TransportTCPTLS, TransportRelayQUICV2, TransportTailnetTSNetV1:
+	case TransportTCPTLS, TransportInProc, TransportRelayQUICV2, TransportTailnetTSNetV1:
 		// already normalized
 	default:
 		c.FallbackReason = "modo de transporte inválido; usando auto"

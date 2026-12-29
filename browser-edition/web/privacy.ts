@@ -45,7 +45,7 @@ function privacyPt(): string {
       seu apelido, a variante e o tamanho de mesa escolhidos, enquanto você espera.
       Se a aba parar de responder por <strong>30 segundos</strong>, você sai da fila.</li>
       <li><strong>Endereço IP:</strong> usado apenas para limitar abuso (rate limit) na
-      fila pública e no relay, em contadores temporários na memória. O jogo não monta
+      fila pública e na entrada de salas, em contadores temporários na memória. O jogo não monta
       histórico de IPs nem perfil de jogador.</li>
     </ul>
     <p>Não pedimos e-mail, telefone, documento, localização nem dados de pagamento —
@@ -55,8 +55,8 @@ function privacyPt(): string {
   ${section("navegador", "3 · O que fica no seu navegador", `
     <p>O site <strong>não usa cookies</strong> nem ferramentas de analytics. Ele guarda
     apenas preferências no armazenamento local do seu navegador (localStorage):
-    idioma, variante preferida (Paulista/Mineiro), estilo da CPU, som ligado/desligado, seu apelido e, se você configurar,
-    o endereço de um relay. Durante uma partida ativa, um token opaco temporário de retomada
+    idioma, variante preferida (Paulista/Mineiro), estilo da CPU, som ligado/desligado e seu apelido.
+    Durante uma partida ativa, um token opaco temporário de retomada
     (expira em até 30 minutos e é apagado ao sair) também fica no localStorage para reconectar
     a aba após queda de rede. O código da sessão atual fica no sessionStorage e some
     quando a aba fecha. O site também pode registrar um Service Worker para guardar
@@ -67,15 +67,13 @@ function privacyPt(): string {
 
   ${section("conexoes", "4 · Como a partida online se conecta", `
     <ul>
-      <li><strong>Site e fila pública:</strong> as mesas rodam no servidor do jogo e o
-      tráfego passa pela infraestrutura da <strong>Cloudflare</strong> (túnel e rede de
-      entrega), que processa dados técnicos de conexão (como IP e cabeçalhos HTTP)
-      conforme a política dela.</li>
-      <li><strong>Convite entre amigos (P2P):</strong> nos clientes de terminal/desktop, a
-      partida pode conectar os jogadores diretamente entre si ou por um relay quando a
-      rede não permite conexão direta. Nesse modo, o aparelho de quem hospeda a mesa
-      processa a partida, e os participantes veem apelidos e chat uns dos outros.
-      Sessões de relay expiram em até <strong>6 horas</strong>.</li>
+      <li><strong>Site, salas por código e fila pública:</strong> as mesas rodam em
+      memória no servidor do jogo (com códigos curtos de 6 caracteres) e o tráfego passa
+      pela infraestrutura da <strong>Cloudflare</strong> (túnel e rede de entrega), que
+      processa dados técnicos de conexão (como IP e cabeçalhos HTTP) conforme a política dela.</li>
+      <li><strong>Modo LAN local (P2P opcional):</strong> nos clientes de terminal/desktop,
+      você pode jogar diretamente na mesma rede local via TCP/TLS; nesse modo, o aparelho
+      de quem hospeda a mesa processa a partida.</li>
       <li><strong>Embaralhamento:</strong> para misturar aleatoriedade ao embaralhar, o
       jogo pode consultar serviços públicos de números aleatórios (como random.org,
       NIST, Inmetro e drand). Nenhum dado seu é enviado — esses serviços veem apenas
@@ -157,7 +155,7 @@ function privacyEn(): string {
       your nickname, chosen variant and table size in memory. If your tab stops
       responding for <strong>30 seconds</strong>, you leave the queue.</li>
       <li><strong>IP address:</strong> used only for abuse rate limiting in the public
-      queue and the relay, in temporary in-memory counters. The game builds no IP
+      queue and room joins, in temporary in-memory counters. The game builds no IP
       history and no player profile.</li>
     </ul>
     <p>We never ask for email, phone, documents, location or payment data — there are
@@ -167,7 +165,7 @@ function privacyEn(): string {
   ${section("browser", "3 · What stays in your browser", `
     <p>The site uses <strong>no cookies</strong> and no analytics tools. It only stores
     preferences in your browser's local storage (localStorage): language, preferred
-    variant (Paulista/Mineiro), CPU style, sound on/off, your nickname and, if you set one, a relay address.
+    variant (Paulista/Mineiro), CPU style, sound on/off and your nickname.
     During an active match, a temporary opaque resume token (expires within 30 minutes and is
     cleared on leave) is also stored in localStorage so your tab can reconnect after a network drop.
     The current session code lives in sessionStorage and disappears when the tab
@@ -178,15 +176,13 @@ function privacyEn(): string {
 
   ${section("connections", "4 · How online matches connect", `
     <ul>
-      <li><strong>Website and public queue:</strong> tables run on the game server and
-      traffic goes through <strong>Cloudflare</strong> infrastructure (tunnel and
-      delivery network), which processes technical connection data (such as IP and
-      HTTP headers) under its own policy.</li>
-      <li><strong>Invite play with friends (P2P):</strong> in the terminal/desktop
-      clients, a match may connect players directly to each other, or through a relay
-      when the network does not allow a direct connection. In that mode, the host's
-      device runs the match, and participants see each other's nicknames and chat.
-      Relay sessions expire within <strong>6 hours</strong>.</li>
+      <li><strong>Website, room-code tables and public queue:</strong> tables run in
+      server memory (using short 6-character room codes) and traffic goes through
+      <strong>Cloudflare</strong> infrastructure (tunnel and delivery network), which
+      processes technical connection data (such as IP and HTTP headers) under its own policy.</li>
+      <li><strong>Optional local LAN mode (P2P):</strong> in the terminal/desktop
+      clients, you can connect directly on the same local network over TCP/TLS; in that
+      mode, the host's device runs the match.</li>
       <li><strong>Shuffling:</strong> to mix extra randomness into the shuffle, the game
       may query public randomness services (such as random.org, NIST, Inmetro and
       drand). None of your data is sent — those services only see the request coming
