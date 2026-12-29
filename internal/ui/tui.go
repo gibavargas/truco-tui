@@ -301,9 +301,7 @@ func parseHostTransportChoice(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "1", "direct", "direto", "tcp", "tcp_tls", "tcp/tls":
 		return netp2p.TransportTCPTLS
-	case "2", "tailnet", "tailscale", "tsnet", "tailnet_tsnet_v1":
-		return netp2p.TransportTailnetTSNetV1
-	case "3", "relay", "relay_quic", "relay_quic_v2", "quic":
+	case "2", "3", "relay", "relay_quic", "relay_quic_v2", "quic":
 		return netp2p.TransportRelayQUICV2
 	default:
 		return netp2p.TransportAuto

@@ -172,13 +172,7 @@ func DecodeInviteKey(s string) (InviteKey, error) {
 		}
 		k.Transport = TransportRelayQUICV2
 	case TransportTailnetTSNetV1:
-		if strings.TrimSpace(k.TailnetCoordinatorURL) == "" ||
-			strings.TrimSpace(k.TailnetSessionID) == "" ||
-			strings.TrimSpace(k.TailnetJoinTicket) == "" ||
-			strings.TrimSpace(k.TailnetAuthorityNode) == "" ||
-			k.TailnetServicePort <= 0 {
-			return k, errors.New("chave tailnet inválida")
-		}
+		return k, errTailnetRemoved
 	default:
 		return k, errors.New("transporte de convite inválido")
 	}
