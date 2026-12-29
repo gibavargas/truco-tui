@@ -66,7 +66,10 @@ no navegador apaga tudo isso.
 
 Não há banco de dados de jogadores. Dados de partida existem enquanto a
 sessão/mesa existe e são apagados ao fechar ou expirar. O servidor mantém
-apenas registros técnicos mínimos de operação, sem conteúdo de chat. O
+apenas registros técnicos mínimos de operação e contadores agregados anônimos
+em memória (total de partidas iniciadas e concluídas por modo/variante e
+categoria genérica de origem, como busca ou acesso direto — sem IP, sem
+identificadores individuais e sem conteúdo de chat). O
 servidor web que entrega o site mantém logs técnicos de acesso (data e
 hora, endereço pedido, status, referer e navegador). Num servidor, eles
 são rotacionados a cada dia e guardados por até 15 dias; no outro, ficam
@@ -156,7 +159,9 @@ your browser erases all of it.
 
 There is no player database. Match data exists while the session/table exists
 and is deleted when it closes or expires. The server keeps only minimal
-technical operation logs, with no chat content. The web server that
+technical operation logs and anonymous in-memory aggregate counters (totals of
+matches started and completed by mode/variant and coarse referrer category such
+as search or direct — no IP, no individual identifiers and no chat content). The web server that
 delivers the site keeps technical access logs (date and time, requested
 address, status, referer and browser). On one server they are rotated
 daily and kept for up to 15 days; on the other they live only in memory

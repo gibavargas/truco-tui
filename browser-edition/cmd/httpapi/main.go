@@ -36,8 +36,69 @@ type browserSession struct {
 	lastSeen     time.Time
 	spectateCode string
 
-	subMu sync.Mutex
-	subs  []*sseSub
+	subMu               sync.Mutex
+	subs                []*sseSub
+	originBucket        string
+	matchTrackedMode    string
+	matchTrackedVariant string
+	matchFinishCounted  bool
+}
+
+func (bs *browserSession) setOriginBucket(bucket string) {
+	bs.subMu.Lock()
+	bs.originBucket = bucket
+	bs.subMu.Unlock()
+}
+
+func (bs *browserSession) getOriginBucket() string {
+	bs.subMu.Lock()
+	defer bs.subMu.Unlock()
+	return bs.originBucket
+}
+
+func (bs *browserSession) beginTrackedMatch(mode, variant string) {
+	bs.subMu.Lock()
+	bs.matchTrackedMode = mode
+	bs.matchTrackedVariant = variant
+	bs.matchFinishCounted = false
+	bs.subMu.Unlock()
+}
+
+func (bs *browserSession) clearTrackedMatch() {
+	bs.subMu.Lock()
+	bs.matchTrackedMode = ""
+	bs.matchTrackedVariant = ""
+	bs.matchFinishCounted = false
+	bs.subMu.Unlock()
+}
+
+func (bs *browserSession) observeMatchState(stats *productStats, match *truco.Snapshot) {
+	if stats == nil || match == nil {
+		return
+	}
+	bs.subMu.Lock()
+	mode := bs.matchTrackedMode
+	variant := bs.matchTrackedVariant
+	counted := bs.matchFinishCounted
+	if mode == "" {
+		bs.subMu.Unlock()
+		return
+	}
+	if match.MatchFinished && !counted {
+		bs.matchFinishCounted = true
+		bs.subMu.Unlock()
+		stats.recordMatchCompleted(mode, variant)
+		return
+	}
+	if !match.MatchFinished && counted {
+		// Rematch started a fresh match on the same session.
+		bs.matchFinishCounted = false
+		origin := bs.originBucket
+		bs.subMu.Unlock()
+		stats.recordMatchStarted(mode, string(match.Variant), len(match.Players), origin)
+		return
+	}
+	bs.subMu.Unlock()
 }
 
 func (bs *browserSession) getSpectateCode() string {
@@ -208,6 +269,7 @@ type apiServer struct {
 	tables      *publicTableTracker
 	spectators  *spectatorRegistry
 	rooms       *roomRegistry
+	stats       *productStats
 	tokenSecret []byte
 }
 
@@ -218,6 +280,7 @@ func newAPIServer() *apiServer {
 		tables:      newPublicTableTracker(),
 		spectators:  newSpectatorRegistry(),
 		rooms:       newRoomRegistry(),
+		stats:       newProductStats(),
 		tokenSecret: loadOrCreateTokenSecret(),
 	}
 	srv.queue.createTable = srv.createPublicTable
@@ -231,6 +294,7 @@ func newAPIServer() *apiServer {
 type requestOptions struct {
 	slim         bool
 	lastStateRev string
+	originBucket string
 }
 
 func (srv *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -248,14 +312,30 @@ func (srv *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Lightweight active RTT probe used by the browser client on all browsers
-	// (including Safari/iOS where navigator.connection is unavailable).
+	// (including Safari/iOS where navigator.connection is unavailable). Also
+	// exposes build commit/time so "merged" vs "live" is verifiable externally.
 	if action == "ping" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method == http.MethodHead {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+		bi := resolveBuildInfo()
+		payload := map[string]interface{}{
+			"ok":     true,
+			"commit": bi.Commit,
+		}
+		if bi.BuildTime != "" {
+			payload["buildTime"] = bi.BuildTime
+		}
+		writeJSON(w, http.StatusOK, payload)
+		return
+	}
+
+	// Anonymous aggregate product counters (no PII, no IPs, no session IDs).
+	if action == "stats" && r.Method == http.MethodGet {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, srv.stats.snapshot(resolveBuildInfo()))
 		return
 	}
 
@@ -302,6 +382,7 @@ func (srv *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	opts := requestOptions{
 		slim:         strings.TrimSpace(r.Header.Get("X-Slim-Response")) == "1",
 		lastStateRev: strings.TrimSpace(r.Header.Get("X-Last-State-Rev")),
+		originBucket: classifyOriginBucket(r.Header.Get("Referer"), r.Host),
 	}
 	status, result := srv.dispatch(action, sessionID, clientIP(r), body, opts)
 	writeJSON(w, status, result)
@@ -312,6 +393,9 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		id := srv.store.create()
 		if id == "" {
 			return http.StatusServiceUnavailable, errResult("session_limit_reached", "maximum concurrent browser sessions reached")
+		}
+		if bs := srv.store.get(id); bs != nil {
+			bs.setOriginBucket(opts.originBucket)
 		}
 		return http.StatusOK, map[string]interface{}{
 			"ok":          true,
@@ -415,6 +499,12 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "start_game_failed", err)
 		}
+		origin := bs.getOriginBucket()
+		if origin == "" {
+			origin = opts.originBucket
+		}
+		bs.beginTrackedMatch("solo", variant)
+		srv.stats.recordMatchStarted("solo", variant, numPlayers, origin)
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, false, opts, false)
 
@@ -478,6 +568,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		srv.queue.forget(sessionID)
 		srv.rooms.removeHost(sessionID)
 		srv.spectators.removeHost(sessionID)
+		bs.clearTrackedMatch()
 		if err := dispatchIntent(bs.rt, appcore.IntentCloseSession, nil); err != nil {
 			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "close_session_failed", err)
 		}
@@ -562,6 +653,19 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		}); err != nil {
 			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "start_hosted_match_failed", err)
 		}
+		snapBundle := bs.rt.SnapshotBundle()
+		roomPlayers := 2
+		if snapBundle.Match != nil && len(snapBundle.Match.Players) > 0 {
+			roomPlayers = len(snapBundle.Match.Players)
+		} else if snapBundle.Lobby != nil && snapBundle.Lobby.NumPlayers > 0 {
+			roomPlayers = snapBundle.Lobby.NumPlayers
+		}
+		origin := bs.getOriginBucket()
+		if origin == "" {
+			origin = opts.originBucket
+		}
+		bs.beginTrackedMatch("room", snapBundle.Variant)
+		srv.stats.recordMatchStarted("room", snapBundle.Variant, roomPlayers, origin)
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
 
@@ -741,6 +845,7 @@ func (srv *apiServer) enrichedRuntimeResult(sessionID string, bs *browserSession
 	}
 
 	bundle, normalizedBundle, session := srv.sanitizeBundleAndSession(sessionID, bs.rt.SnapshotBundle())
+	bs.observeMatchState(srv.stats, bundle.Match)
 	rev := computeStateRev(normalizedBundle, bundle.Mode, bundle.Variant, session)
 
 	if allowUnchanged && opts.lastStateRev != "" && rev != "" && opts.lastStateRev == rev && len(events) == 0 {
