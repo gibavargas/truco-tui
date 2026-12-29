@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { mkdir, cp, readFile, writeFile, rename } from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
@@ -101,8 +102,7 @@ const PRECACHE = [
   "/manifest.webmanifest",
   "/favicon.svg",
   "/assets/${cssName}",
-  "/assets/${jsName}",
-  "/assets/${wasmExecName}"
+  "/assets/${jsName}"
 ];
 
 self.addEventListener("install", (event) => {
@@ -175,10 +175,16 @@ self.addEventListener("fetch", (event) => {
 `;
 await writeFile(path.join(outdir, "sw.js"), swSource, "utf8");
 
+const htmlGz = gzipSync(readFileSync(path.join(outdir, "index.html")), { level: 9 }).length;
+const cssGz = gzipSync(readFileSync(path.join(outdir, "assets", cssName)), { level: 9 }).length;
+const jsGz = gzipSync(readFileSync(path.join(outdir, "assets", jsName)), { level: 9 }).length;
+const defaultPathGz = htmlGz + cssGz + jsGz;
+
 console.log(`Browser frontend bundled to ${path.relative(rootDir, outdir)}`);
-console.log(`  CSS: ${cssName}`);
-console.log(`  JS:  ${jsName} (${jsBytes} bytes)`);
-console.log(`  WASM: ${wasmName} (${wasmBytes} bytes)`);
-console.log(`  WASM exec: ${wasmExecName}`);
+console.log(`  CSS: ${cssName} (${cssBytes} B raw / ${cssGz} B gz)`);
+console.log(`  JS:  ${jsName} (${jsBytes} B raw / ${jsGz} B gz)`);
+console.log(`  HTML: index.html (${htmlGz} B gz)`);
+console.log(`  Default path (HTML+CSS+JS): ${defaultPathGz} B gz (budget: 153600 B / 150 KiB)`);
+console.log(`  WASM (lazy offline fallback): ${wasmName} (${wasmBytes} bytes)`);
+console.log(`  WASM exec (lazy): ${wasmExecName}`);
 console.log(`  SW build: ${buildId}`);
-console.log(`  CSS bytes: ${cssBytes}`);

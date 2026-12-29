@@ -325,12 +325,13 @@ export function requestTimeoutForTier(tier: ConnectionTier): number {
 }
 
 /**
- * Avoids downloading the ~3.5 MB truco.wasm on slow connections when the HTTP
- * API is available to run solo matches server-side. If WASM is already loaded
- * in memory (e.g. from cache or a prior offline fallback), keep using it.
+ * Prefers server-side solo (/api/startGame) across ALL connection tiers so
+ * first-time visitors never download the ~3.5 MB truco.wasm unless the API is
+ * unreachable/offline. If WASM is already loaded in memory (e.g. from a prior
+ * offline fallback), keep using it.
  */
-export function shouldAvoidWasmSolo(tier: ConnectionTier, wasmAlreadyLoaded: boolean): boolean {
-  return !wasmAlreadyLoaded && tier !== "fast";
+export function shouldAvoidWasmSolo(_tier: ConnectionTier, wasmAlreadyLoaded: boolean): boolean {
+  return !wasmAlreadyLoaded;
 }
 
 /**

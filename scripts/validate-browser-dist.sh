@@ -46,6 +46,41 @@ for asset in "$css_assets" "$js_assets" "$wasm_assets" "$wasm_exec_assets"; do
   fi
 done
 
+# Default first-load path must stay lightweight: wasm_exec.js must be lazy
+# (referenced via <meta>, never an eager <script> tag in index.html) and the
+# gzipped app-shell (HTML + CSS + JS) must stay within the 150 KiB byte budget.
+if grep -Eq '<script[^>]+wasm_exec' "$DIST_DIR/index.html"; then
+  echo "browser dist index.html must not eagerly load wasm_exec.js via <script>" >&2
+  exit 1
+fi
+
+html_gz="$(gzip -c -9 "$DIST_DIR/index.html" | wc -c | tr -d ' ')"
+css_gz="$(gzip -c -9 "$DIST_DIR/${css_assets#./}" | wc -c | tr -d ' ')"
+js_gz="$(gzip -c -9 "$DIST_DIR/${js_assets#./}" | wc -c | tr -d ' ')"
+default_path_gz="$((html_gz + css_gz + js_gz))"
+budget_total_gz="${TRUCO_DEFAULT_PATH_GZIP_BUDGET:-153600}"
+budget_html_gz=15360
+budget_css_gz=35840
+budget_js_gz=102400
+
+if (( html_gz > budget_html_gz )); then
+  echo "byte budget exceeded: index.html gzip=${html_gz}B > ${budget_html_gz}B" >&2
+  exit 1
+fi
+if (( css_gz > budget_css_gz )); then
+  echo "byte budget exceeded: app CSS gzip=${css_gz}B > ${budget_css_gz}B" >&2
+  exit 1
+fi
+if (( js_gz > budget_js_gz )); then
+  echo "byte budget exceeded: app JS gzip=${js_gz}B > ${budget_js_gz}B" >&2
+  exit 1
+fi
+if (( default_path_gz > budget_total_gz )); then
+  echo "byte budget exceeded: default path (HTML+CSS+JS) gzip=${default_path_gz}B > ${budget_total_gz}B" >&2
+  exit 1
+fi
+echo "Default path byte budget OK: HTML=${html_gz}B + CSS=${css_gz}B + JS=${js_gz}B = ${default_path_gz}B gz (limit ${budget_total_gz}B)"
+
 cat <<'EOF' | sort >"$tmp_expected"
 ./apple-touch-icon.png
 ./favicon.ico
