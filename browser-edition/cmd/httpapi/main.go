@@ -68,6 +68,7 @@ func (bs *browserSession) close() {
 type sessionStore struct {
 	mu       sync.Mutex
 	sessions map[string]*browserSession
+	onEvict  func(sessionID string)
 }
 
 func newSessionStore() *sessionStore {
@@ -109,20 +110,28 @@ func resolveSessionDataDir(sessionID string) string {
 func (s *sessionStore) create() string {
 	s.mu.Lock()
 	var expired []*browserSession
+	var expiredIDs []string
 	if len(s.sessions) >= maxBrowserSessions {
 		for id, bs := range s.sessions {
 			if bs == nil || time.Since(bs.lastSeen) > 30*time.Minute {
 				if bs != nil {
 					expired = append(expired, bs)
 				}
+				expiredIDs = append(expiredIDs, id)
 				delete(s.sessions, id)
 			}
 		}
 	}
 	if len(s.sessions) >= maxBrowserSessions {
+		onEvict := s.onEvict
 		s.mu.Unlock()
 		for _, bs := range expired {
 			bs.close()
+		}
+		if onEvict != nil {
+			for _, id := range expiredIDs {
+				onEvict(id)
+			}
 		}
 		return ""
 	}
@@ -133,9 +142,15 @@ func (s *sessionStore) create() string {
 		dataDir:  dataDir,
 		lastSeen: time.Now(),
 	}
+	onEvict := s.onEvict
 	s.mu.Unlock()
 	for _, bs := range expired {
 		bs.close()
+	}
+	if onEvict != nil {
+		for _, id := range expiredIDs {
+			onEvict(id)
+		}
 	}
 	return id
 }
@@ -206,6 +221,10 @@ func newAPIServer() *apiServer {
 		tokenSecret: loadOrCreateTokenSecret(),
 	}
 	srv.queue.createTable = srv.createPublicTable
+	srv.store.onEvict = func(id string) {
+		srv.rooms.removeHost(id)
+		srv.spectators.removeHost(id)
+	}
 	return srv
 }
 
@@ -325,7 +344,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 			if err := dispatchIntent(bs.rt, appcore.IntentSetLocale, appcore.SetLocalePayload{
 				Locale: strVal(body, "locale", appcore.LocalePTBR),
 			}); err != nil {
-				return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "set_locale_failed", err)
+				return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "set_locale_failed", err)
 			}
 			return http.StatusOK, srv.spectatorResult(bs, opts, false)
 		case "reset":
@@ -351,7 +370,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		if err := dispatchIntent(bs.rt, appcore.IntentSetLocale, appcore.SetLocalePayload{
 			Locale: strVal(body, "locale", appcore.LocalePTBR),
 		}); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "set_locale_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "set_locale_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
@@ -394,7 +413,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 			Variant:     variant,
 			CPUProfile:  string(cpuProfile),
 		}); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "start_game_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "start_game_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, false, opts, false)
@@ -404,14 +423,14 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 
 	case "autoCpuLoopTick":
 		if err := dispatchIntent(bs.rt, appcore.IntentTick, appcore.TickPayload{MaxSteps: 12}); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "tick_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "tick_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, false, opts, false)
 
 	case "newHand":
 		if err := dispatchIntent(bs.rt, appcore.IntentNewHand, nil); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "new_hand_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "new_hand_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, false, opts, false)
@@ -426,7 +445,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 			CardIndex: idx,
 			FaceDown:  boolVal(body, "faceDown", false),
 		}); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "game_action_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "game_action_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, false, opts, false)
@@ -435,7 +454,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		if err := dispatchIntent(bs.rt, appcore.IntentGameAction, appcore.GameActionPayload{
 			Action: action,
 		}); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "game_action_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "game_action_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, false, opts, false)
@@ -443,14 +462,14 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 	case "sendSignal":
 		sig := strVal(body, "signal", "")
 		if err := dispatchIntent(bs.rt, appcore.IntentSendSignal, appcore.SendSignalPayload{Signal: sig}); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "signal_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "signal_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
 
 	case "requestRematch":
 		if err := dispatchIntent(bs.rt, appcore.IntentRequestRematch, nil); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "rematch_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "rematch_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
@@ -460,7 +479,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		srv.rooms.removeHost(sessionID)
 		srv.spectators.removeHost(sessionID)
 		if err := dispatchIntent(bs.rt, appcore.IntentCloseSession, nil); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "close_session_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "close_session_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
@@ -490,7 +509,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 			NumPlayers:    sanitizeNumPlayers(intVal(body, "numPlayers", 2)),
 			TransportMode: netp2p.TransportInProc,
 		}); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "create_host_session_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "create_host_session_failed", err)
 		}
 		if lobby := bs.rt.SnapshotBundle().Lobby; lobby != nil && strings.TrimSpace(lobby.InviteKey) != "" {
 			srv.rooms.registerHostRoom(sessionID, lobby.InviteKey)
@@ -526,7 +545,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 			PlayerName:  strings.TrimSpace(strVal(body, "name", "Player")),
 			DesiredRole: strings.TrimSpace(strVal(body, "role", appcore.DesiredRoleAuto)),
 		}); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "join_session_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "join_session_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
@@ -541,7 +560,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 			FillWithCPU: fillWithCPU,
 			CPUProfile:  string(cpuProfile),
 		}); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "start_hosted_match_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "start_hosted_match_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
@@ -552,7 +571,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 			return http.StatusBadRequest, errResult("empty_chat_message", "chat message is empty")
 		}
 		if err := dispatchIntent(bs.rt, appcore.IntentSendChat, appcore.SendChatPayload{Text: msg}); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "send_chat_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "send_chat_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
@@ -565,7 +584,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		if err := dispatchIntent(bs.rt, appcore.IntentVoteHost, appcore.HostVotePayload{
 			CandidateSeat: slot,
 		}); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "vote_host_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "vote_host_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
@@ -578,7 +597,7 @@ func (srv *apiServer) dispatch(action, sessionID, ip string, body map[string]int
 		if err := dispatchIntent(bs.rt, appcore.IntentRequestReplacementInvite, appcore.ReplacementInvitePayload{
 			TargetSeat: slot,
 		}); err != nil {
-			return http.StatusUnprocessableEntity, runtimeErrResult(bs.rt, "request_replacement_invite_failed", err)
+			return http.StatusUnprocessableEntity, srv.runtimeErrResult(sessionID, bs.rt, "request_replacement_invite_failed", err)
 		}
 		notifyAfter()
 		return http.StatusOK, srv.enrichedRuntimeResult(sessionID, bs, true, opts, false)
@@ -652,35 +671,9 @@ func dispatchIntent(rt *appcore.Runtime, kind string, payload interface{}) error
 	return rt.DispatchIntent(appcore.AppIntent{Kind: kind, Payload: raw})
 }
 
-func (srv *apiServer) enrichedRuntimeResult(sessionID string, bs *browserSession, includeEvents bool, opts requestOptions, allowUnchanged bool) map[string]interface{} {
-	var events []interface{}
-	if includeEvents {
-		events = drainEvents(bs.rt)
-		for i, ev := range events {
-			m, ok := ev.(map[string]interface{})
-			if !ok || m["kind"] != appcore.EventReplacementInvite {
-				continue
-			}
-			payload, ok := m["payload"].(map[string]interface{})
-			if !ok {
-				continue
-			}
-			rawKey, _ := payload["invite_key"].(string)
-			if strings.TrimSpace(rawKey) != "" && normalizeRoomCode(rawKey) == "" {
-				if shortCode := srv.rooms.registerReplacementCode(sessionID, rawKey); shortCode != "" {
-					payload["invite_key"] = shortCode
-					payload["room_code"] = shortCode
-					events[i] = m
-				}
-			}
-		}
-	}
-
-	bundle := bs.rt.SnapshotBundle()
+func (srv *apiServer) sanitizeBundleAndSession(sessionID string, bundle appcore.SnapshotBundle) (appcore.SnapshotBundle, map[string]interface{}, map[string]interface{}) {
 	roomCode := srv.rooms.primaryCode(sessionID)
-	// Rewrite raw inproc invite keys to the 6-char room code (or blank if not
-	// the host) BEFORE normalization and rev hashing, so internal keys never
-	// leave the server and X-Last-State-Rev stays accurate.
+	// Never expose internal inproc invite keys outside the server.
 	if bundle.Lobby != nil {
 		lobbyCopy := *bundle.Lobby
 		if roomCode != "" {
@@ -690,7 +683,6 @@ func (srv *apiServer) enrichedRuntimeResult(sessionID string, bs *browserSession
 		}
 		bundle.Lobby = &lobbyCopy
 	}
-
 	normalizedBundle := normalizeBundleJSON(bundle)
 	session := sessionFromBundle(bundle)
 	if roomCode != "" {
@@ -701,6 +693,54 @@ func (srv *apiServer) enrichedRuntimeResult(sessionID string, bs *browserSession
 		session["spectatorCode"] = code
 		session["spectatorCount"] = srv.spectators.count(code)
 	}
+	return bundle, normalizedBundle, session
+}
+
+func (srv *apiServer) sanitizeEvents(sessionID string, events []interface{}) {
+	roomCode := srv.rooms.primaryCode(sessionID)
+	for i, ev := range events {
+		m, ok := ev.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		payload, ok := m["payload"].(map[string]interface{})
+		if !ok || payload == nil {
+			continue
+		}
+		kind, _ := m["kind"].(string)
+		rawKey, hasKey := payload["invite_key"].(string)
+		if !hasKey {
+			continue
+		}
+		if kind == appcore.EventReplacementInvite {
+			if strings.TrimSpace(rawKey) != "" && normalizeRoomCode(rawKey) == "" {
+				if shortCode := srv.rooms.registerReplacementCode(sessionID, rawKey); shortCode != "" {
+					payload["invite_key"] = shortCode
+					payload["room_code"] = shortCode
+				} else {
+					delete(payload, "invite_key")
+				}
+			}
+		} else {
+			// host_created, lobby_updated, or any other event carrying invite_key.
+			if roomCode != "" {
+				payload["invite_key"] = roomCode
+			} else {
+				delete(payload, "invite_key")
+			}
+		}
+		events[i] = m
+	}
+}
+
+func (srv *apiServer) enrichedRuntimeResult(sessionID string, bs *browserSession, includeEvents bool, opts requestOptions, allowUnchanged bool) map[string]interface{} {
+	var events []interface{}
+	if includeEvents {
+		events = drainEvents(bs.rt)
+		srv.sanitizeEvents(sessionID, events)
+	}
+
+	bundle, normalizedBundle, session := srv.sanitizeBundleAndSession(sessionID, bs.rt.SnapshotBundle())
 	rev := computeStateRev(normalizedBundle, bundle.Mode, bundle.Variant, session)
 
 	if allowUnchanged && opts.lastStateRev != "" && rev != "" && opts.lastStateRev == rev && len(events) == 0 {
@@ -817,9 +857,8 @@ func sanitizeNumPlayers(v int) int {
 	return 2
 }
 
-func runtimeErrResult(rt *appcore.Runtime, fallbackCode string, err error) map[string]interface{} {
-	bundle := rt.SnapshotBundle()
-	normalizedBundle := normalizeBundleJSON(bundle)
+func (srv *apiServer) runtimeErrResult(sessionID string, rt *appcore.Runtime, fallbackCode string, err error) map[string]interface{} {
+	bundle, normalizedBundle, session := srv.sanitizeBundleAndSession(sessionID, rt.SnapshotBundle())
 	code := fallbackCode
 	message := err.Error()
 	if bundle.Connection.LastError != nil {
@@ -834,7 +873,7 @@ func runtimeErrResult(rt *appcore.Runtime, fallbackCode string, err error) map[s
 	out["bundle"] = normalizedBundle
 	out["mode"] = bundle.Mode
 	out["variant"] = bundle.Variant
-	out["session"] = sessionFromBundle(bundle)
+	out["session"] = session
 	return out
 }
 

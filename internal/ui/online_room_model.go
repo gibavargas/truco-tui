@@ -137,6 +137,7 @@ func (m *onlineRoomModel) applyUpdate(u netroom.Update) {
 		prev := m.snapshot
 		first := !m.inMatch
 		m.inMatch = true
+		m.status = ""
 		m.snapshot = *u.Match
 		if u.Match.CurrentPlayerIdx >= 0 {
 			m.localPlayerIdx = u.Match.CurrentPlayerIdx
@@ -161,6 +162,7 @@ func (m onlineRoomModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case roomErrMsg:
 		if msg.err != nil {
+			m.status = ""
 			m.err = msg.err
 			m.UIModel.err = msg.err
 		}

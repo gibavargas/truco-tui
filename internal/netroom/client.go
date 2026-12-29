@@ -288,9 +288,13 @@ func (c *Client) streamLoop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		started := time.Now()
 		err := c.consumeSSE(ctx)
 		if ctx.Err() != nil {
 			return
+		}
+		if time.Since(started) > 15*time.Second {
+			backoff = 400 * time.Millisecond
 		}
 		if err != nil {
 			// Fall back to a single poll tick and attempt session resume on 404.
@@ -321,7 +325,7 @@ func (c *Client) consumeSSE(ctx context.Context) error {
 	if sid == "" {
 		return errSessionMissing
 	}
-	u := fmt.Sprintf("%s/api/stream?session=%s", c.baseURL, url.QueryEscape(sid))
+	u := fmt.Sprintf("%s/api/stream?session_id=%s", c.baseURL, url.QueryEscape(sid))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return err

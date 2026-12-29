@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"time"
 )
 
 // connListener implementa net.Listener sobre um canal de conexões.
@@ -23,34 +24,65 @@ func newConnListener(addr net.Addr) *connListener {
 }
 
 func (l *connListener) push(c net.Conn) error {
+	return l.pushWithTimeout(c, 0)
+}
+
+func (l *connListener) pushWithTimeout(c net.Conn, timeout time.Duration) error {
 	select {
 	case <-l.closed:
 		return errors.New("listener fechado")
 	default:
 	}
+	if timeout <= 0 {
+		select {
+		case l.ch <- c:
+			return nil
+		case <-l.closed:
+			return errors.New("listener fechado")
+		}
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case l.ch <- c:
 		return nil
 	case <-l.closed:
 		return errors.New("listener fechado")
+	case <-timer.C:
+		return errors.New("timeout ao conectar ao listener")
 	}
 }
 
 func (l *connListener) Accept() (net.Conn, error) {
 	select {
+	case <-l.closed:
+		return nil, errors.New("listener fechado")
+	default:
+	}
+	select {
+	case <-l.closed:
+		return nil, errors.New("listener fechado")
 	case c, ok := <-l.ch:
 		if !ok {
 			return nil, errors.New("listener fechado")
 		}
 		return c, nil
-	case <-l.closed:
-		return nil, errors.New("listener fechado")
 	}
 }
 
 func (l *connListener) Close() error {
 	l.closeOnce.Do(func() {
 		close(l.closed)
+		for {
+			select {
+			case c := <-l.ch:
+				if c != nil {
+					_ = c.Close()
+				}
+			default:
+				return
+			}
+		}
 	})
 	return nil
 }

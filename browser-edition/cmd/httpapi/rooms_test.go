@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -8,6 +9,22 @@ import (
 
 	"truco-tui/internal/netp2p"
 )
+
+func assertNoRawInProcKeyLeak(t *testing.T, label string, payload map[string]interface{}) {
+	t.Helper()
+	b, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("%s marshal failed: %v", label, err)
+	}
+	raw := string(b)
+	if strings.Contains(raw, "inproc-") {
+		t.Fatalf("%s leaked raw inproc address: %s", label, raw)
+	}
+	// Base64-encoded JSON invite keys always start with "eyJ".
+	if strings.Contains(raw, `"invite_key":"eyJ`) || strings.Contains(raw, `"inviteKey":"eyJ`) {
+		t.Fatalf("%s leaked raw base64 invite key: %s", label, raw)
+	}
+}
 
 func TestRoomCodeLifecycleAndSecurity(t *testing.T) {
 	srv := newAPIServer()
@@ -25,6 +42,7 @@ func TestRoomCodeLifecycleAndSecurity(t *testing.T) {
 	if st != http.StatusOK || hostRes["ok"] != true {
 		t.Fatalf("startOnlineHost failed: st=%d res=%+v", st, hostRes)
 	}
+	assertNoRawInProcKeyLeak(t, "startOnlineHost", hostRes)
 	sess := hostRes["session"].(map[string]interface{})
 	code, _ := sess["roomCode"].(string)
 	inviteKey, _ := sess["inviteKey"].(string)
@@ -88,6 +106,7 @@ func TestRoomCodeLifecycleAndSecurity(t *testing.T) {
 	if stJoin != http.StatusOK || joinRes["ok"] != true {
 		t.Fatalf("joinOnline via formatted code failed: st=%d res=%+v", stJoin, joinRes)
 	}
+	assertNoRawInProcKeyLeak(t, "joinOnline", joinRes)
 	guestSess := joinRes["session"].(map[string]interface{})
 	if guestSess["inviteKey"] != "" {
 		t.Fatalf("guest leaked inviteKey=%q", guestSess["inviteKey"])
@@ -97,6 +116,23 @@ func TestRoomCodeLifecycleAndSecurity(t *testing.T) {
 	if v, _ := guestLobby["invite_key"].(string); v != "" {
 		t.Fatalf("guest leaked lobby.invite_key=%q", v)
 	}
+
+	// Error responses on host session (runtimeErrResult) MUST also redact raw keys.
+	stBadPlay, badPlayRes := postActionHTTP(t, srv, "play", hostSID, map[string]interface{}{"cardIndex": 99})
+	if stBadPlay == http.StatusOK {
+		t.Fatalf("expected invalid play to fail, got 200")
+	}
+	assertNoRawInProcKeyLeak(t, "host bad play (runtimeErrResult)", badPlayRes)
+	if badPlayRes["session"].(map[string]interface{})["inviteKey"] != code {
+		t.Fatalf("expected error response session.inviteKey=%q, got %v", code, badPlayRes["session"].(map[string]interface{})["inviteKey"])
+	}
+
+	// Start match and confirm drained events (lobby_updated) contain zero raw keys.
+	stStart, startRes := postActionHTTP(t, srv, "startOnlineMatch", hostSID, map[string]interface{}{"fillWithCPU": false})
+	if stStart != http.StatusOK || startRes["ok"] != true {
+		t.Fatalf("startOnlineMatch failed: st=%d res=%+v", stStart, startRes)
+	}
+	assertNoRawInProcKeyLeak(t, "startOnlineMatch", startRes)
 
 	// Closing the host invalidates the room code immediately.
 	stClose, _ := postActionHTTP(t, srv, "closeSession", hostSID, map[string]interface{}{})

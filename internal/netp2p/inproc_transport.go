@@ -51,7 +51,6 @@ func newInProcListener() (*inprocListener, string, error) {
 }
 
 func dialInProc(id string, timeout time.Duration) (net.Conn, error) {
-	_ = timeout
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return nil, errors.New("endereço inproc inválido")
@@ -63,7 +62,7 @@ func dialInProc(id string, timeout time.Duration) (net.Conn, error) {
 		return nil, errors.New("mesa inproc encerrada ou inexistente")
 	}
 	serverConn, clientConn := net.Pipe()
-	if err := cl.push(serverConn); err != nil {
+	if err := cl.pushWithTimeout(serverConn, timeout); err != nil {
 		_ = serverConn.Close()
 		_ = clientConn.Close()
 		return nil, err
