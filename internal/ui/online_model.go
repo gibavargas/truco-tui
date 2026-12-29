@@ -598,7 +598,7 @@ func hostCPUStepCmd(game *truco.Game, host *netp2p.HostSession, localSeat int, n
 		if !isCPU || pid == 0 {
 			return hostCPUStepMsg{}
 		}
-		act := truco.DecideCPUActionCpp(game, pid)
+		act := truco.DecideCPUAction(game, pid)
 		if err := applyCPUActionToGame(game, pid, act); err != nil {
 			return hostCPUStepMsg{err: err}
 		}

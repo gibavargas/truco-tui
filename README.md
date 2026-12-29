@@ -14,7 +14,6 @@ The repository contains:
 - A browser client with Go HTTP API online sessions and a Go/WASM offline solo engine.
 - A Wails desktop app (`desktop/wails`), the supported desktop direction for Windows and Linux.
 - Native desktop shells for macOS (supported) plus deprecated Linux GTK and Windows WinUI clients.
-- A C++ CPU strategy engine (`native/ai-engine`) linked into the Go runtime through CGO.
 - A relay service for restrictive NAT and firewall scenarios.
 
 The shared runtime in `internal/appcore` owns game rules, online session orchestration, snapshots, and event flow. Every non-TUI client integrates with that runtime directly or through a thin transport layer.
@@ -32,7 +31,7 @@ The shared runtime in `internal/appcore` owns game rules, online session orchest
 - `internal/netquic`: QUIC helpers.
 - `internal/truco`: game rules, deck model, and CPU behavior.
 - `internal/ui`: Bubble Tea TUI implementation.
-- `native/`: native desktop clients and the C++ AI engine (`native/ai-engine`).
+- `native/`: native desktop clients.
 - `desktop/wails`: Wails desktop app (Go adapter + TypeScript UI).
 - `scripts/`: artifact validation, icon generation, and the relay TCP smoke test (`scripts/e2e-tcp-smoke`).
 
@@ -40,15 +39,8 @@ The shared runtime in `internal/appcore` owns game rules, online session orchest
 
 - Go 1.24+
 - Node.js 20+ for the browser and Wails frontend builds
-- A C++17 compiler (`g++` or `clang++`) with `make` and CGO enabled to get the C++ CPU engine (`libtruco_ai`). Builds with `CGO_ENABLED=0` (including cross-compiles) still work and fall back to the pure-Go CPU heuristic (`internal/truco/cpu_nocgo.go`). Always `make -C native/ai-engine` in the checkout first: the binding checks the library's ABI (`TRUCO_AI_ABI_VERSION`) and refuses a stale `libtruco_ai.so` instead of crashing.
 - Platform-specific toolchains only when building native clients
 - Wails CLI v2 only when building the Wails desktop app
-
-With CGO enabled (the default on host builds), build the C++ AI engine once before any `go run`, `go build`, `go vet`, or `go test`, and again whenever `native/ai-engine` changes:
-
-```bash
-make -C native/ai-engine
-```
 
 ## Main Commands
 
@@ -200,7 +192,7 @@ tricks per hand, and a 12-point match target:
 | Special hand | Mão de 11 at 11 points: play it worth 3, or run and the opponents score 1 | Mão de 10 at 10 points: play it worth 4, or run and the opponents score 2 |
 | Mão de Ferro | 11x11, blind cards, worth 1 | 10x10, blind cards, worth 2 |
 | Calling truco in the special hand | At 11 points it is an automatic match defeat | Rejected with an error; no automatic defeat |
-| CPU opponent | C++ engine when built (`libtruco_ai`), pure-Go heuristic otherwise | Pure-Go heuristic (the C++ engine assumes paulista vira/ladder and is bypassed) |
+| CPU opponent | Pure-Go heuristic (`internal/truco/cpu.go`) with selectable CPU profiles | Pure-Go heuristic (`internal/truco/cpu.go`) with selectable CPU profiles |
 
 Rule decisions worth knowing:
 
@@ -307,7 +299,7 @@ Acesse [truco.jvguidi.com.br](https://truco.jvguidi.com.br) no navegador. Escolh
 
 ### Preciso instalar algo para jogar?
 
-Não. O jogo roda direto no navegador. Para a versão terminal, instale Go 1.24+ e um compilador C++, rode `make -C native/ai-engine` e depois `go run ./cmd/truco`.
+Não. O jogo roda direto no navegador. Para a versão terminal, instale Go 1.24+ e rode `go run ./cmd/truco`.
 
 ### O jogo tem multiplayer?
 

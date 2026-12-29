@@ -47,9 +47,6 @@ jobs:
       - name: Download Modules
         run: go mod download
 
-      - name: Build C++ AI engine
-        run: make -C native/ai-engine
-
       - name: Verify go.sum Integrity
         run: go mod verify
 
@@ -101,9 +98,6 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Build C++ AI engine
-        run: make -C native/ai-engine
 
       - name: Install GTK dependencies
         run: |

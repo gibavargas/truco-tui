@@ -17,15 +17,15 @@ This file tracks the latest documentation-aligned project status. Last updated: 
 ## Runtime and Services
 
 - Shared runtime in `internal/appcore` (rules, sessions, snapshots, events). Client behavior contract lives in `docs/PARITY.md`.
-- CPU opponents use a C++17 strategy engine (`native/ai-engine`, `libtruco_ai`) linked through CGO, including a `HybridStrategy` that blends personalities per CPU seat. CGO-enabled Go builds/tests need `make -C native/ai-engine` first; `CGO_ENABLED=0` builds (the CI cross-compile matrix) use the pure-Go fallback in `internal/truco/cpu_nocgo.go`, which has no C++ personalities.
+- CPU opponents use the pure-Go strategy engine (`internal/truco/cpu.go`) with variant awareness (Paulista/Mineiro) and selectable CPU profiles (`internal/truco/cpu_profile.go`), used uniformly across TUI, desktop, server API, and browser WASM.
 - Relay (`cmd/truco-relay`): HTTPS control plane, QUIC data plane, and a TLS-over-TCP fallback (`TRUCO_RELAY_TCP_ADDR`, default `:9445`) for UDP-blocked networks. Validated with `scripts/e2e-tcp-smoke`.
 - Browser visual identity: "TrucoON" redesign (flat, orange/green, Montserrat).
 
 ## CI
 
-- `.github/workflows/ci.yml` jobs: `test` (build C++ engine, `go mod verify`, vet, test, staticcheck, Wails CLI, `make browser`, `make verify-artifacts`), `linux-native` (GTK Rust tests, Flatpak manifest check), `build` (cross-platform TUI and relay binaries).
+- `.github/workflows/ci.yml` jobs: `test` (`go mod verify`, vet, test, staticcheck, Wails CLI, `make browser`, `make verify-artifacts`), `linux-native` (GTK Rust tests, Flatpak manifest check), `build` (cross-platform TUI and relay binaries).
 - `test` runs on Ubuntu 22.04 because Wails v2 needs `webkit2gtk-4.0`. Node 20 is provisioned for the browser and Wails frontends, and staticcheck is pinned.
-- The `build` job cross-compiles with `CGO_ENABLED=0`; it relies on the `!cgo` fallback because `cpu_cpp.go` needs CGO. Those release binaries therefore use the Go CPU heuristic, not the C++ engine.
+- The `build` job cross-compiles with `CGO_ENABLED=0` using the same pure-Go CPU engine as host builds and browser WASM.
 
 ## Open Items
 

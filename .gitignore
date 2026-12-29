@@ -1,7 +1,3 @@
-# C++ AI Engine build artifacts
-native/ai-engine/src/*.o
-native/ai-engine/libtruco_ai.so
-
 # Go build artifacts
 httpapi
 truco-api

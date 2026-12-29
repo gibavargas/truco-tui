@@ -439,7 +439,7 @@ func tickCPU(maxSteps int) error {
 		if !isCPU {
 			break
 		}
-		action := truco.DecideCPUActionCpp(game, pid)
+		action := truco.DecideCPUAction(game, pid)
 		var err error
 		switch action.Kind {
 		case "ask_truco":
