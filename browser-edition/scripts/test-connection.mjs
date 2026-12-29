@@ -37,6 +37,11 @@ const conn = await import(pathToFileURL(outfile).href);
 
   // If WASM is already loaded in memory, keep using it rather than breaking solo.
   assert.equal(conn.shouldAvoidWasmSolo(monitor.tier, true), false);
+
+  // Generalized server-first solo (#375): even on "fast" connections, solo uses
+  // the server API first instead of forcing a ~3.5 MB truco.wasm download.
+  assert.equal(conn.shouldAvoidWasmSolo("fast", false), true);
+  assert.equal(conn.shouldAvoidWasmSolo("fast", true), false);
 }
 
 // 2. Passive NetworkInformation hints (Chromium/Android): 2g/slow-2g -> very-slow,

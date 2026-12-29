@@ -129,7 +129,7 @@ func cpuStepCmd(g *truco.Game, localPlayerIdx, schedID int) tea.Cmd {
 		if !isCPU {
 			return syncMsg{snapshot: snap, cpuDone: true, schedID: schedID}
 		}
-		act := truco.DecideCPUActionCpp(g, pid)
+		act := truco.DecideCPUAction(g, pid)
 		if err := applyCPUActionToGame(g, pid, act); err != nil {
 			return syncMsg{snapshot: g.Snapshot(localPlayerIdx), err: err, cpuDone: true, schedID: schedID}
 		}

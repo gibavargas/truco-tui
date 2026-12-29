@@ -195,9 +195,9 @@ func TestPartnerQAIronHandAndCppBehavior(t *testing.T) {
 		t.Fatalf("expected EN-US Iron Hand reply, got ok=%v reply=%q", okEN, ferroReplyEN)
 	}
 
-	act := DecideCPUActionCpp(g, 2)
+	act := DecideCPUAction(g, 2)
 	if act.Kind != "play" {
-		t.Fatalf("DecideCPUActionCpp in Mão de Ferro should play face-up, got %+v", act)
+		t.Fatalf("DecideCPUAction in Mão de Ferro should play face-up, got %+v", act)
 	}
 }
 

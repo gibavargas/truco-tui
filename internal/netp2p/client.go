@@ -315,11 +315,8 @@ func attemptDialJoin(inv InviteKey, playerName, desiredRole, sessionID string, p
 		return nil, nil, Message{}, RelayReconnectState{}, nil, err
 	}
 	dialTimeout := 2 * time.Second
-	switch strings.TrimSpace(inv.Transport) {
-	case TransportRelayQUICV2:
+	if strings.TrimSpace(inv.Transport) == TransportRelayQUICV2 {
 		dialTimeout = 5 * time.Second
-	case TransportTailnetTSNetV1:
-		dialTimeout = 15 * time.Second
 	}
 	conn, relayInfo, err := dialSessionConnWithRelayState(inv, dialTimeout, playerName, desiredRole, sessionID, relayState)
 	if err != nil {
@@ -460,12 +457,6 @@ func (c *ClientSession) TransportDiagnostics() TransportDiagnostics {
 		SelectedTransport:  selected,
 	}
 	switch selected {
-	case TransportTailnetTSNetV1:
-		diag.CoordinatorStatus = "connected"
-		diag.CoordinatorURL = firstNonEmpty(c.relayState.TailnetCoordinator, c.invite.TailnetCoordinatorURL)
-		diag.TailnetNode = c.relayState.TailnetNodeName
-		diag.TailnetAuthority = firstNonEmpty(c.relayState.TailnetAuthority, c.invite.TailnetAuthorityNode)
-		diag.TailnetServicePort = firstNonZero(c.relayState.TailnetServicePort, c.invite.TailnetServicePort)
 	case TransportRelayQUICV2:
 		diag.DirectPathKnown = true
 	default:
@@ -515,17 +506,11 @@ func (c *ClientSession) FailoverState() ClientFailoverState {
 		out.FullState = &s
 	}
 	out.Ready = len(out.PeerHosts) > 0 && out.FullState != nil && len(out.Slots) == out.NumPlayers && strings.TrimSpace(out.TLSSeed) != ""
-	switch strings.TrimSpace(out.Invite.Transport) {
-	case TransportRelayQUICV2:
+	if strings.TrimSpace(out.Invite.Transport) == TransportRelayQUICV2 {
 		out.Ready = out.Ready &&
 			strings.TrimSpace(out.Relay.PeerID) != "" &&
 			strings.TrimSpace(out.Relay.PeerCredential) != "" &&
 			(strings.TrimSpace(out.Relay.QuicAddr) != "" || strings.TrimSpace(out.Relay.TCPAddr) != "")
-	case TransportTailnetTSNetV1:
-		out.Ready = out.Ready &&
-			strings.TrimSpace(out.Relay.TailnetNodeName) != "" &&
-			strings.TrimSpace(out.TailnetHostAdminToken) != "" &&
-			firstNonZero(out.Relay.TailnetServicePort, out.Invite.TailnetServicePort) > 0
 	}
 	return out
 }
