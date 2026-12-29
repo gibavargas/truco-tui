@@ -28,7 +28,6 @@ Shared native libraries used by desktop clients are currently built into `bin/` 
 - macOS: `bin/libtruco_core.dylib`
 - Linux: `bin/libtruco_core.so`
 - Windows: `bin/truco-core-ffi.dll`
-- C++ AI engine: `native/ai-engine/libtruco_ai.so` (built by `make -C native/ai-engine`, not an installable artifact)
 
 ## Current Examples
 

@@ -289,10 +289,9 @@ func TestJunkHandDoesNotPayToSeeIn2v2(t *testing.T) {
 //     VIRADA quando não pode vencer, mesmo se a carta mais fraca empataria a mesa.
 //  4. 3ª vaza após duas empatadas: empatar cancela a mão (0 pts) em vez de dar
 //     os pontos ao adversário — joga a única carta que empata ABERTA.
-func TestCPUTieRuleEdgeCasesGoAndCpp(t *testing.T) {
+func TestCPUTieRuleEdgeCases(t *testing.T) {
 	engines := map[string]func(*Game, int) CPUAction{
-		"go":  DecideCPUAction,
-		"cpp": DecideCPUActionCpp,
+		"go": DecideCPUAction,
 	}
 
 	t.Run("R3_1x1_won_R1_ties_face_up_to_win", func(t *testing.T) {
