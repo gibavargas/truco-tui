@@ -1305,6 +1305,39 @@ function resolveWasmUrl(): string {
   return meta?.content || "/assets/truco.wasm";
 }
 
+function resolveWasmExecUrl(): string {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="truco-wasm-exec-url"]');
+  return meta?.content || "/assets/wasm_exec.js";
+}
+
+let wasmExecLoad: Promise<void> | null = null;
+
+async function ensureWasmExecLoaded(): Promise<void> {
+  if (window.Go) {
+    return;
+  }
+  if (!wasmExecLoad) {
+    wasmExecLoad = new Promise<void>((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = resolveWasmExecUrl();
+      script.async = true;
+      script.onload = () => {
+        if (window.Go) {
+          resolve();
+        } else {
+          reject(new Error("runtime WASM indisponível"));
+        }
+      };
+      script.onerror = () => reject(new Error("falha ao carregar wasm_exec.js"));
+      document.head.appendChild(script);
+    }).catch((error) => {
+      wasmExecLoad = null;
+      throw error;
+    });
+  }
+  await wasmExecLoad;
+}
+
 async function instantiateLocalWasm(
   wasmUrl: string,
   go: GoWasmRuntime,
@@ -1333,11 +1366,12 @@ async function loadLocalWasm(): Promise<void> {
   if (window.trucoWasmDispatch) {
     return;
   }
-  if (!window.Go) {
-    throw new Error("runtime WASM indisponível");
-  }
   if (!localWasmLoad) {
     localWasmLoad = (async () => {
+      await ensureWasmExecLoaded();
+      if (!window.Go) {
+        throw new Error("runtime WASM indisponível");
+      }
       const go = new window.Go!();
       const result = await instantiateLocalWasm(resolveWasmUrl(), go);
       void go.run(result.instance);
