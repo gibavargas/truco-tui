@@ -205,7 +205,6 @@ def write_svg(path: Path) -> None:
 
 def main() -> None:
     svg_targets = [
-        ROOT / "native/linux-gtk/dev.truco.Native.svg",
         ROOT / "browser-edition/public/favicon.svg",
         ROOT / "browser-edition/dist/favicon.svg",
     ]
@@ -216,8 +215,6 @@ def main() -> None:
         write_png(base / "apple-touch-icon.png", 180)
         render_icon(512).save(base / "favicon.png")
         write_ico(base / "favicon.ico")
-
-    write_ico(ROOT / "native/windows-winui/Assets/truco.ico")
 
     mac_icon_dir = ROOT / "native/macos/Truco/Truco/Assets.xcassets/AppIcon.appiconset"
     mac_sizes = {

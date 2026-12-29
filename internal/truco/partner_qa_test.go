@@ -109,14 +109,9 @@ func TestCPUFaceDownWhenLastToPlayAndTeamLeading(t *testing.T) {
 	}
 	g.mu.Unlock()
 
-	for name, decide := range map[string]func(*Game, int) CPUAction{
-		"go":  DecideCPUAction,
-		"cpp": DecideCPUActionCpp,
-	} {
-		act := decide(g, 2)
-		if act.Kind != "play_facedown" || act.CardIndex != 0 {
-			t.Errorf("[%s] expected play_facedown of weakest card (idx 0) as last player when team leads in R2, got %+v", name, act)
-		}
+	act := DecideCPUAction(g, 2)
+	if act.Kind != "play_facedown" || act.CardIndex != 0 {
+		t.Errorf("expected play_facedown of weakest card (idx 0) as last player when team leads in R2, got %+v", act)
 	}
 }
 
@@ -142,14 +137,9 @@ func TestCPUFaceDownWhenCannotBeatTableInRound2(t *testing.T) {
 	}
 	g.mu.Unlock()
 
-	for name, decide := range map[string]func(*Game, int) CPUAction{
-		"go":  DecideCPUAction,
-		"cpp": DecideCPUActionCpp,
-	} {
-		act := decide(g, 0)
-		if act.Kind != "play_facedown" || act.CardIndex != 0 {
-			t.Errorf("[%s] expected play_facedown of weakest card when table cannot be beaten in R2, got %+v", name, act)
-		}
+	act := DecideCPUAction(g, 0)
+	if act.Kind != "play_facedown" || act.CardIndex != 0 {
+		t.Errorf("expected play_facedown of weakest card when table cannot be beaten in R2, got %+v", act)
 	}
 }
 
@@ -175,14 +165,9 @@ func TestCPUTiesToWinHandAfterWinningRound1(t *testing.T) {
 	}
 	g.mu.Unlock()
 
-	for name, decide := range map[string]func(*Game, int) CPUAction{
-		"go":  DecideCPUAction,
-		"cpp": DecideCPUActionCpp,
-	} {
-		act := decide(g, 0)
-		if act.Kind != "play" || act.CardIndex != 1 {
-			t.Errorf("[%s] expected face-up tying card (idx 1) to win hand immediately, got %+v", name, act)
-		}
+	act := DecideCPUAction(g, 0)
+	if act.Kind != "play" || act.CardIndex != 1 {
+		t.Errorf("expected face-up tying card (idx 1) to win hand immediately, got %+v", act)
 	}
 }
 
@@ -210,14 +195,9 @@ func TestCPULeadsFaceDownRound2AfterWinningRound1WithStrongBackup(t *testing.T) 
 	}
 	g.mu.Unlock()
 
-	for name, decide := range map[string]func(*Game, int) CPUAction{
-		"go":  DecideCPUAction,
-		"cpp": DecideCPUActionCpp,
-	} {
-		act := decide(g, 0)
-		if act.Kind != "play_facedown" || act.CardIndex != 0 {
-			t.Errorf("[%s] expected strategic face-down lead (idx 0) in R2 after winning R1 with Zap backup, got %+v", name, act)
-		}
+	act := DecideCPUAction(g, 0)
+	if act.Kind != "play_facedown" || act.CardIndex != 0 {
+		t.Errorf("expected strategic face-down lead (idx 0) in R2 after winning R1 with Zap backup, got %+v", act)
 	}
 }
 
@@ -241,26 +221,16 @@ func TestPartnerSignalGuidesTrucoOutcome(t *testing.T) {
 	g1.mu.Unlock()
 	g1.SetPartnerSignal(0, PartnerSignal{Strength: PartnerStrengthWeak, Intent: PartnerIntentFold})
 
-	for name, decide := range map[string]func(*Game, int) CPUAction{
-		"go":  DecideCPUAction,
-		"cpp": DecideCPUActionCpp,
-	} {
-		act := decide(g1, 2)
-		if act.Kind != "refuse" {
-			t.Errorf("[%s] expected refuse when weak hand + partner claims weak/fold, got %+v", name, act)
-		}
+	act := DecideCPUAction(g1, 2)
+	if act.Kind != "refuse" {
+		t.Errorf("expected refuse when weak hand + partner claims weak/fold, got %+v", act)
 	}
 
 	// Cenário 2: mesma mão fraca da CPU, mas parceiro afirmou "tenho manilha" e "pede truco" -> CPU aceita!
 	g1.SetPartnerSignal(0, PartnerSignal{Strength: PartnerStrengthManilha, Intent: PartnerIntentTruco})
-	for name, decide := range map[string]func(*Game, int) CPUAction{
-		"go":  DecideCPUAction,
-		"cpp": DecideCPUActionCpp,
-	} {
-		act := decide(g1, 2)
-		if act.Kind != "accept" && act.Kind != "raise" {
-			t.Errorf("[%s] expected accept/raise when partner claims Manilha+Truco, got %+v", name, act)
-		}
+	act = DecideCPUAction(g1, 2)
+	if act.Kind != "accept" && act.Kind != "raise" {
+		t.Errorf("expected accept/raise when partner claims Manilha+Truco, got %+v", act)
 	}
 }
 

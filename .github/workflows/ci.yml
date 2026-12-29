@@ -47,9 +47,6 @@ jobs:
       - name: Download Modules
         run: go mod download
 
-      - name: Build C++ AI engine
-        run: make -C native/ai-engine
-
       - name: Verify go.sum Integrity
         run: go mod verify
 
@@ -85,39 +82,6 @@ jobs:
 
       - name: Validate Artifacts
         run: make verify-artifacts
-
-  linux-native:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Build C++ AI engine
-        run: make -C native/ai-engine
-
-      - name: Install GTK dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev
-
-      - name: Build Linux core
-        run: make ffi-linux
-
-      - name: Run Linux GTK tests
-        run: cargo test --manifest-path native/linux-gtk/Cargo.toml
-
-      - name: Check Flatpak manifest
-        run: test -f native/linux-gtk/dev.truco.Native.yaml
 
   build:
     needs: test
