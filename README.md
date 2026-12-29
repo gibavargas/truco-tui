@@ -13,7 +13,7 @@ The repository contains:
 - A terminal client built with Bubble Tea and Lip Gloss.
 - A browser client with Go HTTP API online sessions and a Go/WASM offline solo engine.
 - A Wails desktop app (`desktop/wails`), the supported desktop direction for Windows and Linux.
-- Native desktop shells for macOS (supported) plus deprecated Linux GTK and Windows WinUI clients.
+- Native desktop shell for macOS (`native/macos`).
 - A C++ CPU strategy engine (`native/ai-engine`) linked into the Go runtime through CGO.
 - A relay service for restrictive NAT and firewall scenarios.
 
@@ -112,22 +112,6 @@ Build the shared Windows FFI library:
 
 ```bash
 make ffi-windows
-```
-
-Build the Linux GTK client:
-
-```bash
-make linux-gtk
-```
-
-- Builds `bin/libtruco_core.so`
-- Copies the library to `native/linux-gtk/lib/libtruco_core.so`
-- Compiles the libadwaita client at `native/linux-gtk/target/release/truco-linux-gtk`
-
-Build the Linux Flatpak bundle:
-
-```bash
-make flatpak-linux
 ```
 
 Build the Wails desktop app (see [desktop/wails/README.md](desktop/wails/README.md)):
@@ -259,7 +243,6 @@ Rule decisions worth knowing:
 | TUI (`cmd/truco`) | Full | Full (variant prompt offline/host, lobby shows variant, table renders fixed manilhas / mão de dez) | No |
 | Wails desktop (`desktop/wails`) | Full | Not exposed: no selector, paulista labels/ladder; additive variant fields are ignored, so it does not break, but mineiro tables are not a supported flow there | No |
 | macOS native (`native/macos`) | Full | Not exposed: no selector; decodes the additive fields, but vira/manilha and winning-card highlight assume paulista | No |
-| Linux GTK / Windows WinUI (deprecated) | Legacy | Not exposed; same additive-field tolerance as macOS | No |
 
 ## Compatibility
 
@@ -319,7 +302,7 @@ Baralho de 40 cartas (sem 8, 9 e 10) e meta de 12 pontos nas duas variantes. Pau
 
 ### Tem versão para desktop?
 
-Sim. Há o app desktop em Wails (Windows e Linux) e o cliente nativo para macOS; os clientes Linux GTK e Windows WinUI estão descontinuados. Veja a seção [Main Commands](#main-commands) para instruções de build de cada plataforma.
+Sim. Há o app desktop em Wails (Windows e Linux) e o cliente nativo para macOS. Veja a seção [Main Commands](#main-commands) para instruções de build de cada plataforma.
 
 ## Licença
 
