@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -386,13 +385,6 @@ func (r *Runtime) clearErrorLocked() {
 	r.lastError = nil
 }
 
-func (r *Runtime) tailnetStateDir() string {
-	if strings.TrimSpace(r.config.AppDataDir) == "" {
-		return ""
-	}
-	return filepath.Join(strings.TrimSpace(r.config.AppDataDir), "tailnet")
-}
-
 func closeSessions(h *netp2p.HostSession, c *netp2p.ClientSession) {
 	if h != nil {
 		_ = h.Close()
@@ -506,15 +498,10 @@ func (r *Runtime) createHostLocked(payload CreateHostPayload) error {
 	if payload.BindAddr == "" {
 		payload.BindAddr = "0.0.0.0:0"
 	}
-	coordinatorURL := firstNonEmpty(payload.CoordinatorURL, r.config.CoordinatorURL)
-	tailnetControlURL := firstNonEmpty(payload.TailnetControlURL, r.config.TailnetControlURL)
 	host, key, err := netp2p.NewHostSessionWithConfig(payload.BindAddr, payload.HostName, payload.NumPlayers, netp2p.HostConfig{
-		Variant:               string(variant),
-		RelayURL:              payload.RelayURL,
-		TransportMode:         payload.TransportMode,
-		TailnetCoordinatorURL: coordinatorURL,
-		TailnetControlURL:     tailnetControlURL,
-		TailnetStateDir:       r.tailnetStateDir(),
+		Variant:       string(variant),
+		RelayURL:      payload.RelayURL,
+		TransportMode: payload.TransportMode,
 	})
 	if err != nil {
 		return r.failLocked("create_host_failed", err)
@@ -1245,14 +1232,6 @@ func (r *Runtime) handleClientFailover(gen uint64, client *netp2p.ClientSession)
 	switch strings.TrimSpace(inv.Transport) {
 	case netp2p.TransportRelayQUICV2:
 		inv.RelayAuthorityPeer = firstNonEmpty(hostAddr, fs.RouteHint)
-	case netp2p.TransportTailnetTSNetV1:
-		inv.TailnetAuthorityNode = firstNonEmpty(hostAddr, fs.RouteHint, fs.Relay.TailnetAuthority)
-		if fs.Relay.TailnetServicePort > 0 {
-			inv.TailnetServicePort = fs.Relay.TailnetServicePort
-		}
-		if fs.HandoffPort > 0 {
-			inv.TailnetServicePort = fs.HandoffPort
-		}
 	default:
 		if hostAddr == "" {
 			r.mu.Lock()
@@ -1313,16 +1292,9 @@ func (r *Runtime) handleClientFailover(gen uint64, client *netp2p.ClientSession)
 				AdvertiseHost:         hostAddr,
 				RelayURL:              inv.RelayURL,
 				RelaySPKIPin:          inv.RelaySPKIPin,
-				TransportMode:         inv.Transport,
-				RelaySessionID:        inv.RelaySessionID,
-				RelayHostAdminToken:   fs.RelayHostAdminToken,
-				TailnetCoordinatorURL: inv.TailnetCoordinatorURL,
-				TailnetControlURL:     inv.TailnetControlURL,
-				TailnetSessionID:      inv.TailnetSessionID,
-				TailnetHostAdminToken: fs.TailnetHostAdminToken,
-				TailnetNodeName:       fs.Relay.TailnetNodeName,
-				TailnetServicePort:    firstNonZero(fs.Relay.TailnetServicePort, inv.TailnetServicePort, fs.HandoffPort),
-				TailnetStateDir:       r.tailnetStateDir(),
+				TransportMode:       inv.Transport,
+				RelaySessionID:      inv.RelaySessionID,
+				RelayHostAdminToken: fs.RelayHostAdminToken,
 			},
 		)
 		if err != nil {
@@ -1369,13 +1341,10 @@ func (r *Runtime) handleClientFailover(gen uint64, client *netp2p.ClientSession)
 		}
 		var newClient *netp2p.ClientSession
 		var err error
-		if inv.Transport == netp2p.TransportRelayQUICV2 || inv.Transport == netp2p.TransportTailnetTSNetV1 {
+		if inv.Transport == netp2p.TransportRelayQUICV2 {
 			rs := fs.Relay
 			if inv.RelayAuthorityPeer != "" {
 				rs.AuthorityPeer = inv.RelayAuthorityPeer
-			}
-			if inv.TailnetAuthorityNode != "" {
-				rs.TailnetAuthority = inv.TailnetAuthorityNode
 			}
 			newClient, err = netp2p.RejoinSession(inv, fs.Name, fs.DesiredRole, fs.SessionID, 1, rs)
 		} else {
@@ -1503,7 +1472,7 @@ func (r *Runtime) stepCPUIfNeededLocked() (bool, error) {
 	if r.mode == ModeHostMatch && pid == 0 {
 		return false, nil
 	}
-	act := truco.DecideCPUActionCpp(r.game, pid)
+	act := truco.DecideCPUAction(r.game, pid)
 	if err := applyCPUActionToGame(r.game, pid, act); err != nil {
 		return false, err
 	}

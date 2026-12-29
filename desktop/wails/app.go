@@ -312,8 +312,6 @@ func normalizeTransportMode(value string) string {
 		return "tcp_tls"
 	case "relay_quic_v2":
 		return "relay_quic_v2"
-	case "tailnet_tsnet_v1":
-		return "tailnet_tsnet_v1"
 	default:
 		return ""
 	}

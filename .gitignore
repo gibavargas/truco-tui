@@ -1,7 +1,3 @@
-# C++ AI Engine build artifacts
-native/ai-engine/src/*.o
-native/ai-engine/libtruco_ai.so
-
 # Go build artifacts
 httpapi
 truco-api
@@ -58,7 +54,3 @@ scripts/__pycache__/
 *.xcuserstate
 scripts/polymarket/.env
 scripts/polymarket/state.json
-kika-daemon-go*.bak*
-src/kika-daemon-go
-src/*.bak*
-scripts/kika-daemon-go/config.yaml

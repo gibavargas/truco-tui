@@ -36,7 +36,6 @@ type HostSession struct {
 	cancel               context.CancelFunc
 	ln                   net.Listener
 	relayAcceptor        *netrelay.HostAcceptor
-	tailnet              *tailnetEndpoint
 	cfg                  HostConfig
 	tlsNotAfter          time.Time
 	tlsExpiryWarned      bool
@@ -82,23 +81,13 @@ type HostConfig struct {
 	RelayURL               string
 	RelaySPKIPin           string
 	RequestedTransportMode string
-	TransportMode          string // auto|tcp_tls|relay_quic_v2|tailnet_tsnet_v1
+	TransportMode          string // auto|tcp_tls|relay_quic_v2
 	FallbackReason         string
 	RelaySessionID         string
 	RelayHostAdminToken    string
 	RelayHostPeerID        string
 	RelayHostCredential    string
 	RelayEpoch             int
-	TailnetCoordinatorURL  string
-	TailnetControlURL      string
-	TailnetAuthKey         string
-	TailnetStateDir        string
-	TailnetNodeName        string
-	TailnetSessionID       string
-	TailnetJoinTicket      string
-	TailnetHostAdminToken  string
-	TailnetServicePort     int
-	TailnetCoordinator     TailnetCoordinator
 }
 
 const (
@@ -200,13 +189,7 @@ func NewRecoveredHostSession(bindAddr, hostName string, numPlayers int, state Re
 		cfg.RelayEpoch = state.RelayEpoch
 	}
 	if strings.TrimSpace(cfg.TransportMode) == TransportTailnetTSNetV1 {
-		cfg.TailnetSessionID = strings.TrimSpace(state.TailnetSessionID)
-		cfg.TailnetHostAdminToken = strings.TrimSpace(state.TailnetHostAdminToken)
-		cfg.TailnetNodeName = strings.TrimSpace(state.TailnetNodeName)
-		cfg.TailnetServicePort = state.TailnetServicePort
-		if cfg.TailnetSessionID == "" || cfg.TailnetHostAdminToken == "" {
-			return nil, "", errors.New("tailnet session inválida para recuperação")
-		}
+		return nil, "", errTailnetRemoved
 	}
 	return newHostSession(bindAddr, hostName, numPlayers, token, tlsSeed, cfg, &state)
 }
@@ -224,6 +207,9 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 		return nil, "", errors.New("seed TLS inválido")
 	}
 	cfg = cfg.normalized()
+	if cfg.TransportMode == TransportTailnetTSNetV1 {
+		return nil, "", errTailnetRemoved
+	}
 	if cfg.HandoffPort == 0 {
 		cfg.HandoffPort = HandoffPortForToken(token)
 	}
@@ -235,45 +221,12 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 	}
 	var ln net.Listener
 	var relayAcceptor *netrelay.HostAcceptor
-	var tailnet *tailnetEndpoint
 	inviteBase := InviteKey{
 		Token:       token,
 		Fingerprint: fingerprint,
 		Transport:   cfg.TransportMode,
 	}
-	if cfg.TransportMode == TransportTailnetTSNetV1 {
-		tailnet, err = startTailnetHost(ctx, cfg, hostName, numPlayers)
-		if err != nil {
-			cancel()
-			if cfg.RequestedTransportMode == TransportAuto {
-				fallbackCfg := cfg
-				fallbackCfg.FallbackReason = err.Error()
-				if strings.TrimSpace(fallbackCfg.RelayURL) != "" {
-					fallbackCfg.TransportMode = TransportRelayQUICV2
-				} else {
-					fallbackCfg.TransportMode = TransportTCPTLS
-				}
-				return newHostSession(bindAddr, hostName, numPlayers, token, tlsSeed, fallbackCfg)
-			}
-			return nil, "", err
-		}
-		ln = tls.NewListener(tailnet.listener, tlsCfg)
-		inviteBase.TransportVersion = 2
-		inviteBase.TailnetCoordinatorURL = tailnet.coordinatorURL
-		inviteBase.TailnetControlURL = tailnet.controlURL
-		inviteBase.TailnetSessionID = tailnet.sessionID
-		inviteBase.TailnetJoinTicket = firstNonEmpty(tailnet.joinTicket, cfg.TailnetJoinTicket)
-		inviteBase.TailnetAuthorityNode = tailnet.authorityNode
-		inviteBase.TailnetServicePort = tailnet.servicePort
-		inviteBase.ExpiresAt = nonZeroTime(tailnet.expiresAt, time.Now().UTC().Add(5*time.Minute)).UTC().Format(time.RFC3339)
-		cfg.TailnetCoordinatorURL = tailnet.coordinatorURL
-		cfg.TailnetControlURL = tailnet.controlURL
-		cfg.TailnetSessionID = tailnet.sessionID
-		cfg.TailnetJoinTicket = inviteBase.TailnetJoinTicket
-		cfg.TailnetHostAdminToken = tailnet.hostAdminToken
-		cfg.TailnetNodeName = tailnet.nodeName
-		cfg.TailnetServicePort = tailnet.servicePort
-	} else if cfg.TransportMode == TransportRelayQUICV2 {
+	if cfg.TransportMode == TransportRelayQUICV2 {
 		relaySessionID := strings.TrimSpace(cfg.RelaySessionID)
 		relayHostAdminToken := strings.TrimSpace(cfg.RelayHostAdminToken)
 		hostPeerID := strings.TrimSpace(cfg.RelayHostPeerID)
@@ -409,7 +362,6 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 		cancel:               cancel,
 		ln:                   ln,
 		relayAcceptor:        relayAcceptor,
-		tailnet:              tailnet,
 		cfg:                  cfg,
 		tlsNotAfter:          tlsNotAfter,
 		tlsSeed:              tlsSeed,
@@ -448,12 +400,7 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 			hs.peerHosts[0] = normalized
 		}
 	}
-	if cfg.TransportMode == TransportTailnetTSNetV1 {
-		if strings.TrimSpace(cfg.TailnetNodeName) != "" {
-			hs.peerHosts[0] = cfg.TailnetNodeName
-		}
-		hs.inviteBase.TailnetAuthorityNode = hs.peerHosts[0]
-	} else if cfg.TransportMode == TransportRelayQUICV2 {
+	if cfg.TransportMode == TransportRelayQUICV2 {
 		if strings.TrimSpace(cfg.RelayHostPeerID) != "" {
 			hs.peerHosts[0] = cfg.RelayHostPeerID
 		} else {
@@ -469,23 +416,8 @@ func newHostSession(bindAddr, hostName string, numPlayers int, token, tlsSeed st
 		if err := ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			logNetf("close listener (newHostSession cleanup): %v", err)
 		}
-		if tailnet != nil {
-			tailnet.listener = nil
-			_ = tailnet.Close()
-		}
 	}
 
-	if cfg.TransportMode == TransportTailnetTSNetV1 && strings.TrimSpace(hs.inviteBase.TailnetJoinTicket) == "" {
-		mintCtx, mintCancel := context.WithTimeout(ctx, defaultTailnetRequestTimeout)
-		ticketResp, ticketErr := mintTailnetJoinTicket(mintCtx, cfg, "", "auto", 0)
-		mintCancel()
-		if ticketErr != nil {
-			cleanupResources()
-			return nil, "", ticketErr
-		}
-		hs.inviteBase.TailnetJoinTicket = ticketResp.JoinTicket
-		hs.inviteBase.ExpiresAt = nonZeroTime(ticketResp.ExpiresAt, time.Now().UTC().Add(5*time.Minute)).UTC().Format(time.RFC3339)
-	}
 	if cfg.TransportMode == TransportRelayQUICV2 {
 		ticketResp, ticketErr := netrelay.MintJoinTicket(cfg.RelayURL, relayClientSecurity(cfg.RelayURL, cfg.RelaySPKIPin), netrelay.MintJoinTicketRequest{
 			SessionID:      cfg.RelaySessionID,
@@ -584,23 +516,15 @@ func (c HostConfig) normalized() HostConfig {
 	switch strings.TrimSpace(c.TransportMode) {
 	case "", TransportAuto:
 		switch {
-		case hasTailnetConfig(c):
-			c.TransportMode = TransportTailnetTSNetV1
 		case strings.TrimSpace(c.RelayURL) != "":
 			c.TransportMode = TransportRelayQUICV2
-			if c.FallbackReason == "" {
-				c.FallbackReason = "coordenador tailnet não configurado; usando relay"
-			}
 		default:
 			c.TransportMode = TransportTCPTLS
-			if c.FallbackReason == "" {
-				c.FallbackReason = "coordenador tailnet não configurado; usando TCP local"
-			}
 		}
 	case "relay_quic":
 		c.TransportMode = TransportRelayQUICV2
 	case TransportTCPTLS, TransportInProc, TransportRelayQUICV2, TransportTailnetTSNetV1:
-		// already normalized
+		// already normalized (TransportTailnetTSNetV1 is rejected by newHostSession)
 	default:
 		c.FallbackReason = "modo de transporte inválido; usando auto"
 		c.TransportMode = TransportAuto
@@ -640,10 +564,6 @@ func (h *HostSession) Close() error {
 		if !errors.Is(err, net.ErrClosed) {
 			logNetf("close listener (host close): %v", err)
 		}
-	}
-	if h.tailnet != nil {
-		h.tailnet.listener = nil
-		_ = h.tailnet.Close()
 	}
 	h.mu.Unlock()
 	return nil
@@ -870,7 +790,6 @@ func (h *HostSession) TransportDiagnostics() TransportDiagnostics {
 	diag := TransportDiagnostics{
 		RequestedTransport: h.cfg.RequestedTransportMode,
 		SelectedTransport:  h.cfg.TransportMode,
-		CoordinatorURL:     h.cfg.TailnetCoordinatorURL,
 		FallbackReason:     h.cfg.FallbackReason,
 	}
 	if diag.RequestedTransport == "" {
@@ -880,17 +799,6 @@ func (h *HostSession) TransportDiagnostics() TransportDiagnostics {
 		diag.SelectedTransport = TransportTCPTLS
 	}
 	switch diag.SelectedTransport {
-	case TransportTailnetTSNetV1:
-		diag.CoordinatorStatus = "connected"
-		diag.TailnetNode = h.cfg.TailnetNodeName
-		diag.TailnetAuthority = firstNonEmpty(h.inviteBase.TailnetAuthorityNode, h.cfg.TailnetNodeName)
-		diag.TailnetServicePort = h.cfg.TailnetServicePort
-		if h.tailnet != nil {
-			diag.CoordinatorStatus = h.tailnet.coordinatorStatus
-			diag.TailnetNode = firstNonEmpty(h.tailnet.nodeName, diag.TailnetNode)
-			diag.TailnetAuthority = firstNonEmpty(h.tailnet.authorityNode, diag.TailnetAuthority)
-			diag.TailnetServicePort = h.tailnet.servicePort
-		}
 	case TransportRelayQUICV2:
 		diag.DirectPathKnown = true
 		diag.RelayFallback = h.cfg.RequestedTransportMode == TransportAuto
@@ -1178,14 +1086,8 @@ func (h *HostSession) FailoverMetadata() FailoverMetadata {
 		RelayHostAdminToken:   h.cfg.RelayHostAdminToken,
 		RelayHostPeerID:       h.cfg.RelayHostPeerID,
 		RelayHostCredential:   h.cfg.RelayHostCredential,
-		RelayURL:              h.cfg.RelayURL,
-		RelaySPKIPin:          h.cfg.RelaySPKIPin,
-		TailnetCoordinatorURL: h.cfg.TailnetCoordinatorURL,
-		TailnetControlURL:     h.cfg.TailnetControlURL,
-		TailnetSessionID:      h.cfg.TailnetSessionID,
-		TailnetHostAdminToken: h.cfg.TailnetHostAdminToken,
-		TailnetNodeName:       h.cfg.TailnetNodeName,
-		TailnetServicePort:    h.cfg.TailnetServicePort,
+		RelayURL:            h.cfg.RelayURL,
+		RelaySPKIPin:        h.cfg.RelaySPKIPin,
 	}
 	for seat, host := range h.peerHosts {
 		meta.PeerHosts[seat] = host
@@ -1363,24 +1265,9 @@ func (h *HostSession) createReplacementInvite(requesterSeat, targetSeat int) (st
 	inv := h.inviteBase
 	inv.ReplaceToken = replaceToken
 	cfg := h.cfg
-	tableHostPeer := h.peerHosts[h.tableHostSeat]
-	ctx := h.ctx
 	h.mu.Unlock()
 
-	if cfg.TransportMode == TransportTailnetTSNetV1 {
-		mintCtx, mintCancel := context.WithTimeout(ctx, defaultTailnetRequestTimeout)
-		ticketResp, err := mintTailnetJoinTicket(mintCtx, cfg, "", "auto", targetSeat)
-		mintCancel()
-		if err != nil {
-			h.mu.Lock()
-			delete(h.replaceInvites, replaceToken)
-			h.mu.Unlock()
-			return "", err
-		}
-		inv.TailnetJoinTicket = ticketResp.JoinTicket
-		inv.TailnetAuthorityNode = firstNonEmpty(tableHostPeer, inv.TailnetAuthorityNode)
-		inv.ExpiresAt = nonZeroTime(ticketResp.ExpiresAt, time.Now().UTC().Add(5*time.Minute)).UTC().Format(time.RFC3339)
-	} else if cfg.TransportMode == TransportRelayQUICV2 {
+	if cfg.TransportMode == TransportRelayQUICV2 {
 		ticketResp, err := netrelay.MintJoinTicket(cfg.RelayURL, relayClientSecurity(cfg.RelayURL, cfg.RelaySPKIPin), netrelay.MintJoinTicketRequest{
 			SessionID:      cfg.RelaySessionID,
 			HostAdminToken: cfg.RelayHostAdminToken,
@@ -1527,9 +1414,6 @@ func (h *HostSession) protocolVersionForSeatLocked(seat int) int {
 }
 
 func (h *HostSession) routeHintLocked() string {
-	if h.cfg.TransportMode == TransportTailnetTSNetV1 {
-		return firstNonEmpty(h.inviteBase.TailnetAuthorityNode, h.peerHosts[h.tableHostSeat], h.cfg.TailnetNodeName)
-	}
 	return h.inviteBase.RelayAuthorityPeer
 }
 
@@ -1777,9 +1661,7 @@ func (h *HostSession) handleConn(conn net.Conn) {
 		delete(h.seatPQKey, slot)
 		delete(h.seatActionSeq, slot)
 	}
-	if h.cfg.TransportMode == TransportTailnetTSNetV1 {
-		h.peerHosts[slot] = firstNonEmpty(joinMsg.TailnetNodeName, h.seatAddressFromConnLocked(conn, joinMsg.AdvertiseHost))
-	} else if h.cfg.TransportMode == TransportRelayQUICV2 {
+	if h.cfg.TransportMode == TransportRelayQUICV2 {
 		h.peerHosts[slot] = fmt.Sprintf("seat-%d", slot)
 	} else {
 		h.peerHosts[slot] = h.seatAddressFromConnLocked(conn, joinMsg.AdvertiseHost)
@@ -1856,14 +1738,8 @@ func (h *HostSession) handleConn(conn net.Conn) {
 			HandoffPort:           h.handoffPort,
 			Epoch:                 h.epoch,
 			AuthorityFingerprint:  h.inviteBase.Fingerprint,
-			RouteHint:             h.routeHintLocked(),
-			RelayHostAdminToken:   h.cfg.RelayHostAdminToken,
-			TailnetCoordinatorURL: h.inviteBase.TailnetCoordinatorURL,
-			TailnetControlURL:     h.inviteBase.TailnetControlURL,
-			TailnetSessionID:      h.inviteBase.TailnetSessionID,
-			TailnetAuthorityNode:  h.routeHintLocked(),
-			TailnetServicePort:    h.inviteBase.TailnetServicePort,
-			TailnetHostAdminToken: h.cfg.TailnetHostAdminToken,
+			RouteHint:            h.routeHintLocked(),
+			RelayHostAdminToken:  h.cfg.RelayHostAdminToken,
 		}); err != nil {
 			h.dropClientLocked(slot, "falha ao sincronizar estado")
 			h.mu.Unlock()
@@ -2094,12 +1970,6 @@ func (h *HostSession) SendGameStateToSeat(seat int, state Message) {
 		state.AuthorityFingerprint = h.inviteBase.Fingerprint
 		state.RouteHint = h.routeHintLocked()
 		state.RelayHostAdminToken = h.cfg.RelayHostAdminToken
-		state.TailnetCoordinatorURL = h.inviteBase.TailnetCoordinatorURL
-		state.TailnetControlURL = h.inviteBase.TailnetControlURL
-		state.TailnetSessionID = h.inviteBase.TailnetSessionID
-		state.TailnetAuthorityNode = h.routeHintLocked()
-		state.TailnetServicePort = h.inviteBase.TailnetServicePort
-		state.TailnetHostAdminToken = h.cfg.TailnetHostAdminToken
 		state.PeerHosts = make(map[int]string, len(h.peerHosts))
 		for k, v := range h.peerHosts {
 			state.PeerHosts[k] = v
