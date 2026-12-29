@@ -50,6 +50,8 @@ assert.ok(en.includes("technical access logs"));
 assert.ok(en.includes("15 days"));
 assert.ok(en.includes("only in memory"));
 assert.ok(en.includes("machine restarts"));
+assert.ok(pt.includes("contadores agregados anônimos"));
+assert.ok(en.includes("anonymous") && en.includes("aggregate counters"));
 
 // The privacy policy enumerates the site's connections; webfonts must be
 // self-hosted so no font CDN sees visitor IP/UA/referer.

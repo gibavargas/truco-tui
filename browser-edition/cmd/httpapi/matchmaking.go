@@ -615,6 +615,8 @@ func (srv *apiServer) createPublicTable(members []*queueEntry) ([]int, error) {
 	}
 	srv.spectators.ensureCode(members[0].sessionID)
 	srv.tables.registerTable(members[0].sessionID, bySeat)
+	sessions[0].beginTrackedMatch("public_queue", key.variant)
+	srv.stats.recordMatchStarted("public_queue", key.variant, key.numPlayers, sessions[0].getOriginBucket())
 	for _, bs := range sessions {
 		bs.notify()
 	}

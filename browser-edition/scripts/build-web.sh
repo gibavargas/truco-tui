@@ -37,7 +37,9 @@ echo "Bundling TypeScript browser client..."
 TRUCO_BROWSER_OUTDIR="$DIST_DIR" npm run build --prefix "$ROOT_DIR/browser-edition"
 
 echo "Compiling Go HTTP API server..."
-go build -o "$API_BIN" ./browser-edition/cmd/httpapi
+BUILD_COMMIT="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo "dev")"
+BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+go build -trimpath -ldflags "-X main.buildCommit=${BUILD_COMMIT} -X main.buildTime=${BUILD_TIME}" -o "$API_BIN" ./browser-edition/cmd/httpapi
 
 "$ROOT_DIR/scripts/validate-browser-dist.sh"
 
