@@ -4781,6 +4781,7 @@ function renderMetric(label: string, value: string): string {
 const HIDDEN_EVENT_KINDS = new Set([
   "match_updated",
   "lobby_updated",
+  "rematch_updated",
   "tick",
   "session_ready",
   "session_closed",

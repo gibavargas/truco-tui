@@ -27,4 +27,22 @@ assert.ok(signalBadgeLabel("zap", false, "pt-BR").includes("Zap"));
 assert.ok(signalBadgeLabel("zap", true, "pt-BR").includes("flagrado"));
 assert.ok(signalBadgeLabel("caught", true, "en-US").includes("spotted"));
 
+// Verify event_* i18n keys for partner_signal and rematch_updated never fall
+// back to raw key names in either locale.
+const i18nOutfile = path.join(mkdtempSync(path.join(tmpdir(), "i18n-signals-")), "i18n.mjs");
+await esbuild.build({
+  entryPoints: [path.join(__dirname, "..", "web", "i18n.ts")],
+  bundle: true,
+  format: "esm",
+  outfile: i18nOutfile,
+});
+const { translate } = await import(pathToFileURL(i18nOutfile).href);
+for (const locale of ["pt-BR", "en-US"]) {
+  for (const key of ["event_partner_signal", "event_rematch_updated"]) {
+    const val = translate(locale, key);
+    assert.notEqual(val, key, `${locale} missing translation for ${key}`);
+    assert.ok(val.trim().length > 0, `${locale} empty translation for ${key}`);
+  }
+}
+
 console.log("test-signals: ok");

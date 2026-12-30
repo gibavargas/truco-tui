@@ -193,8 +193,6 @@ window.addEventListener("resize", () => {
   resizeTimer = window.setTimeout(() => syncMeasuredBlocks(), 90);
 });
 
-void bootstrap();
-
 async function bootstrap(): Promise<void> {
   render();
   try {
@@ -758,6 +756,7 @@ function renderMetric(label: string, value: string): string {
 const HIDDEN_EVENT_KINDS = new Set([
   "match_updated",
   "lobby_updated",
+  "rematch_updated",
   "tick",
   "session_ready",
   "session_closed",
@@ -1228,3 +1227,8 @@ function escapeHtml(value: string): string {
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
 }
+
+// Start bootstrap only after the entire module has been evaluated so every
+// top-level const/let (including HIDDEN_EVENT_KINDS) is initialized before
+// bootstrap() triggers its synchronous initial render().
+void bootstrap();
