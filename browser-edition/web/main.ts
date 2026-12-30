@@ -1144,8 +1144,6 @@ document.addEventListener("visibilitychange", () => {
   })();
 });
 
-void bootstrap();
-
 let bootstrapping = false;
 
 async function bootstrap(): Promise<void> {
@@ -6405,3 +6403,8 @@ function installAgentWindowBridge(): void {
     },
   };
 }
+
+// Start bootstrap only after the entire module has been evaluated so every
+// top-level const/let (including bootstrapping and ICON_* SVG constants) is
+// initialized before bootstrap() triggers its synchronous initial render().
+void bootstrap();

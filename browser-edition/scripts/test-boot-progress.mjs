@@ -93,4 +93,111 @@ const bp = await import(pathToFileURL(outfile).href);
   assert.equal(bp.bootStageStatus(progress, "connect"), "skipped");
 }
 
+// Regression test: the minified production bundle of web/main.ts must not
+// render literal "undefined" icons during the synchronous boot screen while
+// createSession is still in flight (caused by calling bootstrap() before all
+// top-level const/let bindings are evaluated).
+{
+  const mainOutfile = path.join(mkdtempSync(path.join(tmpdir(), "main-boot-")), "app.mjs");
+  await esbuild.build({
+    entryPoints: [path.join(__dirname, "..", "web", "main.ts")],
+    bundle: true,
+    format: "esm",
+    target: ["es2022"],
+    minify: true,
+    outfile: mainOutfile,
+  });
+
+  class FakeElement {
+    constructor(id = "") {
+      this.id = id;
+      this.innerHTML = "";
+      this.textContent = "";
+      this.dataset = {};
+      this.style = {};
+      this.classList = { add() {}, remove() {}, toggle() {}, contains() { return false; } };
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    setAttribute() {}
+    removeAttribute() {}
+    appendChild() {}
+    remove() {}
+    contains() { return false; }
+    querySelector(sel) {
+      if (sel === "#view-layer") return viewLayer;
+      if (sel === "#fx-layer") return fxLayer;
+      if (sel === "#sr-live-polite") return srPolite;
+      if (sel === "#sr-live-assertive") return srAssertive;
+      return null;
+    }
+    querySelectorAll() { return []; }
+  }
+
+  const viewLayer = new FakeElement("view-layer");
+  const fxLayer = new FakeElement("fx-layer");
+  const srPolite = new FakeElement("sr-live-polite");
+  const srAssertive = new FakeElement("sr-live-assertive");
+  const appEl = new FakeElement("app");
+  const makeStorage = () => {
+    const map = new Map();
+    return {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k),
+    };
+  };
+
+  globalThis.HTMLElement = FakeElement;
+  globalThis.HTMLInputElement = class extends FakeElement {};
+  globalThis.HTMLTextAreaElement = class extends FakeElement {};
+  globalThis.HTMLSelectElement = class extends FakeElement {};
+  globalThis.window = {
+    location: {
+      href: "https://truco.jvguidi.com.br/",
+      origin: "https://truco.jvguidi.com.br",
+      pathname: "/",
+      search: "",
+      hash: "",
+      protocol: "https:",
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    requestAnimationFrame() { return 1; },
+    matchMedia: () => ({ matches: false }),
+    history: { replaceState() {} },
+    scrollTo() {},
+  };
+  globalThis.document = {
+    documentElement: { lang: "", dataset: {} },
+    body: new FakeElement("body"),
+    activeElement: null,
+    visibilityState: "visible",
+    querySelector: (sel) => (sel === "#app" ? appEl : null),
+    getElementById: () => null,
+    getElementsByTagName: () => [],
+    createElement: () => new FakeElement(),
+    addEventListener() {},
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    value: { userAgent: "node-test", language: "pt-BR" },
+    configurable: true,
+  });
+  globalThis.localStorage = makeStorage();
+  globalThis.sessionStorage = makeStorage();
+  globalThis.performance = { now: () => 0, getEntriesByType: () => [] };
+  globalThis.fetch = () => new Promise(() => {});
+
+  await import(pathToFileURL(mainOutfile).href);
+
+  const html = viewLayer.innerHTML;
+  assert.ok(html.includes("boot-card"), "expected initial boot card to render synchronously");
+  assert.ok(!html.includes("undefined"), `unexpected "undefined" in initial boot render: ${html}`);
+  assert.ok(html.includes("<svg "), "expected SVG icons to be rendered in header and footer");
+}
+
 console.log("boot-progress tests passed");
