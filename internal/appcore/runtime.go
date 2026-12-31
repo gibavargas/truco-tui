@@ -402,7 +402,7 @@ func (r *Runtime) detachSessionLocked() (*netp2p.HostSession, *netp2p.ClientSess
 	r.client = nil
 	r.game = nil
 	r.variant = truco.VariantPaulista
-	r.cpuProfile = truco.CPUProfileEquilibrado
+	r.cpuProfile = truco.CPUProfileAleatorio
 	r.match = nil
 	r.lobby = nil
 	r.network = nil

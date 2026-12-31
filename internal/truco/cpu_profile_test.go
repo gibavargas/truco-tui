@@ -10,8 +10,10 @@ func TestParseCPUProfile(t *testing.T) {
 		want CPUProfile
 		ok   bool
 	}{
-		{"", CPUProfileEquilibrado, true},
-		{"  ", CPUProfileEquilibrado, true},
+		{"", CPUProfileAleatorio, true},
+		{"  ", CPUProfileAleatorio, true},
+		{"aleatorio", CPUProfileAleatorio, true},
+		{"RANDOM", CPUProfileAleatorio, true},
 		{"prudente", CPUProfilePrudente, true},
 		{"EQUILIBRADO", CPUProfileEquilibrado, true},
 		{"Malandro", CPUProfileMalandro, true},
@@ -53,6 +55,50 @@ func TestCPUProfileMindCalibration(t *testing.T) {
 	}
 	if g.Snapshot(0).CPUProfile != CPUProfileMalandro {
 		t.Fatalf("snapshot CPUProfile = %q, want malandro", g.Snapshot(0).CPUProfile)
+	}
+}
+
+func TestCPUProfileRandomizedPerSeat(t *testing.T) {
+	seen := map[CPUProfile]int{}
+	sawMixedMatch := false
+	for trial := 0; trial < 40; trial++ {
+		g, err := NewGame([]string{"H", "C1", "C2", "C3"}, []bool{false, true, true, true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g.CPUProfile() != CPUProfileAleatorio {
+			t.Fatalf("default CPUProfile = %q, want aleatorio", g.CPUProfile())
+		}
+		p1 := g.CPUProfileFor(1)
+		p2 := g.CPUProfileFor(2)
+		p3 := g.CPUProfileFor(3)
+		for _, p := range []CPUProfile{p1, p2, p3} {
+			if p == CPUProfileAleatorio || !p.Valid() {
+				t.Fatalf("expected concrete CPU profile per seat, got %q", p)
+			}
+			seen[p]++
+		}
+		// Seat profile must stay stable within the match.
+		if g.CPUProfileFor(1) != p1 || g.CPUProfileFor(2) != p2 || g.CPUProfileFor(3) != p3 {
+			t.Fatalf("seat CPU profile changed mid-match")
+		}
+		if p1 != p2 || p2 != p3 {
+			sawMixedMatch = true
+		}
+		// Decision context must inherit the seat's concrete profile for noiseScale.
+		snap := g.Snapshot(1)
+		dc := g.decisionContextFor(1, snap, snap.Players[1].Hand, trickContext{}, 0, 0, 0)
+		if dc.cpuProfile != p1 {
+			t.Fatalf("decisionContext cpuProfile = %q, want seat profile %q", dc.cpuProfile, p1)
+		}
+	}
+	if !sawMixedMatch {
+		t.Fatalf("expected at least one 4p match with distinct CPU profiles across seats")
+	}
+	for _, p := range concreteCPUProfiles {
+		if seen[p] == 0 {
+			t.Fatalf("profile %q was never drawn across 120 randomized CPU seats: %+v", p, seen)
+		}
 	}
 }
 

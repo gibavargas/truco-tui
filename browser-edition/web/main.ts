@@ -182,8 +182,6 @@ interface AppState {
   inviteRoleNotice: InviteRoleConflict;
   /** User's preferred variant for solo play and tables they host (persisted). */
   variant: GameVariant;
-  /** User's preferred CPU personality/difficulty preset (persisted). */
-  cpuProfile: CPUProfile;
   /** Table sounds on/off (persisted; on by default, silent until a gesture). */
   soundOn: boolean;
   /** 2x2 partner signal popover open state. */
@@ -245,7 +243,6 @@ const SESSION_KEY = "truco-browser-session-id";
 const LOCALE_KEY = "truco-browser-locale";
 const PLAYER_KEY = "truco-browser-player-name";
 const VARIANT_KEY = "truco-browser-variant";
-const CPU_PROFILE_KEY = "truco-browser-cpu-profile";
 const SOUND_KEY = "truco-browser-sound";
 const EVENT_LIMIT = 50;
 
@@ -253,12 +250,14 @@ function normalizeCPUProfile(raw: string | null | undefined): CPUProfile {
   switch ((raw || "").trim().toLowerCase()) {
     case "prudente":
       return "prudente";
+    case "equilibrado":
+      return "equilibrado";
     case "malandro":
       return "malandro";
     case "mestre":
       return "mestre";
     default:
-      return "equilibrado";
+      return "aleatorio";
   }
 }
 
@@ -510,7 +509,6 @@ const state: AppState = {
   inviteRole: initialInviteMetaFromUrl.numPlayers === 2 ? "opponent" : "partner",
   inviteRoleNotice: "",
   variant: initialAgentParams.variant || normalizeVariant(localStorage.getItem(VARIANT_KEY)),
-  cpuProfile: normalizeCPUProfile(localStorage.getItem(CPU_PROFILE_KEY)),
   soundOn: parseSoundPref(localStorage.getItem(SOUND_KEY)),
   signalPopoverOpen: false,
   activeSignalBadge: null,
@@ -667,15 +665,6 @@ root.addEventListener("click", (event) => {
   if (privacyLangBtn) {
     state.privacyLang = privacyLangBtn.dataset.privacyLang === "en-US" ? "en-US" : "pt-BR";
     window.history.replaceState({}, "", state.privacyLang === "en-US" ? "#privacy" : "#privacidade");
-    render();
-    return;
-  }
-
-  const cpuProfileBtn = target.closest<HTMLElement>("[data-cpu-profile]");
-  if (cpuProfileBtn?.dataset.cpuProfile) {
-    const next = normalizeCPUProfile(cpuProfileBtn.dataset.cpuProfile);
-    state.cpuProfile = next;
-    localStorage.setItem(CPU_PROFILE_KEY, next);
     render();
     return;
   }
@@ -1585,9 +1574,6 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
   }
   if ((action === "startGame" || action === "startOnlineHost" || action === "joinPublicQueue") && !payload.variant) {
     payload.variant = state.variant;
-  }
-  if ((action === "startGame" || action === "startOnlineMatch") && !payload.cpuProfile) {
-    payload.cpuProfile = state.cpuProfile;
   }
   const requestedInviteRole: InviteRoleChoice | "" =
     action === "joinOnline" && (payload.role === "partner" || payload.role === "opponent")
@@ -3403,23 +3389,7 @@ function renderSetup(): string {
             <form class="panel-bottom setup-main-form" data-api-action="startGame" data-form-id="startGame">
               <input type="hidden" name="name" value="${escapeHtml(formName)}" data-sync-player-name="true">
               <input type="hidden" name="variant" value="${state.variant}">
-              <input type="hidden" name="cpuProfile" value="${state.cpuProfile}">
               ${renderPlayerCountToggle("offline", state.offlinePlayers, t("setup_solo_format_label"))}
-              <div class="cpu-profile-selector" role="radiogroup" aria-label="${escapeHtml(state.locale === "en-US" ? "CPU style" : "Estilo da CPU")}">
-                <span class="cpu-profile-label">${escapeHtml(state.locale === "en-US" ? "CPU style" : "Estilo da CPU")}</span>
-                <div class="cpu-profile-pills">
-                  ${(["prudente", "equilibrado", "malandro", "mestre"] as CPUProfile[]).map((prof) => {
-                    const labels: Record<CPUProfile, [string, string]> = {
-                      prudente: ["Prudente", "Cautious"],
-                      equilibrado: ["Equilibrado", "Balanced"],
-                      malandro: ["Malandro", "Bluffer"],
-                      mestre: ["Mestre", "Master"],
-                    };
-                    const active = state.cpuProfile === prof;
-                    return `<button type="button" role="radio" aria-checked="${active ? "true" : "false"}" class="cpu-pill${active ? " is-active" : ""}" data-cpu-profile="${prof}">${escapeHtml(state.locale === "en-US" ? labels[prof][1] : labels[prof][0])}</button>`;
-                  }).join("")}
-                </div>
-              </div>
               <button class="play-button primary-button" type="submit"${busyAttr("startGame")}>
                 <span>${buttonLabel("startGame", t("setup_solo_cta"))}</span>
                 ${ICON_ARROW_RIGHT}
@@ -3816,7 +3786,6 @@ function renderLobby(): string {
           </div>
           <div class="lobby-start-actions">
             <form data-api-action="startOnlineMatch" data-form-id="startOnlineMatch">
-              <input type="hidden" name="cpuProfile" value="${state.cpuProfile}">
               <button class="play-button primary-button lobby-start-cta" type="submit"${busyAttr("startOnlineMatch")}>
                 <span>${buttonLabel("startOnlineMatch", t("lobby_start"))}</span>
                 ${ICON_ARROW_RIGHT}
@@ -3825,7 +3794,6 @@ function renderLobby(): string {
             ${!tableFull ? `
             <form data-api-action="startOnlineMatch" data-form-id="startOnlineMatchCPU">
               <input type="hidden" name="fillWithCPU" value="true">
-              <input type="hidden" name="cpuProfile" value="${state.cpuProfile}">
               <button class="ghost-button lobby-fill-cpu-btn" type="submit"${busyAttr("startOnlineMatchCPU")}>
                 ${buttonLabel("startOnlineMatchCPU", state.locale === "en-US" ? "Fill with CPU & start" : "Completar com CPU e iniciar")}
               </button>
@@ -5210,7 +5178,6 @@ function computeViewSignature(): string {
     state.tutorialLang,
     state.privacyOpen ? 1 : 0,
     state.privacyLang,
-    state.cpuProfile,
     state.signalPopoverOpen ? 1 : 0,
     state.activeSignalBadge && state.activeSignalBadge.until > now ? `${state.activeSignalBadge.seat}:${state.activeSignalBadge.text}` : "",
     state.spectatorMode ? 1 : 0,

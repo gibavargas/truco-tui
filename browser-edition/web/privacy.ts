@@ -55,7 +55,7 @@ function privacyPt(): string {
   ${section("navegador", "3 · O que fica no seu navegador", `
     <p>O site <strong>não usa cookies</strong> nem ferramentas de analytics. Ele guarda
     apenas preferências no armazenamento local do seu navegador (localStorage):
-    idioma, variante preferida (Paulista/Mineiro), estilo da CPU, som ligado/desligado e seu apelido.
+    idioma, variante preferida (Paulista/Mineiro), som ligado/desligado e seu apelido.
     Durante uma partida ativa, um token opaco temporário de retomada
     (expira em até 30 minutos e é apagado ao sair) também fica no localStorage para reconectar
     a aba após queda de rede. O código da sessão atual fica no sessionStorage e some
@@ -167,7 +167,7 @@ function privacyEn(): string {
   ${section("browser", "3 · What stays in your browser", `
     <p>The site uses <strong>no cookies</strong> and no analytics tools. It only stores
     preferences in your browser's local storage (localStorage): language, preferred
-    variant (Paulista/Mineiro), CPU style, sound on/off and your nickname.
+    variant (Paulista/Mineiro), sound on/off and your nickname.
     During an active match, a temporary opaque resume token (expires within 30 minutes and is
     cleared on leave) is also stored in localStorage so your tab can reconnect after a network drop.
     The current session code lives in sessionStorage and disappears when the tab

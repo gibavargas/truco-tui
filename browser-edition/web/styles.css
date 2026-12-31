@@ -7833,39 +7833,7 @@ html[data-net-tier="very-slow"] .card-button:hover:not(:disabled) {
   background: var(--ally);
 }
 
-/* === Expansion pack: CPU profile, mixed lobby, spectator, signals, rematch & share === */
-.cpu-profile-selector {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  margin-bottom: 0.75rem;
-}
-.cpu-profile-label {
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: #455950;
-}
-.cpu-profile-pills {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.35rem;
-}
-.cpu-pill {
-  border: 1px solid #d5cdbe;
-  background: #fcfaf5;
-  color: #243b32;
-  border-radius: 9px;
-  padding: 0.42rem 0.25rem;
-  font-size: 0.78rem;
-  font-weight: 600;
-  cursor: pointer;
-  min-height: 36px;
-}
-.cpu-pill.is-active {
-  background: #1a5440;
-  border-color: #1a5440;
-  color: #fcfaf5;
-}
+/* === Expansion pack: mixed lobby, spectator, signals, rematch & share === */
 .lobby-start-actions {
   display: flex;
   flex-wrap: wrap;
@@ -7989,9 +7957,4 @@ html[data-net-tier="very-slow"] .card-button:hover:not(:disabled) {
 .overlay-share-btn {
   border-color: #c69a43;
   color: #5b3f0c;
-}
-@media (max-width: 520px) {
-  .cpu-profile-pills {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }

@@ -28,7 +28,8 @@ const (
 
 // cpuMind é o temperamento de um assento CPU na partida.
 type cpuMind struct {
-	aggression      float64 // 0..1 — disposição a pedir/aumentar com mão média
+	profile         CPUProfile // perfil concreto sorteado/definido para este assento
+	aggression      float64    // 0..1 — disposição a pedir/aumentar com mão média
 	bluff           float64 // 0..1 — disposição a blefar quando a conta fecha
 	nerve           float64 // 0..1 — quanto paga aposta alta sem manilha
 	trust           float64 // 0..1 — peso da fala alheia antes de ter histórico
@@ -81,9 +82,14 @@ func (g *Game) mindLocked(playerID int) *cpuMind {
 	}
 	m, ok := g.minds[playerID]
 	if !ok {
-		switch g.cpuProfile.Normalize() {
+		prof := g.cpuProfile.Normalize()
+		if prof == CPUProfileAleatorio {
+			prof = randomCPUProfile()
+		}
+		switch prof {
 		case CPUProfilePrudente:
 			m = &cpuMind{
+				profile:    CPUProfilePrudente,
 				aggression: 0.18 + 0.10*cpuFloat64(),
 				bluff:      0.04 + 0.06*cpuFloat64(),
 				nerve:      0.20 + 0.12*cpuFloat64(),
@@ -91,6 +97,7 @@ func (g *Game) mindLocked(playerID int) *cpuMind {
 			}
 		case CPUProfileMalandro:
 			m = &cpuMind{
+				profile:    CPUProfileMalandro,
 				aggression: 0.68 + 0.17*cpuFloat64(),
 				bluff:      0.55 + 0.20*cpuFloat64(),
 				nerve:      0.65 + 0.20*cpuFloat64(),
@@ -98,6 +105,7 @@ func (g *Game) mindLocked(playerID int) *cpuMind {
 			}
 		case CPUProfileMestre:
 			m = &cpuMind{
+				profile:    CPUProfileMestre,
 				aggression: 0.48 + 0.12*cpuFloat64(),
 				bluff:      0.24 + 0.14*cpuFloat64(),
 				nerve:      0.55 + 0.15*cpuFloat64(),
@@ -105,6 +113,7 @@ func (g *Game) mindLocked(playerID int) *cpuMind {
 			}
 		default: // CPUProfileEquilibrado — preserves exact historical defaults
 			m = &cpuMind{
+				profile:    CPUProfileEquilibrado,
 				aggression: 0.25 + 0.55*cpuFloat64(),
 				bluff:      0.15 + 0.60*cpuFloat64(),
 				nerve:      0.25 + 0.60*cpuFloat64(),

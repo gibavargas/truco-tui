@@ -43,7 +43,7 @@ não há contas nem compras no jogo.
 ### 3. O que fica no seu navegador
 
 O site **não usa cookies** nem analytics. Guarda apenas preferências no
-localStorage (idioma, variante preferida, estilo da CPU, som ligado/desligado e apelido), um token opaco temporário de retomada de sessão
+localStorage (idioma, variante preferida, som ligado/desligado e apelido), um token opaco temporário de retomada de sessão
 durante partidas ativas (TTL de 30 min, apagado ao sair) e o código da sessão
 atual no sessionStorage, que some quando a aba fecha. O site também pode usar um
 Service Worker exclusivamente para cache técnico offline de arquivos estáticos
@@ -137,7 +137,7 @@ are no accounts and no purchases.
 ### 3. What stays in your browser
 
 The site uses **no cookies** and no analytics. It only stores preferences in
-localStorage (language, preferred variant, CPU style, sound on/off and nickname), a temporary opaque resume token during active matches (30-min
+localStorage (language, preferred variant, sound on/off and nickname), a temporary opaque resume token during active matches (30-min
 TTL, cleared on leave) and the current session code in sessionStorage, which
 disappears when the tab closes. The site may also register a Service Worker
 strictly for technical offline caching of static game assets

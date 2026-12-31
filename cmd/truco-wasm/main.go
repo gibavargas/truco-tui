@@ -95,7 +95,7 @@ var chatLimiter = chatguard.NewDefaultLimiter()
 // appcore.Runtime.variant: the running match decides what the bundle
 // reports, and this is the fallback before/after one exists.
 var variant = truco.VariantPaulista
-var cpuProfile = truco.CPUProfileEquilibrado
+var cpuProfile = truco.CPUProfileAleatorio
 var seriesWins [2]int
 var seriesMatches int
 var seriesRecorded bool
@@ -122,7 +122,7 @@ func initGame(js.Value, []js.Value) any {
 	game = nil
 	locale = "pt-BR"
 	variant = truco.VariantPaulista
-	cpuProfile = truco.CPUProfileEquilibrado
+	cpuProfile = truco.CPUProfileAleatorio
 	seriesWins = [2]int{}
 	seriesMatches = 0
 	seriesRecorded = false
@@ -179,7 +179,7 @@ func dispatch(_ js.Value, args []js.Value) any {
 	case "closeSession", "reset":
 		game = nil
 		variant = truco.VariantPaulista
-		cpuProfile = truco.CPUProfileEquilibrado
+		cpuProfile = truco.CPUProfileAleatorio
 		seriesWins = [2]int{}
 		seriesMatches = 0
 		seriesRecorded = false
@@ -257,7 +257,7 @@ func startGame(payload map[string]any) error {
 func parseCPUProfile(payload map[string]any) (truco.CPUProfile, error) {
 	raw, present := payload["cpuProfile"]
 	if !present || raw == nil {
-		return truco.CPUProfileEquilibrado, nil
+		return truco.CPUProfileAleatorio, nil
 	}
 	text, isString := raw.(string)
 	if !isString {

@@ -77,8 +77,13 @@ func TestRedTeamInvariantsAndExploits(t *testing.T) {
 // vantagem estrutural (ordem da mesa, distribution, dealer).
 func TestRedTeamCPUVsCPUSeatBias(t *testing.T) {
 	matches := redteamMatches(t)
+	customMatches := os.Getenv("TRUCO_REDTEAM_MATCHES") != ""
 	for _, cfg := range redteamConfigs() {
-		rep := rtRunScenario(t, cfg.variant, cfg.numPlayers, matches, rtPolicies()[1], map[int]bool{}, int64(77))
+		n := matches
+		if cfg.variant == VariantMineiro && cfg.numPlayers == 4 && !customMatches && n < 300 {
+			n = 300
+		}
+		rep := rtRunScenario(t, cfg.variant, cfg.numPlayers, n, rtPolicies()[1], map[int]bool{}, int64(77))
 		rate := float64(rep.exploitWins) / float64(rep.matches)
 		anoms := rtTotalAnomalies(rep)
 		rtLogReport(t, rep)

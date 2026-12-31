@@ -176,7 +176,7 @@ tricks per hand, and a 12-point match target:
 | Special hand | Mão de 11 at 11 points: play it worth 3, or run and the opponents score 1 | Mão de 10 at 10 points: play it worth 4, or run and the opponents score 2 |
 | Mão de Ferro | 11x11, blind cards, worth 1 | 10x10, blind cards, worth 2 |
 | Calling truco in the special hand | At 11 points it is an automatic match defeat | Rejected with an error; no automatic defeat |
-| CPU opponent | Pure-Go heuristic (`internal/truco/cpu.go`) with selectable CPU profiles | Pure-Go heuristic (`internal/truco/cpu.go`) with selectable CPU profiles |
+| CPU opponent | Pure-Go heuristic (`internal/truco/cpu.go`) with randomized per-seat CPU profiles | Pure-Go heuristic (`internal/truco/cpu.go`) with randomized per-seat CPU profiles |
 
 Rule decisions worth knowing:
 

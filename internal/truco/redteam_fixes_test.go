@@ -257,11 +257,14 @@ func TestJunkHandDoesNotPayToSeeIn2v2(t *testing.T) {
 		strong, medium := countStrongCards(cards, VariantPaulista, R3)
 		q := evaluateHand(cards, VariantPaulista, R3)
 		accepts := 0
-		const tries = 600
+		const tries = 2000
 		prev := cpuRand
 		cpuRand = rand.New(rand.NewSource(42))
 		defer func() { cpuRand = prev }()
 		for i := 0; i < tries; i++ {
+			g.mu.Lock()
+			g.minds = nil
+			g.mu.Unlock()
 			ctx := buildTrickContext(snap, g, seat, team)
 			dc := g.decisionContextFor(seat, snap, cards, ctx, strong, medium, q)
 			if respondToRaise(dc).Kind == "accept" {

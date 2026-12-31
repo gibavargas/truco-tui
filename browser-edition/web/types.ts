@@ -3,8 +3,8 @@ export type LocaleCode = "pt-BR" | "en-US";
 /** Rule variant: "paulista" (vira/manilha dinâmica) or "mineiro" (manilhas fixas). */
 export type GameVariant = "paulista" | "mineiro";
 
-/** CPU personality/skill preset. */
-export type CPUProfile = "prudente" | "equilibrado" | "malandro" | "mestre";
+/** CPU personality/skill preset ("aleatorio" draws a concrete profile per CPU seat). */
+export type CPUProfile = "aleatorio" | "prudente" | "equilibrado" | "malandro" | "mestre";
 
 /** 2x2 visual partner signal id. */
 export type PartnerSignalId = "zap" | "copas" | "espadilha" | "picafumo" | "liso";

@@ -612,18 +612,23 @@ func (g *Game) decisionContextFor(playerID int, snap Snapshot, cards []Card, ctx
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	team := g.players[g.playerIndexByIDLocked(playerID)].Team
+	mind := *g.mindLocked(playerID)
+	seatProfile := mind.profile
+	if seatProfile == "" {
+		seatProfile = g.cpuProfile.Normalize()
+	}
 	dc := decisionContext{
 		g:          g,
 		snap:       snap,
 		team:       team,
 		variant:    snap.Variant.Normalize(),
-		cpuProfile: g.cpuProfile.Normalize(),
+		cpuProfile: seatProfile,
 		cards:      cards,
 		strong:     strong,
 		medium:     medium,
 		q:          q,
 		ctx:        ctx,
-		mind:       *g.mindLocked(playerID),
+		mind:       mind,
 		opp:        *g.readLocked(1 - team),
 		oppTalk:    g.talkScoreLocked(1 - team),
 		oppWeak:    weaknessRead(snap, 1-team, snap.Variant.Normalize()),

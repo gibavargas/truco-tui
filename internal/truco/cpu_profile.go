@@ -6,20 +6,35 @@ import (
 )
 
 // CPUProfile defines the personality/skill preset for CPU seats.
-// Empty string normalizes to CPUProfileEquilibrado (preserving existing behavior).
+// Empty string normalizes to CPUProfileAleatorio, where each CPU seat
+// independently draws one of the concrete profiles at match start.
 type CPUProfile string
 
 const (
-	CPUProfilePrudente     CPUProfile = "prudente"
-	CPUProfileEquilibrado  CPUProfile = "equilibrado"
-	CPUProfileMalandro     CPUProfile = "malandro"
-	CPUProfileMestre       CPUProfile = "mestre"
+	CPUProfileAleatorio   CPUProfile = "aleatorio"
+	CPUProfilePrudente    CPUProfile = "prudente"
+	CPUProfileEquilibrado CPUProfile = "equilibrado"
+	CPUProfileMalandro    CPUProfile = "malandro"
+	CPUProfileMestre      CPUProfile = "mestre"
 )
 
-// Normalize maps empty string to CPUProfileEquilibrado and lower-cases/trims known values.
+var concreteCPUProfiles = []CPUProfile{
+	CPUProfilePrudente,
+	CPUProfileEquilibrado,
+	CPUProfileMalandro,
+	CPUProfileMestre,
+}
+
+func randomCPUProfile() CPUProfile {
+	return concreteCPUProfiles[cpuIntn(len(concreteCPUProfiles))]
+}
+
+// Normalize maps empty string to CPUProfileAleatorio and lower-cases/trims known values.
 func (p CPUProfile) Normalize() CPUProfile {
 	switch CPUProfile(strings.ToLower(strings.TrimSpace(string(p)))) {
-	case "", CPUProfileEquilibrado:
+	case "", CPUProfileAleatorio, "random":
+		return CPUProfileAleatorio
+	case CPUProfileEquilibrado:
 		return CPUProfileEquilibrado
 	case CPUProfilePrudente:
 		return CPUProfilePrudente
@@ -36,17 +51,17 @@ func (p CPUProfile) Normalize() CPUProfile {
 func ParseCPUProfile(raw string) (CPUProfile, error) {
 	p := CPUProfile(raw).Normalize()
 	switch p {
-	case CPUProfilePrudente, CPUProfileEquilibrado, CPUProfileMalandro, CPUProfileMestre:
+	case CPUProfileAleatorio, CPUProfilePrudente, CPUProfileEquilibrado, CPUProfileMalandro, CPUProfileMestre:
 		return p, nil
 	default:
-		return "", fmt.Errorf("invalid_cpu_profile: %q (expected prudente, equilibrado, malandro, or mestre)", raw)
+		return "", fmt.Errorf("invalid_cpu_profile: %q (expected aleatorio, prudente, equilibrado, malandro, or mestre)", raw)
 	}
 }
 
 // Valid reports whether p is a known CPU profile after normalization.
 func (p CPUProfile) Valid() bool {
 	n := p.Normalize()
-	return n == CPUProfilePrudente || n == CPUProfileEquilibrado || n == CPUProfileMalandro || n == CPUProfileMestre
+	return n == CPUProfileAleatorio || n == CPUProfilePrudente || n == CPUProfileEquilibrado || n == CPUProfileMalandro || n == CPUProfileMestre
 }
 
 // SetCPUProfile sets the CPU personality/skill preset for this match and
@@ -68,6 +83,14 @@ func (g *Game) CPUProfile() CPUProfile {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.cpuProfile.Normalize()
+}
+
+// CPUProfileFor returns the concrete CPU profile assigned to a specific seat
+// (drawing one randomly when the match uses CPUProfileAleatorio).
+func (g *Game) CPUProfileFor(playerID int) CPUProfile {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.mindLocked(playerID).profile
 }
 
 // mineiroFixedManilhas lists the four fixed Truco Mineiro manilhas from strongest to weakest.
